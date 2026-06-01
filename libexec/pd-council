@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""pd-council — a moderated multi-philosopher dialogue, with a per-chat roster.
+
+A moderator (the conductor) reads the question and picks which of the
+*seated* council members should speak, in a good order. Each chosen philosopher
+is dispatched the question + the dialogue-so-far and replies in turn, so later
+voices can answer earlier ones. Every reply is prefixed with its author:
+
+    Socrates: But what do we mean by 'good'?
+    Kant: I must disagree with Socrates here ...
+
+You don't want every installed philosopher in the loop at once, so each chat
+keeps its own *seated* set. Manage it by sending the council bot config commands
+(a leading slash is optional):
+
+    /seated                 who is at the table right now
+    /available              everyone installed (the full bench)
+    /seat socrates kant     seat one or more
+    /unseat hegel           remove one or more
+    /only socrates,gautama  replace the whole seated set
+    /clear                  empty the table
+    /max 3                  how many may speak per question (default 3)
+    /help                   this list
+
+A message wrapped in {curly braces} is a direct line to the conductor:
+{please add Kant and ask them about duty} goes straight to it, bypassing the
+council. Anything that's neither a command nor braces is a question, and the conductor
+*moderates* it — it reads the seated roster and picks who should answer, in order.
+
+Output goes to a Telegram chat (TG_TOKEN in env) or stdout (--print). stdlib only.
+The moderator is the conductor bot (config COUNCIL_MODERATOR, default 'conductor';
+falls back to the local Ollama model if it isn't running). The philosophers run on
+whatever engine they're set to.
+
+Usage:
+  pd-council --print "<question or /command>"          # terminal (chat key: cli)
+  echo "<text>" | pd-council --telegram <chat_id>      # TG_TOKEN in env
+  pd-council --print --chat <key> "/seat socrates"     # manage a named chat
+"""
+import json, os, secrets, sys, time, urllib.parse, urllib.request
+
+CONF = "/etc/pseudodragon/pseudodragon.conf"
+
+
+def load_conf():
+    c = {}
+    if os.path.exists(CONF):
+        for l in open(CONF):
+            l = l.strip()
+            if l and not l.startswith("#") and "=" in l:
+                k, v = l.split("=", 1)
+                c[k.strip()] = v.strip()
+    c.setdefault("SWARM_ROOT", "/srv/pseudodragon")
+    c.setdefault("OLLAMA_HOST", "http://localhost:11434")
+    c.setdefault("OLLAMA_MODEL", "llama3.2:1b")
+    c.setdefault("POLL_INTERVAL", "2")
+    return c
+
+
+def installed(swarm):
+    """Every philosopher on the bench: bots whose plugin is 'autophilosophers'."""
+    reg = os.path.join(swarm, "state", "bots.tsv")
+    out = []
+    if os.path.exists(reg):
+        for l in open(reg):
+            p = l.rstrip("\n").split("\t")
+            if len(p) >= 4 and p[3] == "autophilosophers":
+                out.append(p[0])
+    return out
+
+
+def safe_key(s):
+    return "".join(c if (c.isalnum() or c in "._-") else "_" for c in str(s))[:60] or "x"
+
+
+def roster_dir(swarm):
+    d = os.path.join(swarm, "state", "council")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _file(swarm, chatkey, ext):
+    return os.path.join(roster_dir(swarm), safe_key(chatkey) + ext)
+
+
+def load_seated(swarm, chatkey):
+    """Seated members for this chat. Falls back to a 'default' roster when the chat
+    has none of its own. Returns None when neither exists (chat is unconfigured)."""
+    for key in (chatkey, "default"):
+        fp = _file(swarm, key, ".roster")
+        if os.path.exists(fp):
+            return [l.strip().lower() for l in open(fp)
+                    if l.strip() and not l.startswith("#")]
+    return None
+
+
+def save_seated(swarm, chatkey, names):
+    fp = _file(swarm, chatkey, ".roster")
+    tmp = fp + "." + secrets.token_hex(3) + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("".join(n + "\n" for n in names))
+    os.replace(tmp, fp)
+
+
+def load_max(swarm, chatkey, default=3):
+    for key in (chatkey, "default"):
+        fp = _file(swarm, key, ".max")
+        if os.path.exists(fp):
+            try:
+                return max(1, int(open(fp).read().strip()))
+            except ValueError:
+                pass
+    return default
+
+
+def save_max(swarm, chatkey, n):
+    fp = _file(swarm, chatkey, ".max")
+    tmp = fp + ".tmp"
+    open(tmp, "w").write(str(n) + "\n")
+    os.replace(tmp, fp)
+
+
+def cap(names):
+    return [n[:1].upper() + n[1:] for n in names]
+
+
+def ollama(host, model, system, prompt):
+    body = json.dumps({"model": model, "system": system, "prompt": prompt, "stream": False}).encode()
+    try:
+        req = urllib.request.Request(host.rstrip("/") + "/api/generate", data=body,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return json.load(r).get("response", "").strip()
+    except Exception:
+        return ""
+
+
+def moderate(conf, members, question, maxn):
+    """Ask the local model which seated members should speak; robustly parse + fall back."""
+    sysp = ("You are the moderator of a council of history's great philosophers. Given a question, "
+            "choose the %d members (fewer is fine) best suited to speak, in a natural dialogue order. "
+            "Reply with ONLY their names, lowercase, comma-separated, chosen strictly from the roster." % maxn)
+    usr = "Roster: %s\n\nQuestion: %s\n\nSpeakers:" % (", ".join(members), question)
+    raw = ollama(conf["OLLAMA_HOST"], conf["OLLAMA_MODEL"], sysp, usr).lower()
+    order = []
+    for tok in raw.replace("\n", ",").split(","):
+        name = tok.strip().strip(".")
+        if name in members and name not in order:
+            order.append(name)
+    if not order:                                   # fallback: name-mentions in the question, else first few
+        ql = question.lower()
+        order = [m for m in members if m in ql][:maxn] or members[:min(maxn, len(members))]
+    return order[:maxn]
+
+
+def ask(swarm, bot, prompt, poll, timeout=200):
+    """Dispatch the prompt to a bot's inbox; await + return its reply (or '' on timeout)."""
+    dest = os.path.join(swarm, "brains", bot, "inbox")
+    if not os.path.isdir(dest):
+        return ""
+    rid = "council-%d-%s" % (int(time.time()), secrets.token_hex(2))
+    fn = "%d-%s__from-council.msg" % (int(time.time()), secrets.token_hex(3))
+    tmp = os.path.join(dest, "." + fn)
+    with open(tmp, "w") as f:
+        f.write("from: council\nto: %s\nsubject: council\nthread: \nreply_to: cli:%s\ndate: %s\n---\n%s\n"
+                % (bot, rid, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), prompt))
+    os.replace(tmp, os.path.join(dest, fn))
+    rf = os.path.join(swarm, "comms", "responses", rid + ".reply")
+    for _ in range(max(1, int(timeout / poll))):
+        if os.path.exists(rf):
+            t = open(rf).read().strip()
+            try:
+                os.remove(rf)
+            except Exception:
+                pass
+            return t
+        time.sleep(poll)
+    return ""
+
+
+def moderator_bot(swarm, conf):
+    """The bot that moderates the council (the conductor): config COUNCIL_MODERATOR, else a
+    bot named/roled 'conductor' in the registry, else None (fall back to local model)."""
+    reg = set()
+    fp = os.path.join(swarm, "state", "bots.tsv")
+    if os.path.exists(fp):
+        for l in open(fp):
+            p = l.rstrip("\n").split("\t")
+            if p and p[0]:
+                reg.add(p[0])
+    want = conf.get("COUNCIL_MODERATOR", "").strip().lower()
+    if want:
+        return want if want in reg else None
+    for cand in ("conductor",):
+        if cand in reg:
+            return cand
+    return None
+
+
+def moderator_label(conf, bot):
+    n = conf.get("COUNCIL_MODERATOR_NAME", "").strip()
+    return n or ((bot[:1].upper() + bot[1:]) if bot else "Conductor")
+
+
+def pick_speakers(swarm, conf, modbot, seated, question, maxn, poll):
+    """The conductor bot chooses who speaks; fall back to the local model if it's
+    down or unparseable. Order follows the moderator's stated sequence."""
+    if modbot:
+        prompt = ("You are moderating a council of philosophers. From the roster below, choose up to %d "
+                  "who should speak on the question, in a natural dialogue order. Reply with ONLY their "
+                  "names — lowercase, comma-separated, taken strictly from the roster, and nothing else.\n\n"
+                  "Roster: %s\nQuestion: %s" % (maxn, ", ".join(seated), question))
+        raw = ask(swarm, modbot, prompt, poll, timeout=60).lower()
+        if raw:
+            order = [m for _, m in sorted((raw.find(m), m) for m in seated if m in raw)]
+            if order:
+                return order[:maxn]
+    return moderate(conf, seated, question, maxn)
+
+
+def tg_send(token, chat, text):
+    data = urllib.parse.urlencode({"chat_id": chat, "text": text[:4000]}).encode()
+    try:
+        urllib.request.urlopen(urllib.request.Request("https://api.telegram.org/bot%s/sendMessage" % token, data=data), timeout=40)
+    except Exception:
+        pass
+
+
+HELP = (
+    "Council commands (the leading / is optional):\n"
+    "  /seated          who's at the table now\n"
+    "  /available       everyone installed (the full bench)\n"
+    "  /seat A B ...     seat one or more\n"
+    "  /unseat A B ...   remove one or more\n"
+    "  /only A B ...     replace the whole seated set\n"
+    "  /clear           empty the table\n"
+    "  /max N           how many may speak per question (default 3)\n"
+    "  /help            this list\n"
+    "  {your request}   send it straight to the conductor, bypassing the council\n"
+    "Anything else is a question for the seated council (the conductor picks who answers)."
+)
+
+
+def names_from(args, inst):
+    want = [n.lower() for n in " ".join(args).replace(",", " ").split()]
+    known = [n for n in want if n in inst]
+    unknown = [n for n in want if n not in inst]
+    return known, unknown
+
+
+def _seated_line(swarm, chatkey, seated):
+    return "Seated (%d): %s" % (len(seated), ", ".join(cap(seated)) or "(none)")
+
+
+def handle_command(swarm, chatkey, text, out):
+    """If `text` is a config command, handle it and return True; else return False."""
+    t = text.strip()
+    if t.startswith("/"):
+        t = t[1:]
+    parts = t.split()
+    if not parts:
+        return False
+    cmd = parts[0].lower().split("@")[0]        # strip @botname that Telegram appends in groups
+    args = parts[1:]
+    if cmd == "council" and args:               # tolerate '/council seat ...'
+        cmd = args[0].lower(); args = args[1:]
+    inst = installed(swarm)
+
+    if cmd in ("seat", "add", "register", "join", "invite"):
+        if not args:
+            out("Usage: /seat <name> [name ...]\nAvailable: %s" % ", ".join(cap(inst))); return True
+        seated = load_seated(swarm, chatkey) or []
+        known, unknown = names_from(args, inst)
+        for n in known:
+            if n not in seated:
+                seated.append(n)
+        save_seated(swarm, chatkey, seated)
+        msg = _seated_line(swarm, chatkey, seated)
+        if unknown:
+            msg += "\nNot installed (ignored): %s" % ", ".join(unknown)
+        out(msg); return True
+
+    if cmd in ("unseat", "remove", "drop", "kick", "deregister", "leave", "dismiss"):
+        if not args:
+            out("Usage: /unseat <name> [name ...]"); return True
+        seated = load_seated(swarm, chatkey) or []
+        drop = [n.lower() for n in " ".join(args).replace(",", " ").split()]
+        seated = [n for n in seated if n not in drop]
+        save_seated(swarm, chatkey, seated)
+        out(_seated_line(swarm, chatkey, seated)); return True
+
+    if cmd in ("only", "set", "seatonly"):
+        known, unknown = names_from(args, inst)
+        save_seated(swarm, chatkey, known)
+        msg = _seated_line(swarm, chatkey, known)
+        if unknown:
+            msg += "\nNot installed (ignored): %s" % ", ".join(unknown)
+        out(msg); return True
+
+    if cmd in ("clear", "reset", "empty", "dismissall"):
+        save_seated(swarm, chatkey, [])
+        out("The table is empty. Seat someone with /seat <name>."); return True
+
+    if cmd in ("seated", "list", "who", "members", "table"):
+        seated = load_seated(swarm, chatkey)
+        if not seated:
+            out("No one is seated.\nAvailable: %s\nSeat some with /seat <name> ..." % ", ".join(cap(inst)))
+        else:
+            out("%s   ·   up to %d speak per question" % (_seated_line(swarm, chatkey, seated),
+                                                          load_max(swarm, chatkey)))
+        return True
+
+    if cmd in ("available", "roster", "all", "bench"):
+        out("Available philosophers (%d): %s" % (len(inst), ", ".join(cap(inst)))); return True
+
+    if cmd in ("max", "limit", "atmost"):
+        if args and args[0].isdigit():
+            save_max(swarm, chatkey, max(1, int(args[0])))
+            out("Up to %s will speak per question." % args[0])
+        else:
+            out("Usage: /max <n>   (currently %d)" % load_max(swarm, chatkey))
+        return True
+
+    if cmd in ("help", "commands", "?", "usage"):
+        out(HELP); return True
+
+    return False
+
+
+def main():
+    conf = load_conf()
+    swarm = conf["SWARM_ROOT"]
+    poll = float(conf["POLL_INTERVAL"])
+    mode, chat, question, maxn, chatkey = "print", None, None, None, None
+    a = sys.argv[1:]
+    i = 0
+    while i < len(a):
+        if a[i] == "--print":
+            mode = "print"; i += 1
+        elif a[i] == "--telegram":
+            mode = "tg"; chat = a[i + 1]; i += 2
+        elif a[i] == "--chat":
+            chatkey = a[i + 1]; i += 2
+        elif a[i] == "--max":
+            maxn = int(a[i + 1]); i += 2
+        else:
+            question = a[i]; i += 1
+    if question is None:
+        question = sys.stdin.read().strip()
+    token = os.environ.get("TG_TOKEN", "")
+    if chatkey is None:
+        chatkey = str(chat) if mode == "tg" else "cli"
+
+    def out(line):
+        if mode == "tg" and token:
+            tg_send(token, chat, line)
+        else:
+            print(line, flush=True)
+
+    text = (question or "").strip()
+    if not text:
+        out(HELP); return
+
+    # {curly braces} -> a direct line to the conductor, bypassing the council
+    if text.startswith("{") and text.endswith("}"):
+        modbot = moderator_bot(swarm, conf)
+        label = moderator_label(conf, modbot)
+        inner = text[1:-1].strip()
+        if not modbot:
+            out("(no conductor is configured — set COUNCIL_MODERATOR in pseudodragon.conf)")
+        elif not inner:
+            out("%s: yes?" % label)
+        else:
+            reply = ask(swarm, modbot, inner, poll, timeout=180)
+            out(("%s: %s" % (label, reply)) if reply
+                else "(%s isn't answering — is it running?  `pseudodragon start %s`)" % (label, modbot))
+        return
+
+    if handle_command(swarm, chatkey, text, out):   # a config command (/seat, /unseat, ...)?
+        return
+
+    # otherwise it's a question for the seated council
+    inst = installed(swarm)
+    if not inst:
+        out("(no philosophers are installed yet)"); return
+    seated = load_seated(swarm, chatkey)
+    if not seated:
+        out("No one is seated at this council yet.\nAvailable: %s\nSeat some with /seat <name> ... then ask again."
+            % ", ".join(cap(inst)))
+        return
+    seated = [n for n in seated if n in inst]        # drop any since-uninstalled philosophers
+    if not seated:
+        out("The seated members are no longer installed. Re-seat with /seat <name> ..."); return
+    if maxn is None:
+        maxn = load_max(swarm, chatkey)
+    modbot = moderator_bot(swarm, conf)              # the conductor moderates: picks who speaks, in order
+    speakers = pick_speakers(swarm, conf, modbot, seated, text, maxn, poll)
+    dialogue = "The question: %s" % text
+    spoke = False
+    for sp in speakers:
+        prompt = ("%s\n\nRespond as yourself, concisely, advancing the dialogue — you may build on or "
+                  "disagree with what other speakers have said." % dialogue)
+        reply = ask(swarm, sp, prompt, poll)
+        if not reply:
+            continue
+        name = sp[:1].upper() + sp[1:]
+        out("%s: %s" % (name, reply))
+        dialogue += "\n%s: %s" % (name, reply)
+        spoke = True
+    if not spoke:
+        out("(the seated philosophers are quiet — are they running? `pseudodragon start <name>`)")
+
+
+if __name__ == "__main__":
+    main()

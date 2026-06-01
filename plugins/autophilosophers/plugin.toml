@@ -1,0 +1,9 @@
+name = "autophilosophers"
+description = "Socrates, Aristotle, and Gautama as RAG-grounded bots over their public-domain corpora. After `plugin add`, install philosophers selectively, e.g. `sudo autophilosophers --philosophers socrates,aristotle --engine claude --model opus`. The `symposium` tool runs a multi-bot dialogue."
+
+# No [bots] — philosophers are NOT auto-created. Use the `autophilosophers` command
+# to select them one by one (also lets you choose engine/model + wire each one's RAG).
+
+[tools]
+autophilosophers = "install"
+symposium = "tools/symposium"

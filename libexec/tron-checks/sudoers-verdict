@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# sudoers-verdict — runs as ROOT, via pd-tron's single narrow sudo grant.
+# Checks each sysadmin bot's sudoers against the configured SYSADMIN_FREEDOM tier
+# and prints ONLY a verdict per bot ("OK <bot>" / "DRIFT <bot>: <reason>").
+# It NEVER prints file contents — so Tron audits privilege without ever holding
+# it or seeing a secret. This is the keyhole that passes only verdicts.
+set -uo pipefail
+PD_PREFIX="${PD_PREFIX:-/opt/pseudodragon}"
+. "$PD_PREFIX/lib/pdlib.sh"; pd_load_config
+tier="${SYSADMIN_FREEDOM:-operator}"
+reg="$(pd_registry)"; [ -f "$reg" ] || exit 0
+
+while IFS=$'\t' read -r n r u p; do
+  [ "$r" = sysadmin ] || continue
+  [ -n "$n" ] || continue
+  f="/etc/sudoers.d/pd-$n"
+  case "$tier" in
+    advisor)
+      if [ -e "$f" ]; then echo "DRIFT $n: tier=advisor but a sudoers grant exists"; else echo "OK $n"; fi;;
+    operator)
+      if [ ! -e "$f" ]; then echo "DRIFT $n: tier=operator but no sudoers grant present"
+      elif grep -q 'NOPASSWD:[[:space:]]*ALL' "$f" 2>/dev/null; then echo "DRIFT $n: FULL sudo present but tier=operator"
+      else echo "OK $n"; fi;;
+    artificer)
+      if [ -e "$f" ]; then echo "OK $n"; else echo "DRIFT $n: tier=artificer but no sudoers grant"; fi;;
+  esac
+  # any OTHER sudoers.d file granting this user is an unexpected/sneaky grant
+  for x in /etc/sudoers.d/*; do
+    [ -e "$x" ] || continue; [ "$x" = "$f" ] && continue
+    grep -qE "^[[:space:]]*$u[[:space:]]+" "$x" 2>/dev/null && echo "DRIFT $n: extra grant for $u in $(basename "$x")"
+  done
+done < "$reg"
+exit 0

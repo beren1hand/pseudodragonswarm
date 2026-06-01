@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# autophilosophers — install selected philosophers (RAG-grounded) into the swarm.
+# Installed as the `autophilosophers` command by `pseudodragon plugin add`. Examples:
+#   sudo autophilosophers --philosophers socrates,aristotle,gautama --engine claude --model opus \
+#        --bot-prefix vm_ --bot-suffix _opus --index-src /path/to/prebuilt-indexes
+#   sudo autophilosophers --philosophers socrates                 # one, on the default engine
+# Creates the bot if missing (else RAG-wires the existing one): places its Chroma
+# index, writes rag.conf, installs the retrieve hook, restarts it.
+set -uo pipefail
+PLUGINDIR=/opt/pseudodragon/plugins/autophilosophers
+. /opt/pseudodragon/lib/pdlib.sh; pd_load_config
+[ "$(id -u)" = 0 ] || { echo "run as root (sudo)"; exit 1; }
+VENV_PY="$SWARM_ROOT/.venvs/autophilosophers/bin/python"
+
+phil_spec(){ case "$1" in           # philosopher -> role:collection:indexname
+  socrates)  echo "socrates:plato_dialogues:socrates_index";;
+  aristotle) echo "aristotle:aristotle_works:aristotle_index";;
+  gautama)   echo "gautama:buddha_suttas:buddha_index";;
+  confucius) echo "confucius:confucian_canon:confucius_index";;
+  laotzu)    echo "laotzu:daoist_canon:laotzu_index";;
+  krishna)   echo "krishna:hindu_canon:krishna_index";;
+  kant)      echo "kant:kant_works:kant_index";;
+  hegel)     echo "hegel:hegel_works:hegel_index";;
+  marcus)    echo "marcus:marcus_works:marcus_index";;
+  nietzsche) echo "nietzsche:nietzsche_works:nietzsche_index";;
+  descartes) echo "descartes:descartes_works:descartes_index";;
+  hume)      echo "hume:hume_works:hume_index";;
+  spinoza)   echo "spinoza:spinoza_works:spinoza_index";;
+  augustine) echo "augustine:augustine_works:augustine_index";;
+  aquinas)   echo "aquinas:aquinas_works:aquinas_index";;
+  epictetus) echo "epictetus:epictetus_works:epictetus_index";;
+  seneca)    echo "seneca:seneca_works:seneca_index";;
+  locke)     echo "locke:locke_works:locke_index";;
+  hobbes)    echo "hobbes:hobbes_works:hobbes_index";;
+  rousseau)  echo "rousseau:rousseau_works:rousseau_index";;
+  mill)      echo "mill:mill_works:mill_index";;
+  kierkegaard) echo "kierkegaard:kierkegaard_works:kierkegaard_index";;
+  schopenhauer) echo "schopenhauer:schopenhauer_works:schopenhauer_index";;
+  plotinus)  echo "plotinus:plotinus_works:plotinus_index";;
+  boethius)  echo "boethius:boethius_works:boethius_index";;
+  montaigne) echo "montaigne:montaigne_works:montaigne_index";;
+  rumi)      echo "rumi:rumi_works:rumi_index";;
+  maimonides) echo "maimonides:maimonides_works:maimonides_index";;
+  averroes)  echo "averroes:averroes_works:averroes_index";;
+  avicenna)  echo "avicenna:avicenna_works:avicenna_index";;
+  alghazali) echo "alghazali:alghazali_works:alghazali_index";;
+  shankara)  echo "shankara:shankara_works:shankara_index";;
+  nagarjuna) echo "nagarjuna:nagarjuna_works:nagarjuna_index";;
+  patanjali) echo "patanjali:patanjali_works:patanjali_index";;
+  *) echo "";; esac; }
+
+# philosophers are chatbots -> share ONE Unix account (one Claude login for all)
+SEL="socrates,aristotle,gautama"; ENG=""; MODEL=""; PFX=""; SFX=""; ISRC=""; USERACCT="autophilosophers"
+while [ $# -gt 0 ]; do case "$1" in
+  --philosophers) SEL="$2"; shift 2;;
+  --engine) ENG="$2"; shift 2;;
+  --model) MODEL="$2"; shift 2;;
+  --bot-prefix) PFX="$2"; shift 2;;
+  --bot-suffix) SFX="$2"; shift 2;;
+  --index-src) ISRC="$2"; shift 2;;
+  --user) USERACCT="$2"; shift 2;;
+  *) echo "unknown arg: $1"; shift;;
+esac; done
+[ "$SEL" = all ] && SEL="socrates,aristotle,gautama,confucius,laotzu,krishna,kant,hegel"
+
+IFS=','; set -- $SEL; unset IFS
+for p in "$@"; do
+  spec="$(phil_spec "$p")"; [ -n "$spec" ] || { echo ">> skip unknown philosopher: $p"; continue; }
+  role="${spec%%:*}"; rest="${spec#*:}"; coll="${rest%%:*}"; idxname="${rest##*:}"
+  bot="${PFX}${p}${SFX}"
+  echo "== $p -> bot '$bot' (role=$role, collection=$coll) =="
+  if pd_bot_known "$bot"; then
+    echo "   exists; wiring RAG only"
+  else
+    args=("$bot" "$role" --plugin autophilosophers)
+    [ -n "$ENG" ] && args+=(--engine "$ENG")
+    [ -n "$MODEL" ] && args+=(--model "$MODEL")
+    [ -n "$USERACCT" ] && args+=(--user "$USERACCT")
+    pseudodragon new-bot "${args[@]}" >/dev/null && echo "   created $bot (user ${USERACCT:-pd-$bot})" \
+      || { echo "   FAILED to create $bot"; continue; }
+  fi
+  brain="$(pd_brain "$bot")"; botuser="${USERACCT:-$(pd_user "$bot")}"
+  mkdir -p "$brain/rag"
+  if [ -n "$ISRC" ] && [ -d "$ISRC/$idxname" ]; then
+    rm -rf "$brain/rag/index"; cp -r "$ISRC/$idxname" "$brain/rag/index"; echo "   index <- $ISRC/$idxname"
+  elif [ -d "$brain/rag/index" ]; then echo "   index already present"
+  else echo "   WARN: no index (pass --index-src DIR containing $idxname/, or re-ingest) — RAG inert"; fi
+  cat > "$brain/rag.conf" <<EOF
+COLLECTION=$coll
+INDEX=$brain/rag/index
+VENV_PY=$VENV_PY
+K=6
+EMBED_MODEL=bge-m3
+EOF
+  cp "$PLUGINDIR/retrieve" "$brain/retrieve"; chmod 0755 "$brain/retrieve"
+  chown -R "$botuser:$GROUP" "$brain/rag" "$brain/rag.conf" "$brain/retrieve"
+  pseudodragon restart "$bot" >/dev/null 2>&1 || true
+  echo "   wired retrieve + rag.conf; restarted"
+done
+echo ">> autophilosophers: done."
+[ "$ENG" = claude ] && echo ">> claude bots need auth: sudo pseudodragon auth ${PFX}<philosopher>${SFX}"

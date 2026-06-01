@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# pdlib.sh — shared library for the pseudodragon CLI + tools. `source` me.
+# Pure bash. The contract hub: message format, registry, secrets/engine seams.
+
+PD_CONF="${PD_CONF:-/etc/pseudodragon/pseudodragon.conf}"
+PD_PREFIX="${PD_PREFIX:-/opt/pseudodragon}"
+
+pd_load_config() {
+  if [ -f "$PD_CONF" ]; then set -a; . "$PD_CONF"; set +a; fi
+  : "${SWARM_ROOT:=/srv/pseudodragon}"
+  : "${GROUP:=pseudodragon}"
+  : "${USER_PREFIX:=pd-}"
+  : "${ENGINE:=ollama}"
+  : "${OLLAMA_HOST:=http://127.0.0.1:11434}"
+  : "${OLLAMA_MODEL:=llama3.2:1b}"
+  : "${CLAUDE_MODEL:=}"
+  : "${CLAUDE_CONFIG_DIR:=$SWARM_ROOT/.claude}"
+  : "${SECRETS_BACKEND:=pass}"
+  : "${PASSWORD_STORE_DIR:=$SWARM_ROOT/.secrets}"
+  : "${GNUPGHOME:=$SWARM_ROOT/.gnupg}"
+  : "${POLL_INTERVAL:=2}"
+  export SWARM_ROOT GROUP USER_PREFIX ENGINE OLLAMA_HOST OLLAMA_MODEL CLAUDE_MODEL CLAUDE_CONFIG_DIR \
+         SECRETS_BACKEND PASSWORD_STORE_DIR GNUPGHOME POLL_INTERVAL PD_PREFIX
+}
+
+pd_is_root(){ [ "$(id -u)" = 0 ]; }
+pd_need_root(){ pd_is_root || { echo "pseudodragon: '$1' needs root (run with sudo)" >&2; exit 1; }; }
+
+pd_user(){  printf '%s%s\n' "$USER_PREFIX" "$1"; }
+pd_brain(){ printf '%s/brains/%s\n' "$SWARM_ROOT" "$1"; }
+pd_now_iso(){ date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# pd_msg_write <from> <to> <subject> <reply_to> <thread> <body>  -> prints path
+pd_msg_write(){
+  local from="$1" to="$2" subj="$3" rto="${4:-none}" thread="${5:-}" body="$6" destdir
+  case "$to" in
+    router|swarm) destdir="$SWARM_ROOT/comms/router/inbox" ;;
+    *)            destdir="$(pd_brain "$to")/inbox" ;;
+  esac
+  [ -d "$destdir" ] || { echo "pd_msg_write: no inbox for '$to' ($destdir)" >&2; return 1; }
+  local ts rand fn tmp
+  ts=$(date +%s); rand=$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
+  fn="${ts}-${rand}__from-${from}.msg"; tmp="$destdir/.tmp.$fn"
+  {
+    printf 'from: %s\n' "$from";    printf 'to: %s\n' "$to"
+    printf 'subject: %s\n' "$subj"; printf 'thread: %s\n' "$thread"
+    printf 'reply_to: %s\n' "$rto"; printf 'date: %s\n' "$(pd_now_iso)"
+    printf -- '---\n';              printf '%s\n' "$body"
+  } > "$tmp"
+  mv -f "$tmp" "$destdir/$fn"
+  printf '%s\n' "$destdir/$fn"
+}
+
+# registry: name<TAB>role<TAB>user<TAB>plugin
+pd_registry(){ printf '%s/state/bots.tsv\n' "$SWARM_ROOT"; }
+pd_register_bot(){
+  local reg tmp; reg="$(pd_registry)"; mkdir -p "$(dirname "$reg")"; touch "$reg"
+  tmp="$(mktemp "$(dirname "$reg")/.bots.XXXXXX")"
+  awk -F'\t' -v n="$1" '$1!=n' "$reg" > "$tmp" 2>/dev/null || true
+  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-core}" >> "$tmp"
+  chmod 0644 "$tmp"; mv -f "$tmp" "$reg"
+}
+pd_bots(){ local reg; reg="$(pd_registry)"; [ -f "$reg" ] && cut -f1 "$reg" | sed '/^$/d' || true; }
+pd_bot_role(){ local reg; reg="$(pd_registry)"; [ -f "$reg" ] && awk -F'\t' -v n="$1" '$1==n{print $2; exit}' "$reg"; }
+pd_bot_known(){ local b; for b in $(pd_bots); do [ "$b" = "$1" ] && return 0; done; return 1; }
+
+pd_log(){ local bot="$1"; shift; printf '%s %s\n' "$(pd_now_iso)" "$*" >> "$(pd_brain "$bot")/bot.log" 2>/dev/null || true; }
+
+# secrets seam
+secret_get(){ . "$PD_PREFIX/lib/secrets/$SECRETS_BACKEND"; _secret_get "$@"; }
+secret_set(){ . "$PD_PREFIX/lib/secrets/$SECRETS_BACKEND"; _secret_set "$@"; }
+
+# engine seam (bash callers): <system> <prompt> -> reply on stdout
+engine_generate(){
+  python3 -c 'import json,sys; sys.stdout.write(json.dumps({"system":sys.argv[1],"prompt":sys.argv[2]}))' "$1" "$2" \
+    | "$PD_PREFIX/lib/engine/$ENGINE"
+}

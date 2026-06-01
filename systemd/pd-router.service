@@ -1,0 +1,20 @@
+[Unit]
+Description=pseudodragon router (classify + deliver undirected mail)
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=pd-router
+Group=pseudodragon
+EnvironmentFile=/etc/pseudodragon/pseudodragon.conf
+ExecStart=/opt/pseudodragon/libexec/pd-router
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/srv/pseudodragon
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

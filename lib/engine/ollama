@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# ollama engine — read {"system":..,"prompt":..} JSON on stdin, print the reply.
+# Free, local, no-auth. Uses OLLAMA_HOST + OLLAMA_MODEL from the environment.
+set -euo pipefail
+: "${OLLAMA_HOST:=http://127.0.0.1:11434}"
+: "${OLLAMA_MODEL:=llama3.2:1b}"
+exec python3 - "$OLLAMA_HOST" "$OLLAMA_MODEL" <<'PY'
+import json, sys, urllib.request
+host, model = sys.argv[1], sys.argv[2]
+data = json.load(sys.stdin)
+payload = json.dumps({"model": model, "system": data.get("system", ""),
+                      "prompt": data.get("prompt", ""), "stream": False}).encode()
+req = urllib.request.Request(host.rstrip("/") + "/api/generate", data=payload,
+                             headers={"Content-Type": "application/json"})
+try:
+    with urllib.request.urlopen(req, timeout=300) as r:
+        sys.stdout.write(json.load(r).get("response", "").strip())
+except Exception as e:
+    sys.stdout.write("[engine error: %s]" % e)
+PY

@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# setup — the pseudodragon install wizard.
+#
+#   git clone <repo> && cd pseudodragon && ./setup
+#
+# Five quick choices, a clear note on which credentials you'll need (with
+# click-by-click guidance), then it installs a tiny, working swarm you can
+# talk to over your shell, the Claude app, or Telegram. Your bots grow the rest.
+#
+# Every prompt honors a PD_* env override, so it's also fully scriptable:
+#   sudo PD_ENGINE=ollama PD_FREEDOM=operator PD_UNATTENDED=1 ./setup
+set -euo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+[ "$(id -u)" = 0 ] || exec sudo -E env PD_INVOKER="${SUDO_USER:-$USER}" bash "$0" "$@"
+
+# ----------------------------------------------------------------- ui ----
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  B=$'\e[1m'; D=$'\e[2m'; G=$'\e[32m'; C=$'\e[36m'; Y=$'\e[33m'; R=$'\e[31m'; M=$'\e[35m'; Z=$'\e[0m'
+else B='' D='' G='' C='' Y='' R='' M='' Z=''; fi
+UNATTENDED="${PD_UNATTENDED:-0}"; [ -t 0 ] || UNATTENDED=1
+TOTAL=7; STEP=0
+line(){ printf "${D}  ────────────────────────────────────────────────────────────${Z}\n"; }
+step(){ STEP=$((STEP+1)); printf "\n${C}${B}  %s${Z}  ${D}(step %s/%s)${Z}\n" "$1" "$STEP" "$TOTAL"; line; }
+phase(){ printf "\n${C}${B}  %s${Z}\n" "$1"; line; }
+note(){ printf "  %s\n" "$*"; }
+ok(){   printf "  ${G}✓${Z} %s\n" "$*"; }
+warn(){ printf "  ${Y}!${Z} %s\n" "$*"; }
+die(){  printf "  ${R}✗ %s${Z}\n" "$*" >&2; exit 1; }
+
+banner(){ printf '%s' "${M}${B}"; cat <<'ART'
+
+   ┌──────────────────────────────────────────────────┐
+   │   P S E U D O D R A G O N                          │
+   │   a small swarm of agents — the Unix way           │
+   └──────────────────────────────────────────────────┘
+ART
+printf '%s' "${Z}"; }
+
+# choose VAR ENVVAR "Prompt" default  key:label  key:label ...
+choose(){
+  local __var="$1" __env="$2" __prompt="$3" __def="$4"; shift 4
+  local cur="${!__env:-}"; local -a keys=() labels=(); local kv
+  for kv in "$@"; do keys+=("${kv%%:*}"); labels+=("${kv#*:}"); done
+  if [ -n "$cur" ]; then printf -v "$__var" '%s' "$cur"; ok "${__prompt} → ${B}${cur}${Z} ${D}(env)${Z}"; return; fi
+  printf "  ${B}%s${Z}\n" "$__prompt"
+  local i di=1
+  for i in "${!keys[@]}"; do
+    local mark="   "; [ "${keys[$i]}" = "$__def" ] && { mark=" ${G}*${Z} "; di=$((i+1)); }
+    printf "   %s%s) %s\n" "$mark" "$((i+1))" "${labels[$i]}"
+  done
+  if [ "$UNATTENDED" = 1 ]; then printf -v "$__var" '%s' "$__def"; note "${D}→ ${__def} (default)${Z}"; return; fi
+  local ans; read -rp "  choice [${di}]: " ans || true; ans="${ans:-$di}"
+  case "$ans" in ''|*[!0-9]*) ans="$di";; esac
+  local idx=$((ans-1)); { [ "$idx" -ge 0 ] && [ "$idx" -lt "${#keys[@]}" ]; } || idx=$((di-1))
+  printf -v "$__var" '%s' "${keys[$idx]}"; ok "→ ${B}${!__var}${Z}"
+}
+
+# yesno VAR ENVVAR "Prompt" default(y/n)
+yesno(){
+  local __var="$1" __env="$2" __prompt="$3" __def="$4"; local cur="${!__env:-}"
+  if [ -n "$cur" ]; then case "$cur" in 1|y|yes|true) printf -v "$__var" 1;; *) printf -v "$__var" 0;; esac
+    ok "${__prompt} → ${cur} ${D}(env)${Z}"; return; fi
+  if [ "$UNATTENDED" = 1 ]; then case "$__def" in y) printf -v "$__var" 1;; *) printf -v "$__var" 0;; esac; return; fi
+  local ans; read -rp "  ${__prompt} [${__def}]: " ans || true; ans="${ans:-$__def}"
+  case "$ans" in y|Y|yes) printf -v "$__var" 1;; *) printf -v "$__var" 0;; esac
+}
+
+# --------------------------------------------------------- credential preview
+creds_preview(){
+  local need=0
+  printf "  Based on your choices, you'll set up:\n\n"
+  if [ "$ENGINE" = claude ]; then
+    need=1
+    printf "  ${B}• Anthropic / Claude login${Z} ${D}(one shared login for all bots)${Z}\n"
+    printf "      1. We install Claude Code.\n"
+    printf "      2. You run one command and it opens a browser to log in.\n"
+    printf "      3. Done — no API key to paste, nothing stored in plaintext.\n\n"
+  else
+    ok "Ollama engine — ${B}no credentials needed.${Z}"; printf "\n"
+  fi
+  if [ "$WANT_TG" = 1 ]; then
+    need=1
+    printf "  ${B}• Telegram bot token${Z} ${D}(to chat with a bot from your phone)${Z}\n"
+    printf "      1. Open Telegram, search for ${B}@BotFather${Z}, press Start.\n"
+    printf "      2. Send ${B}/newbot${Z}; pick a name, then a username ending in 'bot'.\n"
+    printf "      3. BotFather replies with a token like ${D}123456:AA…${Z} — keep that handy.\n"
+    printf "      We'll ask for it once and store it in your secrets vault (never on disk in plaintext).\n\n"
+  fi
+  if [ "$P_ASSIST" = 1 ]; then
+    note "${D}(jane can later connect Google/Calendar — optional, set up on demand, not now.)${Z}"
+  fi
+  [ "$need" = 0 ] && ok "Nothing to fetch up front. Nice."
+}
+
+# securely capture the credentials we can (hidden input; nothing echoed to screen,
+# nothing written to disk in plaintext — telegram tokens land in your secrets vault).
+collect_creds(){
+  if [ "$WANT_TG" = 1 ]; then
+    TG_TOKEN="${PD_TG_TOKEN:-}"
+    if [ -z "$TG_TOKEN" ] && [ "$UNATTENDED" != 1 ]; then
+      printf "\n  Paste the Telegram token from @BotFather ${D}(input is hidden)${Z}:\n"
+      read -rsp "    token: " TG_TOKEN || true; echo
+    fi
+    if [ -n "$TG_TOKEN" ]; then ok "Telegram token captured — it'll go straight into your secrets vault."
+    else warn "No token entered; wire it later with: pseudodragon telegram add <bot> <token>"; fi
+  fi
+}
+
+# --------------------------------------------------------------- execution
+run_install(){
+  phase "Installing the core"
+  note "This is idempotent — safe to re-run."
+  export PD_ENGINE="$ENGINE" SECRETS_BACKEND="$SECRETS" BANDED="$BANDED"
+  PD_ENGINE="$ENGINE" SECRETS_BACKEND="$SECRETS" bash "$HERE/install.sh" --wizard \
+    || die "core install failed (see output above)"
+  # record wizard choices in the config for later commands / Tron / freedom
+  local conf=/etc/pseudodragon/pseudodragon.conf
+  { grep -qx "SYSADMIN_FREEDOM=$FREEDOM" "$conf" 2>/dev/null || printf 'SYSADMIN_FREEDOM=%s\n' "$FREEDOM" >> "$conf"
+    grep -q '^TARGET=' "$conf" 2>/dev/null || printf 'TARGET=%s\n' "$TARGET" >> "$conf"; } 2>/dev/null || true
+
+  phase "Creating your bots"
+  pseudodragon new-bot sysadmin sysadmin
+  pseudodragon freedom "$FREEDOM" || warn "could not apply freedom tier '$FREEDOM'"
+  pseudodragon new-bot tron tron >/dev/null 2>&1 || warn "Tron not available yet in this build"
+  if [ "$P_ASSIST" = 1 ]; then pseudodragon new-bot jane assistant; fi
+  if [ "$P_PHIL" = 1 ]; then
+    pseudodragon new-bot conductor conductor
+    [ -d "$HERE/plugins/autophilosophers" ] && pseudodragon plugin add "$HERE/plugins/autophilosophers" || true
+  fi
+  if [ "$WANT_TG" = 1 ] && [ -n "${TG_TOKEN:-}" ]; then
+    local tgbot=jane; [ "$P_ASSIST" = 1 ] || tgbot=sysadmin
+    pseudodragon telegram add "$tgbot" "$TG_TOKEN" || warn "telegram wiring failed; do it later with 'pseudodragon telegram add'"
+  fi
+
+  if [ "$ENGINE" = claude ]; then
+    phase "One-time Claude login"
+    note "Claude Code needs one login, shared by every bot (no API key, nothing stored in plaintext)."
+    local firstbot=sysadmin; [ "$P_ASSIST" = 1 ] && firstbot=jane
+    if [ "$UNATTENDED" = 1 ]; then
+      warn "When you're ready, run:  sudo pseudodragon auth $firstbot   (opens the login, then exit)"
+    else
+      local dologin; yesno dologin PD_DO_LOGIN "Log in to Claude now?" y
+      if [ "$dologin" = 1 ]; then pseudodragon auth "$firstbot" || warn "login didn't complete — retry: sudo pseudodragon auth $firstbot"
+      else note "Later:  sudo pseudodragon auth $firstbot"; fi
+    fi
+  fi
+}
+
+done_message(){
+  local first=jane; [ "$P_ASSIST" = 1 ] || first=sysadmin
+  printf "\n"; line
+  printf "  ${G}${B}Your swarm is alive.${Z}\n\n"
+  printf "  Talk to a bot from this shell:\n"
+  printf "      ${B}pseudodragon say %s \"hello\"${Z}\n\n" "$first"
+  [ "$WANT_TG" = 1 ] && printf "  …or DM your bot on Telegram (the one you just wired up).\n"
+  [ "$ENGINE" = claude ] && printf "  …or reach a claude-engine bot through the Claude app (remote-control).\n"
+  printf "\n  Useful next steps:\n"
+  printf "      ${B}pseudodragon bots${Z}        list your bots\n"
+  printf "      ${B}pseudodragon doctor${Z}      health check\n"
+  printf "      ${B}pseudodragon audit${Z}       Tron's latest security sweep\n"
+  printf "      ${B}pseudodragon plugin list${Z} add more capabilities\n\n"
+  printf "  ${D}Your bots can build the rest with you. Welcome to the Pseudodragon way.${Z}\n"
+  line
+}
+
+# ------------------------------------------------------------------ flow ----
+clear 2>/dev/null || true
+banner
+cat <<INTRO
+
+  Welcome. This sets up a small swarm of agent "bots", each isolated in its own
+  Unix user, that you can talk to over your shell, the Claude app, or Telegram.
+  The install is deliberately tiny on purpose — your bots grow the rest with you.
+
+  A handful of choices, then we'll tell you exactly which credentials you need.
+INTRO
+[ "$UNATTENDED" = 1 ] || { read -rp "  Press Enter to begin… " _ || true; }
+
+step "Where will this run?"
+note "Pseudodragon gives each bot real OS privileges. A dedicated box or VM keeps"
+note "that blast radius off your daily driver — but it's your call."
+choose TARGET PD_TARGET "Install target:" local \
+  "local:this machine" \
+  "vm:a dedicated VM / box (recommended for isolation)"
+
+step "Brain engine"
+note "Who does the thinking inside each bot."
+choose ENGINE PD_ENGINE "Engine:" ollama \
+  "ollama:Ollama — free, local, private, no account (runs on this box)" \
+  "claude:Claude Code — best quality, one shared Anthropic login"
+
+step "Directory style"
+note "How the swarm lays out its files."
+choose LAYOUT PD_BANDED "Layout:" flat \
+  "flat:flat — brains/ comms/ reference/  (simple; recommended to start)" \
+  "banded:banded — numbered bands (00 MindMap, 10 Comms, …)"
+BANDED=0; [ "$LAYOUT" = banded ] && BANDED=1
+
+step "Secrets store"
+note "Where credentials are kept."
+choose SECRETS PD_SECRETS "Secrets backend:" pass \
+  "pass:pass — gnupg-backed, local, zero accounts" \
+  "onepassword:1Password — use your existing vault (needs the 'op' CLI)"
+
+step "Sysadmin freedom"
+note "Your sysadmin bot can manage this box. Choose how much rope it gets."
+note "You can change this anytime with: ${B}pseudodragon sysadmin freedom <tier>${Z}"
+choose FREEDOM PD_FREEDOM "Freedom tier:" operator \
+  "advisor:advisor — no sudo; it proposes, you approve each step (safest)" \
+  "operator:operator — targeted sudo; does its job, can't go off-road" \
+  "artificer:artificer — full sudo, full autonomy (your own trusted box)"
+
+step "Plugins & reach"
+note "Your seed always includes a ${B}sysadmin${Z} bot and ${B}Tron${Z} (the security auditor)."
+yesno P_ASSIST PD_PLUGIN_ASSISTANT "Add 'jane', a friendly general assistant?" y
+yesno P_PHIL   PD_PLUGIN_AUTOPHIL   "Add the autophilosophers (Socrates, Gautama … a forum)?" n
+P_CONDUCT=0; [ "$P_PHIL" = 1 ] && P_CONDUCT=1
+yesno WANT_TG  PD_WANT_TELEGRAM     "Also reach your bots over Telegram?" n
+
+step "Credentials you'll need"
+creds_preview
+collect_creds
+
+# ---- summary + confirm ----
+printf "\n${C}${B}  Summary${Z}\n"; line
+printf "    target=${B}%s${Z}  engine=${B}%s${Z}  layout=${B}%s${Z}  secrets=${B}%s${Z}  freedom=${B}%s${Z}\n" \
+  "$TARGET" "$ENGINE" "$LAYOUT" "$SECRETS" "$FREEDOM"
+printf "    bots: ${B}sysadmin${Z}, ${B}tron${Z}"
+[ "$P_ASSIST" = 1 ] && printf ", ${B}jane${Z}"
+[ "$P_PHIL"   = 1 ] && printf ", ${B}conductor${Z} + ${B}autophilosophers${Z}"
+[ "$WANT_TG"  = 1 ] && printf "   ${D}(+ Telegram)${Z}"
+printf "\n"
+yesno GO PD_GO "Proceed with install?" y
+[ "$GO" = 1 ] || { warn "Aborted. Nothing changed."; exit 0; }
+
+run_install
+done_message

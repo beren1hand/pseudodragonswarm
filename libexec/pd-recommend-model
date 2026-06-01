@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# pd-recommend-model — inspect the box, print the recommended Ollama model on
+# stdout (just the model tag), with reasoning on stderr. Used by the installer's
+# Ollama path. Keys off the larger of discrete VRAM or ~system memory, since
+# unified-memory boxes (e.g. Ryzen AI Max+) run big models from system RAM.
+set -uo pipefail
+
+mem_gb=$(awk '/MemTotal/{printf "%d", $2/1024/1024}' /proc/meminfo 2>/dev/null || echo 4)
+vram_gb=0
+gpu="none"
+if command -v nvidia-smi >/dev/null 2>&1; then
+  vram_gb=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | awk 'NR==1{printf "%d",$1/1024}')
+  [ "${vram_gb:-0}" -gt 0 ] && gpu="nvidia ${vram_gb}GB"
+elif command -v rocminfo >/dev/null 2>&1 || lspci 2>/dev/null | grep -qiE 'amd/ati|radeon|advanced micro'; then
+  gpu="amd/unified"
+fi
+
+# inference budget (GB): a real discrete GPU wins; otherwise unified/CPU uses RAM
+budget=$mem_gb
+[ "${vram_gb:-0}" -gt "$budget" ] && budget=$vram_gb
+
+if   [ "$budget" -ge 64 ]; then model="llama3.3:70b"; why="70B-class — full sysadmin-grade reasoning"
+elif [ "$budget" -ge 40 ]; then model="llama3.3:70b"; why="70B (q4) fits"
+elif [ "$budget" -ge 24 ]; then model="qwen2.5:32b";  why="32B — strong general + coding"
+elif [ "$budget" -ge 16 ]; then model="qwen2.5:14b";  why="14B — solid all-rounder"
+elif [ "$budget" -ge 9  ]; then model="llama3.1:8b";  why="8B — good baseline"
+elif [ "$budget" -ge 5  ]; then model="qwen2.5:3b";   why="3B — light but usable"
+else                            model="llama3.2:1b";  why="1B — tiny fallback (demo-grade only)"
+fi
+
+printf '%s\n' "$model"
+{
+  echo "  hardware : ${mem_gb}GB RAM, GPU=${gpu}, inference budget ~${budget}GB"
+  echo "  recommend: $model  ($why)"
+  [ "$budget" -ge 64 ] && echo "  (this box can also run larger MoE models if you want more headroom)"
+} >&2

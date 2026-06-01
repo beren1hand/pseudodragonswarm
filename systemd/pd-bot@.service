@@ -1,0 +1,26 @@
+[Unit]
+Description=pseudodragon bot: %i
+After=network.target ollama.service
+Wants=network.target
+# self-healing: never permanently give up after a transient crash-loop
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=pd-%i
+Group=pseudodragon
+EnvironmentFile=/etc/pseudodragon/pseudodragon.conf
+# each bot's HOME is its own brain -> per-user ~/.claude auth, inside the RW sandbox
+Environment=HOME=/srv/pseudodragon/brains/%i
+Environment=CLAUDE_CONFIG_DIR=/srv/pseudodragon/brains/%i/.claude
+ExecStart=/opt/pseudodragon/libexec/pd-bot-run %i
+Restart=always
+RestartSec=2
+# basic hardening (battle-hardened defaults; bots only touch the swarm + /opt)
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/srv/pseudodragon
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

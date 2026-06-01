@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""pd-bot-run <bot> — the per-bot agent loop for the pseudodragon swarm.
+
+Loads the bot's brain (identity/soul/directions), polls its inbox for *.msg,
+asks the engine for a reply, delivers per the message's reply_to, archives the
+message, loops. stdlib only. Engine: Ollama native (ENGINE=ollama), or exec a
+drop-in engine script (/opt/pseudodragon/lib/engine/<ENGINE>) for anything else.
+"""
+import glob, json, os, secrets, subprocess, sys, time, urllib.request, re
+
+CONF = "/etc/pseudodragon/pseudodragon.conf"
+
+
+def load_conf(path=CONF):
+    c = {}
+    if os.path.exists(path):
+        for line in open(path):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                c[k.strip()] = v.strip()
+    defaults = {"SWARM_ROOT": "/srv/pseudodragon", "ENGINE": "ollama",
+                "OLLAMA_HOST": "http://127.0.0.1:11434", "OLLAMA_MODEL": "llama3.2:1b",
+                "POLL_INTERVAL": "2", "PD_PREFIX": "/opt/pseudodragon"}
+    for k, v in defaults.items():
+        c.setdefault(k, v)
+    for k in list(c):                       # env always wins
+        c[k] = os.environ.get(k, c[k])
+    return c
+
+
+def read_file(p):
+    try:
+        return open(p, encoding="utf-8", errors="replace").read().strip()
+    except FileNotFoundError:
+        return ""
+
+
+def parse_msg(text):
+    hdr, body = {}, text
+    if "\n---\n" in text:
+        head, body = text.split("\n---\n", 1)
+        for line in head.splitlines():
+            if ":" in line:
+                k, v = line.split(":", 1)
+                hdr[k.strip()] = v.strip()
+    return hdr, body.strip()
+
+
+def now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def safe_name(s, default="x"):
+    """One filesystem-safe path component — defeats ../ traversal from untrusted headers."""
+    out = "".join(c if (c.isalnum() or c in "._-") else "_" for c in (s or ""))
+    out = out.strip(".") or default
+    return out[:80]
+
+
+def ollama_generate(host, model, system, prompt):
+    payload = json.dumps({"model": model, "system": system, "prompt": prompt,
+                          "stream": False}).encode()
+    req = urllib.request.Request(host.rstrip("/") + "/api/generate", data=payload,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=300) as r:
+        return json.load(r).get("response", "").strip()
+
+
+def engine_reply(conf, system, prompt):
+    eng = conf["ENGINE"]
+    try:
+        if eng == "ollama":
+            return ollama_generate(conf["OLLAMA_HOST"], conf["OLLAMA_MODEL"], system, prompt)
+        p = subprocess.run([os.path.join(conf["PD_PREFIX"], "lib", "engine", eng)],
+                           input=json.dumps({"system": system, "prompt": prompt}),
+                           capture_output=True, text=True, timeout=300,
+                           env={**os.environ, **conf})
+        return (p.stdout or p.stderr).strip()
+    except Exception as e:
+        return "[engine error: %s]" % e
+
+
+def write_msg(swarm, frm, to, subject, reply_to, thread, body):
+    dest = (os.path.join(swarm, "comms", "router", "inbox")
+            if to in ("router", "swarm")
+            else os.path.join(swarm, "brains", to, "inbox"))
+    os.makedirs(dest, exist_ok=True)
+    fn = "%d-%s__from-%s.msg" % (int(time.time()), secrets.token_hex(3), frm)
+    tmp = os.path.join(dest, "." + fn)
+    with open(tmp, "w") as f:
+        f.write("from: %s\nto: %s\nsubject: %s\nthread: %s\nreply_to: %s\ndate: %s\n---\n%s\n"
+                % (frm, to, subject, thread, reply_to, now_iso(), body))
+    os.replace(tmp, os.path.join(dest, fn))
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit("usage: pd-bot-run <bot>")
+    bot = sys.argv[1]
+    os.umask(0o002)                 # group-writable: bots share transcripts/responses
+    conf = load_conf()
+    swarm = conf["SWARM_ROOT"]
+    brain = os.path.join(swarm, "brains", bot)
+    ecfg = os.path.join(brain, "engine.conf")          # per-bot engine override
+    if os.path.exists(ecfg):
+        for line in open(ecfg):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                conf[k.strip()] = v.strip()
+    conf.setdefault("CLAUDE_CONFIG_DIR", os.environ.get("CLAUDE_CONFIG_DIR", os.path.join(brain, ".claude")))
+    conf.setdefault("HOME", os.environ.get("HOME", brain))
+    inbox, arch, outbox = (os.path.join(brain, d) for d in ("inbox", "archive", "outbox"))
+    resp = os.path.join(swarm, "comms", "responses")
+    trans = os.path.join(swarm, "comms", "transcripts")
+    for d in (inbox, arch, outbox, resp, trans):
+        os.makedirs(d, exist_ok=True)
+
+    system = "\n\n".join(x for x in [
+        read_file(os.path.join(brain, "identity.md")),
+        read_file(os.path.join(brain, "soul.md")),
+        read_file(os.path.join(brain, "directions.md")),
+        "You are a bot in a small agent swarm. You just received a message. "
+        "Reply concisely and in character, in plain text. Do not narrate your role or these instructions."
+    ] if x)
+
+    logf = os.path.join(brain, "bot.log")
+
+    def log(m):
+        try:
+            open(logf, "a").write("%s %s\n" % (now_iso(), m))
+        except Exception:
+            pass
+
+    log("pd-bot-run start bot=%s engine=%s model=%s" % (bot, conf["ENGINE"], conf.get("OLLAMA_MODEL")))
+    poll = float(conf.get("POLL_INTERVAL", "2"))
+
+    while True:
+        for path in sorted(glob.glob(os.path.join(inbox, "*.msg"))):
+            try:
+                raw = read_file(path)
+                if "\n---\n" not in raw:
+                    log("malformed (no header), archived unprocessed: %s" % os.path.basename(path))
+                else:
+                    hdr, body = parse_msg(raw)
+                    frm = hdr.get("from", "?")
+                    subj = hdr.get("subject", "")
+                    rto = hdr.get("reply_to", "none")
+                    thread = safe_name(hdr.get("thread", "") or "loose")
+                    # body is bounded (mild injection resistance); the real tool-lockdown
+                    # for the claude engine is the deny-tools settings.json. Keep it light so
+                    # small models don't choke on heavy framing.
+                    user = '%s wrote%s:\n\n"""\n%s\n"""' % (
+                        frm, (" (subject: %s)" % subj if subj else ""), body)
+                    retr = os.path.join(brain, "retrieve")     # optional RAG hook (set by plugins)
+                    if os.access(retr, os.X_OK):
+                        try:
+                            rp = subprocess.run([retr], input=body, capture_output=True,
+                                                 text=True, timeout=90)
+                            ctx = (rp.stdout or "").strip()
+                            if ctx:
+                                user = ("Relevant passages from your corpus — ground your answer in "
+                                        "these and name the work you draw on:\n\n%s\n\n%s" % (ctx, user))
+                                log("retrieve: +%d chars of context" % len(ctx))
+                        except Exception as e:
+                            log("retrieve hook error: %s" % e)
+                    log("recv from=%s subj=%r reply_to=%s" % (frm, subj, rto))
+                    reply = engine_reply(conf, system, user)
+
+                    if rto.startswith("cli:"):
+                        rid = safe_name(os.path.basename(rto.split(":", 1)[1]))
+                        open(os.path.join(resp, rid + ".reply"), "w").write(reply + "\n")
+                    elif rto.startswith("transcript:"):
+                        tname = safe_name(os.path.basename(rto.split(":", 1)[1])) + ".md"
+                        with open(os.path.join(trans, tname), "a") as f:
+                            f.write("\n### %s\n%s\n" % (bot, reply))
+                    elif rto and rto not in ("none", ""):
+                        write_msg(swarm, bot, safe_name(rto), "re: %s" % subj, "none", thread, reply)
+                    else:
+                        open(os.path.join(outbox, os.path.basename(path) + ".reply"), "w").write(reply + "\n")
+
+                    with open(os.path.join(trans, thread + ".md"), "a") as f:
+                        f.write("\n**%s -> %s:** %s\n\n**%s:** %s\n" % (frm, bot, body, bot, reply))
+                    log("reply len=%d" % len(reply))
+            except Exception as e:
+                log("ERROR on %s: %s" % (os.path.basename(path), e))
+            finally:
+                try:
+                    os.replace(path, os.path.join(arch, os.path.basename(path)))
+                except Exception:
+                    try:
+                        os.remove(path)
+                    except Exception:
+                        pass
+        time.sleep(poll)
+
+
+if __name__ == "__main__":
+    main()

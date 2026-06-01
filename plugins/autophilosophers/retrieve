@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""retrieve — RAG hook for an autophilosopher bot. Reads the user's message on
+stdin, embeds it (bge-m3 via Ollama), queries this bot's Chroma collection, and
+prints the top-k passages on stdout (the core bot loop prepends them as context).
+
+Self-bootstrapping: re-execs under the chromadb venv if chromadb isn't importable
+in the current interpreter. Configured by a sibling rag.conf:
+  COLLECTION=...  INDEX=<chroma dir>  VENV_PY=<venv python>  K=6  EMBED_MODEL=bge-m3
+"""
+import json, os, sys, urllib.request
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+conf = {}
+rc = os.path.join(HERE, "rag.conf")
+if os.path.exists(rc):
+    for line in open(rc):
+        line = line.strip()
+        if line and "=" in line and not line.startswith("#"):
+            k, v = line.split("=", 1)
+            conf[k.strip()] = v.strip()
+
+VENV_PY = conf.get("VENV_PY", "/srv/pseudodragon/.venvs/autophilosophers/bin/python")
+VENV_DIR = os.path.dirname(os.path.dirname(VENV_PY))
+os.chdir("/")                                    # chromadb/pydantic stat CWD/.env; '/' is always readable
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
+try:
+    import chromadb
+except Exception:
+    # re-exec under the chromadb venv if we're not already inside it. The venv's python
+    # is a symlink to the system python, so compare sys.prefix (not the executable path).
+    if os.path.exists(VENV_PY) and os.path.realpath(sys.prefix) != os.path.realpath(VENV_DIR):
+        os.execv(VENV_PY, [VENV_PY, os.path.realpath(__file__)])
+    sys.exit(0)   # no chromadb -> RAG silently off; the bot still answers from its own knowledge
+
+COLLECTION = conf.get("COLLECTION", "")
+INDEX = conf.get("INDEX", os.path.join(HERE, "rag", "index"))
+K = int(conf.get("K", "6"))
+MODEL = conf.get("EMBED_MODEL", "bge-m3")
+HOST = os.environ.get("OLLAMA_HOST", conf.get("OLLAMA_HOST", "http://localhost:11434"))
+
+q = sys.stdin.read().strip()
+if not q or not COLLECTION or not os.path.isdir(INDEX):
+    sys.exit(0)
+
+body = json.dumps({"model": MODEL, "input": [q]}).encode()
+try:
+    req = urllib.request.Request(HOST.rstrip("/") + "/api/embed", data=body,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        vec = json.load(r)["embeddings"][0]
+except Exception:
+    sys.exit(0)
+
+try:
+    col = chromadb.PersistentClient(path=INDEX).get_or_create_collection(
+        COLLECTION, metadata={"hnsw:space": "cosine"})
+    res = col.query(query_embeddings=[vec], n_results=K, include=["documents", "metadatas"])
+except Exception:
+    sys.exit(0)
+
+docs = (res.get("documents") or [[]])[0]
+metas = (res.get("metadatas") or [[]])[0]
+for d, m in zip(docs, metas):
+    src = (m or {}).get("work") or (m or {}).get("title") or (m or {}).get("source") or ""
+    print((("[%s] " % src) if src else "") + (d or "").strip())
+    print("---")

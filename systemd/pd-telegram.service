@@ -1,0 +1,19 @@
+[Unit]
+Description=pseudodragon Telegram bridge (per-bot identities)
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# root: reads per-bot tokens from pass (no plaintext token on disk). The daemon
+# only shuttles text between Telegram and bot inboxes (no eval). Harden later
+# (dedicated user + tmpfs token drop) if exposed beyond a trusted tailnet.
+User=root
+Group=pseudodragon
+EnvironmentFile=/etc/pseudodragon/pseudodragon.conf
+ExecStart=/opt/pseudodragon/libexec/pd-telegram
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

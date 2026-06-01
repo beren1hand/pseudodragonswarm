@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""pd-telegram — bridge Telegram <-> pseudodragon bots. Each enabled bot has its
+own Telegram identity (its own BotFather token). stdlib only.
+
+Runs as root so it can read tokens from `pass` (no plaintext token on disk).
+Incoming Telegram message for bot B from chat C -> B's inbox with
+reply_to=cli:tg-B-C-ts. The bot replies via the normal responses/ mechanism;
+we pick that up and sendMessage it back to C. So the core bot loop is unchanged.
+
+Config: /etc/pseudodragon/telegram.conf = one enabled bot name per line.
+Token:  pass entry  telegram/<bot>  (set via `pseudodragon telegram add`).
+"""
+import glob, json, os, secrets, subprocess, threading, time, urllib.parse, urllib.request
+
+CONF = "/etc/pseudodragon/pseudodragon.conf"
+TG_LIST = "/etc/pseudodragon/telegram.conf"
+
+
+def load_conf():
+    c = {}
+    if os.path.exists(CONF):
+        for line in open(CONF):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                c[k.strip()] = v.strip()
+    c.setdefault("SWARM_ROOT", "/srv/pseudodragon")
+    c.setdefault("PD_PREFIX", "/opt/pseudodragon")
+    return c
+
+
+def now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def token_for(bot, prefix):
+    try:
+        r = subprocess.run(
+            ["bash", "-c", "source %s/lib/pdlib.sh; pd_load_config; secret_get telegram/%s" % (prefix, bot)],
+            capture_output=True, text=True, timeout=15)
+        return r.stdout.strip()
+    except Exception:
+        return ""
+
+
+def api(token, method, **params):
+    url = "https://api.telegram.org/bot%s/%s" % (token, method)
+    data = urllib.parse.urlencode(params).encode()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=40) as r:
+            return json.load(r)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def enabled_bots():
+    if not os.path.exists(TG_LIST):
+        return []
+    return [l.strip() for l in open(TG_LIST) if l.strip() and not l.startswith("#")]
+
+
+def write_inbox(swarm, bot, body, reply_to):
+    dest = os.path.join(swarm, "brains", bot, "inbox")
+    if not os.path.isdir(dest):
+        return
+    fn = "%d-%s__from-telegram.msg" % (int(time.time()), secrets.token_hex(3))
+    tmp = os.path.join(dest, "." + fn)
+    with open(tmp, "w") as f:
+        f.write("from: telegram\nto: %s\nsubject: telegram\nthread: \nreply_to: %s\ndate: %s\n---\n%s\n"
+                % (bot, reply_to, now(), body))
+    os.replace(tmp, os.path.join(dest, fn))
+
+
+def main():
+    conf = load_conf()
+    swarm, prefix = conf["SWARM_ROOT"], conf["PD_PREFIX"]
+    resp = os.path.join(swarm, "comms", "responses")
+    logf = os.path.join(swarm, "comms", "transcripts", "telegram.log")
+    os.makedirs(resp, exist_ok=True)
+    os.makedirs(os.path.dirname(logf), exist_ok=True)
+
+    def log(m):
+        try:
+            open(logf, "a").write("%s %s\n" % (now(), m))
+        except Exception:
+            pass
+
+    log("pd-telegram start; enabled=%s" % enabled_bots())
+    offsets, tokens = {}, {}
+    while True:
+        for bot in enabled_bots():
+            tok = tokens.get(bot) or token_for(bot, prefix)
+            if not tok:
+                continue
+            tokens[bot] = tok
+            r = api(tok, "getUpdates", offset=offsets.get(bot, 0), timeout=0)
+            if not r.get("ok"):
+                continue
+            for upd in r.get("result", []):
+                offsets[bot] = upd["update_id"] + 1
+                msg = upd.get("message") or {}
+                chat = (msg.get("chat") or {}).get("id")
+                text = msg.get("text")
+                if chat and text:
+                    if bot == "council":          # one front door -> moderated multi-philosopher dialogue
+                        threading.Thread(target=lambda c=chat, t=text, k=tok: subprocess.run(
+                            [prefix + "/libexec/pd-council", "--telegram", str(c)],
+                            input=t, text=True, env={**os.environ, "TG_TOKEN": k}, timeout=900)).start()
+                    else:
+                        write_inbox(swarm, bot, text, "cli:tg-%s-%s-%d" % (bot, chat, int(time.time())))
+                    log("in  %s <- %s: %.50s" % (bot, chat, text))
+        # outgoing: replies the bots spooled for Telegram
+        for f in sorted(glob.glob(os.path.join(resp, "tg-*.reply"))):
+            base = os.path.basename(f)[:-6][3:]      # strip ".reply" then "tg-"
+            try:
+                bot, chat, _ = base.rsplit("-", 2)
+            except ValueError:
+                os.remove(f); continue
+            tok = tokens.get(bot) or token_for(bot, prefix)
+            if tok:
+                api(tok, "sendMessage", chat_id=chat, text=open(f).read()[:4000])
+                log("out %s -> %s" % (bot, chat))
+            os.remove(f)
+        time.sleep(2)
+
+
+if __name__ == "__main__":
+    main()

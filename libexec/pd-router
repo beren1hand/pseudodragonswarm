@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""pd-router — classify + deliver undirected mail dropped in comms/router/inbox.
+
+Mechanism, not policy: honors an explicit `to:` bot, else matches an @mention or
+role keyword in the body, else falls back to the conductor (then assistant). The
+*smart* routing lives in the conductor bot; this just delivers. stdlib only.
+"""
+import glob, os, re, secrets, time
+
+CONF = "/etc/pseudodragon/pseudodragon.conf"
+
+
+def load_conf(path=CONF):
+    c = {}
+    if os.path.exists(path):
+        for line in open(path):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                c[k.strip()] = v.strip()
+    c.setdefault("SWARM_ROOT", os.environ.get("SWARM_ROOT", "/srv/pseudodragon"))
+    c.setdefault("POLL_INTERVAL", os.environ.get("POLL_INTERVAL", "2"))
+    for k in list(c):
+        c[k] = os.environ.get(k, c[k])
+    return c
+
+
+def now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def parse(text):
+    hdr, body = {}, text
+    if "\n---\n" in text:
+        head, body = text.split("\n---\n", 1)
+        for line in head.splitlines():
+            if ":" in line:
+                k, v = line.split(":", 1)
+                hdr[k.strip()] = v.strip()
+    return hdr, body.strip()
+
+
+def known_bots(swarm):
+    reg = os.path.join(swarm, "state", "bots.tsv")
+    bots = {}
+    if os.path.exists(reg):
+        for line in open(reg):
+            p = line.rstrip("\n").split("\t")
+            if p and p[0]:
+                bots[p[0]] = p[1] if len(p) > 1 else ""
+    return bots
+
+
+def deliver(swarm, to, raw):
+    dest = os.path.join(swarm, "brains", to, "inbox")
+    if not os.path.isdir(dest):
+        return False
+    fn = "%d-%s__routed.msg" % (int(time.time() * 1000), secrets.token_hex(3))
+    tmp = os.path.join(dest, "." + fn)
+    open(tmp, "w").write(raw)
+    os.replace(tmp, os.path.join(dest, fn))
+    return True
+
+
+def pick_target(bots, hdr, body):
+    to = hdr.get("to", "").strip()
+    if to in bots:
+        return to
+    for b in bots:                                   # @mention or bare name
+        if re.search(r"(?i)@?\b%s\b" % re.escape(b), body):
+            return b
+    for b, role in bots.items():                     # role keyword
+        if role and re.search(r"(?i)\b%s\b" % re.escape(role), body):
+            return b
+    if "conductor" in bots:
+        return "conductor"
+    if "assistant" in bots:
+        return "assistant"
+    return next(iter(bots), None)
+
+
+def main():
+    os.umask(0o002)                 # group-writable shared files
+    conf = load_conf()
+    swarm = conf["SWARM_ROOT"]
+    inbox = os.path.join(swarm, "comms", "router", "inbox")
+    logf = os.path.join(swarm, "comms", "transcripts", "router.log")
+    os.makedirs(inbox, exist_ok=True)
+    os.makedirs(os.path.dirname(logf), exist_ok=True)
+
+    def log(m):
+        try:
+            open(logf, "a").write("%s %s\n" % (now_iso(), m))
+        except Exception:
+            pass
+
+    log("pd-router start swarm=%s" % swarm)
+    poll = float(conf.get("POLL_INTERVAL", "2"))
+    while True:
+        for path in sorted(glob.glob(os.path.join(inbox, "*.msg"))):
+            try:
+                raw = open(path).read()
+                hdr, body = parse(raw)
+                bots = known_bots(swarm)
+                target = pick_target(bots, hdr, body) if bots else None
+                if target and deliver(swarm, target, raw):
+                    log("routed from=%s to=%s (hint=%r)" % (hdr.get("from", "?"), target, hdr.get("to", "")))
+                else:
+                    log("DROP no-target from=%s to=%r" % (hdr.get("from", "?"), hdr.get("to", "")))
+            except Exception as e:
+                log("ERROR %s: %s" % (os.path.basename(path), e))
+            finally:
+                try:
+                    os.remove(path)
+                except Exception:
+                    pass
+        time.sleep(poll)
+
+
+if __name__ == "__main__":
+    main()

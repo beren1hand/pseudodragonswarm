@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""ingest <corpus_dir> <collection> <index_dir> — build a Chroma index from a
+philosopher's corpus. Chunks every *.txt (paragraph-packed ~250-word windows),
+embeds with bge-m3 via Ollama, upserts into <collection> at <index_dir>.
+
+Self-bootstrapping: re-execs under the chromadb venv (its python symlinks the
+system python, so we gate on sys.prefix). stdlib + chromadb.
+"""
+import glob, json, os, re, sys, urllib.request
+
+VENV_PY = os.environ.get("RAG_VENV_PY", "/srv/pseudodragon/.venvs/autophilosophers/bin/python")
+VENV_DIR = os.path.dirname(os.path.dirname(VENV_PY))
+os.chdir("/")
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
+try:
+    import chromadb
+except Exception:
+    if os.path.exists(VENV_PY) and os.path.realpath(sys.prefix) != os.path.realpath(VENV_DIR):
+        os.execv(VENV_PY, [VENV_PY, os.path.realpath(__file__)] + sys.argv[1:])
+    sys.exit("ingest: chromadb unavailable (no venv)")
+
+HOST = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
+MODEL = os.environ.get("RAG_EMBED_MODEL", "bge-m3")
+SIZE, OVERLAP = 250, 40
+
+
+def chunk(text):
+    words = text.split()
+    i = 0
+    while i < len(words):
+        c = " ".join(words[i:i + SIZE])
+        if len(c.split()) > 20:
+            yield c
+        i += SIZE - OVERLAP
+
+
+def clean_gutenberg(text):
+    """Keep only the body between Project Gutenberg START/END markers, if present."""
+    m = re.search(r"\*\*\*\s*START OF .*?\*\*\*", text)
+    if m:
+        text = text[m.end():]
+    m = re.search(r"\*\*\*\s*END OF .*?\*\*\*", text)
+    if m:
+        text = text[:m.start()]
+    return text
+
+
+def is_prose(c):
+    """Drop index/glossary/TOC chunks: require a majority of real alphabetic words."""
+    toks = c.split()
+    if len(toks) < 25:
+        return False
+    alpha = sum(1 for t in toks if t.isalpha() and len(t) > 2)
+    return alpha / len(toks) >= 0.55
+
+
+def embed(texts):
+    out = []
+    for i in range(0, len(texts), 32):
+        body = json.dumps({"model": MODEL, "input": texts[i:i + 32]}).encode()
+        req = urllib.request.Request(HOST.rstrip("/") + "/api/embed", data=body,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=600) as r:
+            out.extend(json.load(r)["embeddings"])
+    return out
+
+
+def main():
+    if len(sys.argv) < 4:
+        sys.exit("usage: ingest <corpus_dir> <collection> <index_dir>")
+    corpus_dir, collection, index_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+    os.makedirs(index_dir, exist_ok=True)
+    col = chromadb.PersistentClient(path=index_dir).get_or_create_collection(
+        collection, metadata={"hnsw:space": "cosine"})
+    files = sorted(glob.glob(os.path.join(corpus_dir, "**", "*.txt"), recursive=True))
+    total = 0
+    for fp in files:
+        text = clean_gutenberg(open(fp, encoding="utf-8", errors="replace").read())
+        chunks = [c for c in chunk(text) if is_prose(c)]
+        if not chunks:
+            continue
+        lang = "orig" if (os.sep + "orig" + os.sep) in fp else "en"
+        work = os.path.splitext(os.path.basename(fp))[0]
+        for b in range(0, len(chunks), 64):
+            batch = chunks[b:b + 64]
+            col.upsert(ids=["%s-%d" % (work, b + j) for j in range(len(batch))],
+                       embeddings=embed(batch), documents=batch,
+                       metadatas=[{"work": work, "lang": lang, "source": os.path.basename(fp)}] * len(batch))
+        total += len(chunks)
+        print("  %-40s %5d chunks" % (work, len(chunks)), flush=True)
+    print("DONE %s: %d chunks from %d files -> %s" % (collection, total, len(files), index_dir))
+
+
+if __name__ == "__main__":
+    main()

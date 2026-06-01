@@ -1,0 +1,5 @@
+# framework repo = code only. Never commit swarm/user data or secrets.
+*.pyc
+__pycache__/
+*~
+.DS_Store

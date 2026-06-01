@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# symposium "<question>" — a 3-voice philosophical dialogue (autophilosophers plugin).
+# Posts the question to each philosopher in turn; each sees the running thread.
+# Pure orchestration over the swarm's mail + responses; no external deps.
+set -uo pipefail
+. /opt/pseudodragon/lib/pdlib.sh
+pd_load_config
+
+Q="${*:-}"
+[ -n "$Q" ] || { echo 'usage: symposium "<question>"'; exit 1; }
+
+PHIL=(socrates aristotle gautama)
+TID="symposium-$(date +%s)"
+TRANS="$SWARM_ROOT/comms/transcripts/$TID.md"
+{ echo "# Symposium"; echo; echo "**Question:** $Q"; } > "$TRANS"
+chmod g+w "$TRANS" 2>/dev/null || true   # let the philosopher bots append
+
+echo "# Symposium"
+echo "Question: $Q"
+echo
+
+ask(){ # <bot> <prompt>
+  local bot="$1" prompt="$2" id reply i=0
+  id="$TID-$bot"
+  pd_msg_write cli "$bot" "symposium" "cli:$id" "$TID" "$prompt" >/dev/null
+  reply="$SWARM_ROOT/comms/responses/$id.reply"
+  while [ $i -lt 180 ]; do [ -f "$reply" ] && { cat "$reply"; return; }; sleep 1; i=$((i+1)); done
+  echo "[no reply from $bot]"
+}
+
+context="The question before the symposium: $Q"
+for p in "${PHIL[@]}"; do
+  echo "### ${p^}"
+  r="$(ask "$p" "$context
+
+Respond as yourself, briefly (2-4 sentences), advancing the dialogue.")"
+  echo "$r"; echo
+  { echo; echo "## ${p^}"; echo; echo "$r"; } >> "$TRANS"
+  context="$context
+
+${p^} said: $r"
+done
+echo "(full transcript: $TRANS)"

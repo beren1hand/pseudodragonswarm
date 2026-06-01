@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# claude engine (FIRST-CLASS) — drive Claude Code headless.
+# Read {"system":..,"prompt":..} JSON on stdin, print the reply.
+# Needs `claude` installed AND authenticated. All bots share one login via
+# CLAUDE_CONFIG_DIR (the admin runs `claude /login` once against that dir).
+set -uo pipefail
+: "${CLAUDE_MODEL:=}"
+: "${CLAUDE_CONFIG_DIR:=}"
+[ -n "$CLAUDE_CONFIG_DIR" ] && export CLAUDE_CONFIG_DIR
+
+payload="$(cat)"
+system="$(printf '%s' "$payload" | python3 -c 'import json,sys;sys.stdout.write(json.load(sys.stdin).get("system",""))')"
+prompt="$(printf '%s' "$payload" | python3 -c 'import json,sys;sys.stdout.write(json.load(sys.stdin).get("prompt",""))')"
+
+if ! command -v claude >/dev/null 2>&1; then
+  echo "[claude not installed — re-run install.sh and choose the claude engine]"
+  exit 0
+fi
+args=(-p)
+[ -n "$CLAUDE_MODEL" ] && args+=(--model "$CLAUDE_MODEL")
+[ -n "$system" ] && args+=(--append-system-prompt "$system")
+timeout 150 claude "${args[@]}" "$prompt" 2>/dev/null \
+  || echo "[claude engine: not authenticated yet — run 'sudo pseudodragon auth <thisbot>' then restart it]"
