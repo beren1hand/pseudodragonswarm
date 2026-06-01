@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# setup — the pseudodragon install wizard.
+# setup — the Pseudodragon Swarm install wizard.
 #
-#   git clone <repo> && cd pseudodragon && ./setup
+#   git clone <repo> && cd pseudodragon-swarm && ./setup
 #
 # Five quick choices, a clear note on which credentials you'll need (with
 # click-by-click guidance), then it installs a tiny, working swarm you can
@@ -30,7 +30,7 @@ die(){  printf "  ${R}✗ %s${Z}\n" "$*" >&2; exit 1; }
 banner(){ printf '%s' "${M}${B}"; cat <<'ART'
 
    ┌──────────────────────────────────────────────────┐
-   │   P S E U D O D R A G O N                          │
+   │   P S E U D O D R A G O N   S W A R M              │
    │   a small swarm of agents — the Unix way           │
    └──────────────────────────────────────────────────┘
 ART

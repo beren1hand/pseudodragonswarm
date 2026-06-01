@@ -1,4 +1,4 @@
-# pseudodragon — implementation spec (v0, basic/free/battle-hardened)
+# Pseudodragon Swarm — implementation spec (v0, basic/free/battle-hardened)
 
 A multi-bot "swarm" of persistent agent processes, isolated per Unix user,
 organized by a banded filesystem, talking over file-based mail + a router,

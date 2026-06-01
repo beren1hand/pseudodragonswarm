@@ -1,6 +1,8 @@
-# 🐉 pseudodragon
+# 🐉 Pseudodragon Swarm
 
 **A tiny, self-hosted swarm of AI agents you run on your own Linux box — the Unix way.**
+
+*Home: [pseudodragonswarm.org](https://pseudodragonswarm.org)*
 
 Each "bot" is a persistent agent process, isolated as its own Unix user, with a
 plain-markdown brain. Bots talk to each other (and to you) over file-based mail
@@ -21,8 +23,8 @@ and no paid services required to start*. You can read every line.
 ## Quickstart
 
 ```sh
-git clone <repo-url> pseudodragon
-cd pseudodragon
+git clone <repo-url> pseudodragon-swarm
+cd pseudodragon-swarm
 ./setup
 ```
 

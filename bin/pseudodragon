@@ -445,7 +445,7 @@ cmd_audit(){
 }
 
 usage(){ cat <<EOF
-pseudodragon — a tiny self-hosted agent swarm
+Pseudodragon Swarm — self-hosted AI agents, the Unix way
   init                      set up the swarm (root): group, dirs, secrets, router, systemd
   init-defaults             create the 4 default bots (sysadmin sysassist conductor assistant)
   new-bot <name> [role] [--engine claude|ollama] [--model M]   create + start a bot

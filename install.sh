@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install.sh — bootstrap pseudodragon on a fresh Debian/Ubuntu box. Run as root.
+# install.sh — bootstrap Pseudodragon Swarm on a fresh Debian/Ubuntu box. Run as root.
 # The first fork is the engine: ollama (free/local) vs claude (best/needs account).
 set -euo pipefail
 SRC="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
