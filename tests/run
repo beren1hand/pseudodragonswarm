@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# tests/run — the single entrypoint for the pseudodragon test suite.
+# Runs the python unittest modules (pure-logic: {OVER}/budget, IRC parse, notation,
+# adapter contract) and the bash checks (mail round-trip, keytab invariants, live
+# integration which is skip-by-default). stdlib + base-system only; no pip, no bats.
+#
+#   tests/run            # everything (live integration auto-skips)
+#   tests/run py         # only the python unittest suite
+#   tests/run sh         # only the bash checks
+#   PD_TEST_LIVE=1 tests/run     # also run the live end-to-end smoke
+#   sudo PD_TEST_ROOT=1 tests/run sh   # full keytab ownership invariants
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(dirname "$HERE")"
+WHICH="${1:-all}"
+rc=0
+
+run_py(){
+  echo "== python unittest =="
+  # discover test_*.py in tests/ ; -t REPO so `tests.foo` package import works
+  ( cd "$REPO" && python3 -m unittest discover -s tests -p 'test_*.py' -v ) || rc=1
+}
+
+run_sh(){
+  echo "== bash checks =="
+  local f
+  for f in "$HERE"/test_*.sh; do
+    [ -e "$f" ] || continue
+    echo "-- $(basename "$f") --"
+    bash "$f" || rc=1
+  done
+}
+
+case "$WHICH" in
+  py)  run_py ;;
+  sh)  run_sh ;;
+  all) run_py; run_sh ;;
+  *)   echo "usage: tests/run [all|py|sh]"; exit 2 ;;
+esac
+
+echo
+if [ "$rc" -eq 0 ]; then echo "ALL TESTS GREEN"; else echo "SOME TESTS FAILED"; fi
+exit "$rc"

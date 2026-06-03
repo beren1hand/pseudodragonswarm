@@ -1,0 +1,220 @@
+# Design Notes v0.2 — a changelog of thinking
+
+*Status: prep notes, not a release. Records how the v0.2 understanding revises
+the v0 design (README.md + SPEC.md). This is a changelog of **thinking**, not of
+code — nothing here instructs a push.*
+
+---
+
+## The one-sentence shift
+
+**v0** framed Pseudodragon as *an application* — a `pseudodragon` CLI plus four
+bots, a custom router/classifier, a Telegram bridge, and a file-mail bus, all
+running *on* a Linux box.
+
+**v0.2** reframes it as *a way of using the box itself*: **a swarm is a Unix
+machine**, not an app that runs on one. The operating system already provides
+identity (uid), isolation (mode bits), capability (sudoers), audit (journald),
+mail, storage, and runtime sockets. We stop re-implementing those and instead
+**wire proven primitives together**. The only custom software left is a thin
+**router** that teaches AI CLI agents to be citizens of that machine and to talk
+on **IRC**.
+
+Guiding heuristics for every revision below:
+
+- **A swarm is a Unix machine.** If a thing can't be expressed as Unix state, it
+  won't survive a reboot.
+- **Old magic.** Reach for the oldest proven primitive; the older, the better.
+  We mostly stay out of its way.
+- **The router is the only custom code.**
+
+---
+
+## (a) Chat / transport
+
+**WAS** — Two transports, both bespoke. Bots talked to each other by dropping
+`*.msg` files into each other's `inbox/`, and a **custom router daemon
+(`pd-router`)** read the undirected pile and *classified* each message with a
+hand-rolled `pick_target()` — regex for an `@mention`, then a role-keyword
+match, then a fallback to `conductor`/`assistant`. Humans reached bots over a
+**Telegram bridge (`pd-telegram`)**, treated as a first-class, co-equal talk
+channel right next to the shell. "Smart routing" was explicitly meant to live in
+a `conductor` bot reasoning over the file pile.
+
+**NOW** — **Chat is IRC.** A local `ngircd`; channels are rooms (`#forge`),
+nicks are bots, and a human is just another nick in the room. There is no
+custom classifier and no file-mail "bus" for live conversation. Turn-taking is
+done by a **single serial orchestrator** that is the only thing allowed to
+dispatch: it hands the floor to **one bot at a time and waits for the reply**
+before moving on. A **budget** (`$N` = N laps of the room) is a hard stop. The
+radio operators' proword **`{OVER}`** — telegraph's `K` prosign, ~180 years old
+— is the turn terminator and rides as **visible channel text**: bare `{OVER}`
+means round-robin to the next speaker, `{OVER: name}` directs the floor. The
+router's transport framing `[Channel:Sender]` is invisible (stripped before the
+wire); `{...}` is visible control.
+
+**Telegram** is demoted from a co-equal lane to **an optional remote
+front-door plugin** — a way to reach the swarm from your phone, bridged onto IRC
+at the edge. It is **never the forge lane**; the bots' real conversation happens
+on the local ircd, and Telegram (if installed at all) is a gateway nick, not the
+bus.
+
+**WHY** — IRC (RFC 1459, 1993; the protocol shape is older still) is the
+oldest, most battle-hardened multi-party chat primitive in existence, with a
+local daemon that needs no accounts, tokens, TLS, or cloud. It gives us rooms,
+nicks, presence, and history for free — all things `pd-router` + `*.msg` were
+re-inventing badly. Reliability comes from **serial dispatch**: one orchestrator,
+one turn at a time, waiting — no concurrency between bots, no races, no runaway
+loops, and a budget that mathematically terminates. The "smart classifier" was a
+liability (a custom LLM-ish routing brain in the hot path); `{OVER}` replaces it
+with a visible, deterministic, human-legible hand-off that any participant —
+including the human — can read and use. *Proven in the VM this session: an
+`ngircd` + `#forge` with the three cyclopes conversing reliably via the serial
+orchestrator + budget + `{OVER}`.*
+
+---
+
+## (b) Filesystem layout
+
+**WAS** — Everything lived under a single app-owned data root,
+`/srv/pseudodragon`, with the framework in `/opt/pseudodragon`. The swarm's
+internal structure was a **numbered "band" scheme** (`00 MindMap` … `99
+Gardens`, with `brains/`, `comms/`, `reference/`, `state/`, `.secrets/` as the
+v0 subset), described in SPEC as "extensible (full scheme adds utilities,
+code…)". The bands were the *system's* organizing principle, and the wizard even
+offered "flat / banded (numbered)" as a directory-style choice for the whole
+install.
+
+**NOW** — **The FHS owns the system layout.** The Filesystem Hierarchy Standard
+*is* the framework's directory scheme. The mapping reads straight off the
+mythology of Unix:
+
+- identity / a bot's brain → its **home directory** (`soul.md` and
+  `directions.md` are its `.profile`/dotfiles)
+- the framework → **`/opt`**
+- shared knowledge → **`/usr/share`** + **`/srv`**
+- databases → **`/var/lib`**
+- mail → **`~/Maildir`**
+- runtime sockets → **`/run`**
+- the audit trail → **journald**
+
+The numbered band scheme is **retired at the system level.** Bands survive only
+as an *optional, personal overlay inside an individual bot's home* — a way one
+bot may choose to organize *its own* working notes, never the swarm's skeleton.
+
+**WHY** — A swarm is a Unix machine, so its layout should be the layout every
+Unix admin already knows and every tool already expects. Inventing a parallel
+numbered hierarchy meant we owned (and had to document, defend, and migrate) a
+filesystem convention the OS had already standardized decades ago. Deferring to
+the FHS means survival, security, and discoverability are inherited, not built:
+a reboot, a backup tool, a sysadmin's muscle memory all just work. Bands were a
+useful *personal* habit; they were never a good *system* contract.
+
+---
+
+## (c) Bot isolation
+
+**WAS** — v0 *did* give each bot its own Unix user (`pd-<name>`) — the strongest
+idea in the original design — but the privilege story was thin and partly
+shared. The secrets store was a single group-readable `pass`/gnupg directory all
+`pd-*` bots could decrypt; the "freedom dial" tuned only the *sysadmin* bot's
+sudo; and roles were named (`assistant`, `conductor`, …) without the roster
+itself encoding a privilege model. In the household practice that fed v0, several
+chat-only bots still ran under a human-ish or shared login.
+
+**NOW** — **uid-per-bot is the hard default, and the roster *is* the privilege
+map.** Every bot that writes code or does nontrivial filesystem work gets its
+**own uid** (its home is its brain). Stateless episodic chatbots share **one
+low-privilege "nobody-tier" user**. **No bot ever runs as the human's login** —
+that boundary is absolute. The mythic **names map onto the capability model**, so
+the roster reads as the security policy:
+
+- **Hephaestus** — the forge: full sudo.
+- **the cyclopes (Arges / Brontes / Steropes)** — his smiths: own uids, *scoped*
+  sudo.
+- **Tron** — the guard: zero credentials, read-only, its own group.
+- **Topham** — the conductor: orchestration only, no destructive power.
+- **Jane** — the assistant: her own service credentials and nothing else.
+
+**Roles are the canonical key; the names are a swappable default.**
+
+**WHY** — Isolation should be the kernel's job, expressed as Unix state, not a
+sandbox abstraction we maintain. A shared secrets group or a human login is a
+blast-radius waiting to happen; per-uid separation with the kernel as the bouncer
+makes "what can this bot touch?" answerable by `id`, `ls -l`, and `sudoers`
+instead of by reading our code. Encoding privilege into the *names* makes the
+design self-documenting: you can audit the swarm by reading its cast list.
+*Proven in the VM this session: the three cyclopes each ran as their own Unix
+user.*
+
+---
+
+## (d) Auth
+
+**WAS** — Two unsatisfying shapes. For the Claude engine, v0 leaned toward a
+**per-bot login** (`pseudodragon auth <bot>` — "log a claude bot in, one-time
+OAuth"), i.e. one OAuth dance per bot. Earlier household practice instead leaned
+on a **shared config dir** so multiple bots could share one credential by reading
+the same files. The first doesn't scale (N logins for N bots); the second leaks
+(every bot can read the shared credential at rest).
+
+**NOW** — **One login, intelligently shared — the keytab model.** A single OAuth
+login lands **one master credential**. From it, **sealed per-bot copies** are
+fanned out into each bot's *own* `.claude` (mode `600`, owned by that bot's uid),
+so **no bot can read a peer's credential at rest.** A **renewal timer** refreshes
+the master and re-fans the sealed copies — the swarm's equivalent of Kerberos
+`krenew`. This works because Claude Code's credential is a plain file
+(`~/.claude/.credentials.json`), so the keytab pattern applies directly. Engines
+stay first-class and pluggable (Claude Code **or** Ollama), behind one launcher
+seam; any tmux-able CLI drops in via a new adapter.
+
+**WHY** — This takes the *one login* convenience of the shared-dir approach and
+the *per-bot isolation* of separate logins, and keeps both, by borrowing the
+oldest proven answer to "one credential, many principals": Kerberos's keytab,
+distributing sealed, per-identity copies rather than a shared blob. One human
+login; N sealed copies the kernel keeps separated; a timer that re-fans on
+renewal. *Proven in the VM this session: `pseudodragon auth --all` mechanically
+verified, producing sealed `pd-sage:600` copies.*
+
+---
+
+## (e) What is the product?
+
+**WAS** — "**A CLI + four bots + plugins.**" v0 described an installer that
+stands up a `pseudodragon` CLI, a seed of four default bots (sysadmin, tron,
+assistant, conductor), a custom router, a Telegram bridge, and a plugin system —
+i.e. *an application you install* that happens to use Unix users underneath.
+
+**NOW** — **A set of conventions and a few tools that turn an ordinary Unix box
+into a swarm.** The product is not an app; it's the *practice* of delegating
+identity, isolation, capability, audit, mail, storage, and chat to the operating
+system and the FHS, plus IRC for the room. **The router is the only custom code.**
+Its single job is to be an **adapter registry**: each AI CLI (Claude Code first;
+Codex, Gemini, aider next) gets a small adapter implementing a fixed **six-verb**
+contract —
+
+> `start`/`resume(session)`, `ready()`, `deliver(turn)`, `capture(reply)`,
+> `turn_complete()`, `stop()`
+
+— and the router wires it onto the Unix machine and IRC. The pitch becomes:
+*"give me any AI CLI that does these six things and I make it a citizen of a Unix
+swarm that talks on IRC."* Everything else — chat, identity, isolation, audit,
+layout — the OS already wrote.
+
+**WHY** — Framing it as an app obligated us to own a platform (its filesystem
+scheme, its message bus, its auth, its isolation) and to keep them all working.
+Framing it as conventions-over-Unix means the OS carries the weight and our
+maintained surface shrinks to one well-defined adapter contract. Smaller custom
+surface, more durable system, and a clean extensibility story: new engines are
+new adapters, not new subsystems.
+
+---
+
+## v0.2 north star
+
+A swarm is a real Unix machine, not an app that runs on one: identity is a uid,
+isolation is a mode bit, capability is sudoers, audit is journald, chat is a
+local IRC room where bots take turns on `{OVER}`. We build almost nothing — we
+wire the oldest proven primitives together and stay out of their way. The only
+custom software is the router: an adapter registry that teaches any AI CLI six
+verbs and makes it a citizen of that machine.
