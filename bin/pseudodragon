@@ -111,7 +111,7 @@ cmd_new_bot(){
     *) pos+=("$1"); shift;;
   esac; done
   local name="${pos[0]:-}" role="${pos[1]:-assistant}"
-  [ -n "$name" ] || die "usage: new-bot <name> [role] [--engine claude|ollama] [--model M]"
+  [ -n "$name" ] || die "usage: new-bot <name> [role] [--engine claude|ollama|codex] [--model M]"
   local roledir="$PD_PREFIX/roles/$role"
   if [ ! -d "$roledir" ]; then
     for d in "$PD_PREFIX"/plugins/*/roles/"$role"; do [ -d "$d" ] && roledir="$d" && break; done
@@ -138,7 +138,7 @@ EOF
     : > "$brain/engine.conf"
     [ -n "$eng" ] && echo "ENGINE=$eng" >> "$brain/engine.conf"
     if [ -n "$model" ]; then
-      case "${eng:-claude}" in ollama) echo "OLLAMA_MODEL=$model";; *) echo "CLAUDE_MODEL=$model";; esac >> "$brain/engine.conf"
+      case "${eng:-claude}" in ollama) echo "OLLAMA_MODEL=$model";; codex) echo "CODEX_MODEL=$model";; *) echo "CLAUDE_MODEL=$model";; esac >> "$brain/engine.conf"
     fi
   fi
   if [ "$eng" = claude ]; then
@@ -289,6 +289,9 @@ cmd_doctor(){
     chk "model $OLLAMA_MODEL present"     "curl -fsS $OLLAMA_HOST/api/tags | grep -q '${OLLAMA_MODEL%%:*}'"
   elif [ "$ENGINE" = claude ]; then
     chk "claude installed"                "command -v claude"
+  elif [ "$ENGINE" = codex ]; then
+    chk "codex installed"                 "command -v codex"
+    chk "codex auth present"              "test -f \"\${CODEX_HOME:-\$HOME/.codex}/auth.json\""
   fi
   if [ "$SECRETS_BACKEND" = pass ]; then
     secret_set __doctor__ "pong-$$" >/dev/null 2>&1
@@ -448,7 +451,7 @@ usage(){ cat <<EOF
 Pseudodragon Swarm — self-hosted AI agents, the Unix way
   init                      set up the swarm (root): group, dirs, secrets, router, systemd
   init-defaults             create the 4 default bots (sysadmin sysassist conductor assistant)
-  new-bot <name> [role] [--engine claude|ollama] [--model M]   create + start a bot
+  new-bot <name> [role] [--engine claude|ollama|codex] [--model M]   create + start a bot
   rm-bot <name>             stop + archive a bot (reversible)
   start|stop|restart|status [name|--all]
   say <bot> "message"       send a message and print the reply

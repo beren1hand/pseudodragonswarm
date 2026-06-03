@@ -110,6 +110,7 @@ def main():
                 k, v = line.split("=", 1)
                 conf[k.strip()] = v.strip()
     conf.setdefault("CLAUDE_CONFIG_DIR", os.environ.get("CLAUDE_CONFIG_DIR", os.path.join(brain, ".claude")))
+    conf.setdefault("CODEX_HOME", os.environ.get("CODEX_HOME", os.path.join(brain, ".codex")))
     conf.setdefault("HOME", os.environ.get("HOME", brain))
     inbox, arch, outbox = (os.path.join(brain, d) for d in ("inbox", "archive", "outbox"))
     resp = os.path.join(swarm, "comms", "responses")

@@ -205,9 +205,19 @@ lib/engine/claude
   to `$OLLAMA_HOST/api/generate`. `capture` prints `.response`. `turn_complete`
   is true at response end (EOF). `stop` is a no-op. Resume = replay the transcript
   as context.
-- **Codex / Gemini / aider** (long-lived TUI, like Claude Code): same tmux-pane
-  pattern as §2.2; `capture` tails whatever structured output that CLI emits
-  (JSON stream or stdout), `turn_complete` on its end-of-turn signal.
+- **Codex** (one-shot, stateful by id — SHIPPED, `lib/engine/codex`): OpenAI's
+  Codex CLI has a *real* non-interactive mode (`codex exec`), so it never needs a
+  tmux pane or send-keys — the thing that makes Claude Code awkward to wrap.
+  `start`/`resume` map to a session id (`codex exec resume --last`); `deliver` is
+  `codex exec --skip-git-repo-check -s read-only -o LAST.txt -- "<prompt>"`;
+  `capture` is `cat LAST.txt` — `--output-last-message` hands back the final
+  agent message and nothing else, so `turn_complete` is implicit (exec runs to
+  completion). The persona folds into the prompt (no system-prompt flag); auth is
+  the keytab pattern via `CODEX_HOME` instead of `CLAUDE_CONFIG_DIR`. This is the
+  proof that a *better*-behaved CLI is *easier*, not harder, to make a citizen.
+- **Gemini / aider** (long-lived TUI, like Claude Code): the tmux-pane pattern of
+  §2.2; `capture` tails whatever structured output that CLI emits (JSON stream or
+  stdout), `turn_complete` on its end-of-turn signal.
 
 The promise holds: **implement these six verbs and your AI CLI becomes a citizen
 of the swarm.**

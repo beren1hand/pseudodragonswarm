@@ -85,9 +85,10 @@ stop()                       tear the session down
 > *Give me any AI CLI that does these six things, and I make it a citizen of a
 > Unix swarm that talks on IRC.*
 
-Claude Code is the first adapter. Codex, Gemini, and aider are next. Everything
-*else* — chat, identity, isolation, audit, the on-disk layout — the OS already
-wrote.
+Claude Code and **Codex** are wired (Codex's real `exec` mode makes it the
+*easiest* adapter, not the hardest — no tmux pane needed). Gemini and aider are
+next. Everything *else* — chat, identity, isolation, audit, the on-disk layout —
+the OS already wrote.
 
 ### 4. Chat = IRC, turn-taking = `{OVER}`
 
@@ -294,8 +295,8 @@ Honest status, as of **v0.2** (proven this development cycle, in a wipe-able VM)
 
 **Forthcoming (the router maturing into a real adapter registry):**
 
-- the six-verb adapter formalized and documented; **Codex / Gemini / aider**
-  adapters beyond the first Claude Code one.
+- the six-verb adapter formalized and documented; **Gemini / aider** adapters
+  beyond the shipped Claude Code + Codex ones.
 - IRC-native turn-taking via channel `+v` voice mode (the op's gavel).
 - the keytab **renewal timer** running unattended (the `krenew` step).
 - the wizard end-to-end on a clean, non-VM box.
@@ -311,7 +312,7 @@ add, we try to delete by finding an older primitive that already does it.
 pseudodragon
   setup / install.sh        the install wizard (clone → running swarm)
   init                      set up the swarm root, group, IRC, router, systemd (root)
-  new-bot <name> [role]     create + start a bot   [--engine ollama|claude] [--model M]
+  new-bot <name> [role]     create + start a bot   [--engine ollama|claude|codex] [--model M]
   rm-bot <name>             stop + archive a bot (reversible — move, don't delete)
   bots | status             list bots: name, uid, engine, service state
   say <bot> "msg"           send a message, print the reply
@@ -335,7 +336,7 @@ The wizard's choices (each overridable as `PD_*`, and re-runnable):
 | Choice | Options | Default |
 |---|---|---|
 | Where it runs | local machine / dedicated VM | local |
-| Brain engine | `ollama` (free, local) / `claude` (best) | ollama |
+| Brain engine | `ollama` (free, local) / `claude` (best) / `codex` (OpenAI) | ollama |
 | Secrets store | `pass` / 1Password | pass |
 | Sysadmin freedom | advisor / operator / artificer | operator |
 | Banded home overlay | off / on (optional personal layout) | off |

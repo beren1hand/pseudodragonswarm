@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# codex engine — drive OpenAI Codex CLI non-interactively.
+# Read {"system":..,"prompt":..} JSON on stdin, print the reply on stdout.
+#
+# Codex ships a REAL one-shot mode (`codex exec`), so — unlike a TUI that you
+# can only reach with tmux send-keys — this adapter needs no pane, no
+# screen-scraping, no `{OVER}` heuristics to know a turn ended. `exec` runs to
+# completion and `--output-last-message` hands us the final agent message and
+# nothing else. That makes codex strictly easier to wrap than an interactive
+# CLI: deliver+capture collapse into one deterministic call.
+#
+# All bots share one login via CODEX_HOME (the admin runs `codex login` once
+# against that dir) — the same keytab pattern the claude engine uses with
+# CLAUDE_CONFIG_DIR. Sandbox defaults to read-only: the swarm's bot loop is a
+# *conversation* loop, not a coding agent, so it should never touch the disk.
+set -uo pipefail
+: "${CODEX_MODEL:=}"
+: "${CODEX_HOME:=}"
+: "${CODEX_SANDBOX:=read-only}"      # read-only | workspace-write | danger-full-access
+[ -n "$CODEX_HOME" ] && export CODEX_HOME
+
+payload="$(cat)"
+field() { printf '%s' "$payload" | python3 -c 'import json,sys;sys.stdout.write(json.load(sys.stdin).get(sys.argv[1],""))' "$1"; }
+system="$(field system)"
+prompt="$(field prompt)"
+
+if ! command -v codex >/dev/null 2>&1; then
+  echo "[codex not installed — re-run install.sh and choose the codex engine]"
+  exit 0
+fi
+
+# `codex exec` has no first-class system-prompt flag; fold the persona into the
+# instructions, same as the ollama path treats its "system" field.
+full="$prompt"
+[ -n "$system" ] && full="$system"$'\n\n'"$prompt"
+
+out="$(mktemp)"; trap 'rm -f "$out"' EXIT
+args=(exec --skip-git-repo-check -s "$CODEX_SANDBOX" -o "$out")
+[ -n "$CODEX_MODEL" ] && args+=(-m "$CODEX_MODEL")
+
+timeout 150 codex "${args[@]}" -- "$full" >/dev/null 2>&1 || true
+
+if [ -s "$out" ]; then
+  cat "$out"
+else
+  # Adapter contract: capture is never silently empty. Surface the likely cause.
+  echo "[codex engine: no reply — not authenticated? run 'codex login' (against CODEX_HOME if set), or check 'codex doctor']"
+fi
