@@ -93,7 +93,7 @@ EOF
 # scaffold the four default bots
 cmd_init_defaults(){
   pds_need_root init-defaults
-  cmd_new_bot sysadmin sysadmin
+  cmd_new_bot hephaestus sysadmin
   cmd_new_bot sysassist sysassist
   cmd_new_bot conductor conductor
   cmd_new_bot assistant assistant
@@ -569,7 +569,7 @@ cmd_audit(){
 usage(){ cat <<EOF
 Pseudodragon Swarm — self-hosted AI agents, the Unix way
   init                      set up the swarm (root): group, dirs, secrets, router, systemd
-  init-defaults             create the 4 default bots (sysadmin sysassist conductor assistant)
+  init-defaults             create the 4 default bots (hephaestus sysassist conductor assistant)
   new-bot <name> [role] [--engine claude|ollama|codex] [--model M]   create + start a bot
   rm-bot <name>             stop + archive a bot (reversible)
   start|stop|restart|status [name|--all]

@@ -119,7 +119,7 @@ run_install(){
     grep -q '^TARGET=' "$conf" 2>/dev/null || printf 'TARGET=%s\n' "$TARGET" >> "$conf"; } 2>/dev/null || true
 
   phase "Creating your bots"
-  pseudodragon new-bot sysadmin sysadmin
+  pseudodragon new-bot hephaestus sysadmin
   pseudodragon freedom "$FREEDOM" || warn "could not apply freedom tier '$FREEDOM'"
   pseudodragon new-bot tron tron >/dev/null 2>&1 || warn "Tron not available yet in this build"
   if [ "$P_ASSIST" = 1 ]; then pseudodragon new-bot jane assistant; fi
@@ -128,14 +128,14 @@ run_install(){
     [ -d "$HERE/plugins/autophilosophers" ] && pseudodragon plugin add "$HERE/plugins/autophilosophers" || true
   fi
   if [ "$WANT_TG" = 1 ] && [ -n "${TG_TOKEN:-}" ]; then
-    local tgbot=jane; [ "$P_ASSIST" = 1 ] || tgbot=sysadmin
+    local tgbot=jane; [ "$P_ASSIST" = 1 ] || tgbot=hephaestus
     pseudodragon telegram add "$tgbot" "$TG_TOKEN" || warn "telegram wiring failed; do it later with 'pseudodragon telegram add'"
   fi
 
   if [ "$ENGINE" = claude ]; then
     phase "One-time Claude login"
     note "Claude Code needs one login, shared by every bot (no API key, nothing stored in plaintext)."
-    local firstbot=sysadmin; [ "$P_ASSIST" = 1 ] && firstbot=jane
+    local firstbot=hephaestus; [ "$P_ASSIST" = 1 ] && firstbot=jane
     if [ "$UNATTENDED" = 1 ]; then
       warn "When you're ready, run:  sudo pseudodragon auth $firstbot   (opens the login, then exit)"
     else
@@ -147,7 +147,7 @@ run_install(){
 }
 
 done_message(){
-  local first=jane; [ "$P_ASSIST" = 1 ] || first=sysadmin
+  local first=jane; [ "$P_ASSIST" = 1 ] || first=hephaestus
   printf "\n"; line
   printf "  ${G}${B}Your swarm is alive.${Z}\n\n"
   printf "  Talk to a bot from this shell:\n"
@@ -225,7 +225,7 @@ collect_creds
 printf "\n${C}${B}  Summary${Z}\n"; line
 printf "    target=${B}%s${Z}  engine=${B}%s${Z}  layout=${B}%s${Z}  secrets=${B}%s${Z}  freedom=${B}%s${Z}\n" \
   "$TARGET" "$ENGINE" "$LAYOUT" "$SECRETS" "$FREEDOM"
-printf "    bots: ${B}sysadmin${Z}, ${B}tron${Z}"
+printf "    bots: ${B}hephaestus${Z}, ${B}tron${Z}"
 [ "$P_ASSIST" = 1 ] && printf ", ${B}jane${Z}" || true
 [ "$P_PHIL"   = 1 ] && printf ", ${B}conductor${Z} + ${B}autophilosophers${Z}" || true
 [ "$WANT_TG"  = 1 ] && printf "   ${D}(+ Telegram)${Z}" || true

@@ -59,8 +59,9 @@ prev="$(cat "$statef" 2>/dev/null || true)"
 printf '%s\n' "$sig" > "$statef" 2>/dev/null || true
 if [ "$drift" -gt 0 ] && [ "$sig" != "$prev" ]; then
   body="Tron's security sweep found $drift drift finding(s) at $ts. See 'pseudodragon audit' for detail. The fixes are yours to make — I only watch."
+  sa="$(awk -F'\t' '$2=="sysadmin"{print $1; exit}' "$(pds_registry)" 2>/dev/null)"
   asst="$(awk -F'\t' '$2=="assistant"{print $1; exit}' "$(pds_registry)" 2>/dev/null)"
-  for to in sysadmin $asst; do
+  for to in $sa $asst; do                       # resolve by ROLE (survives any rename, e.g. hephaestus)
     pds_bot_known "$to" 2>/dev/null && pds_msg_write tron "$to" "security: $drift drift finding(s)" none "" "$body" >/dev/null 2>&1 || true
   done
 fi
