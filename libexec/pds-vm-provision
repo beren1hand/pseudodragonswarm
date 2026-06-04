@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# pds-vm-provision — create a fresh, NAMED Ubuntu-cloud KVM/libvirt VM from scratch
+# (multi-VM: each gets its own dir, key, disk, libvirt domain `pds-<name>`).
+# Run as root. Idempotent on the shared base image; refuses to clobber an existing VM.
+#
+#   pds-vm-provision <name> [--ram MB] [--vcpus N] [--disk GB] [--release noble]
+#
+# State (FHS): /var/lib/pseudodragon/vm/images/<release>-cloud.img  (shared, cached, verified)
+#              /var/lib/pseudodragon/vm/<name>/{id_ed25519[.pub],user-data,meta-data,seed.img,<name>.qcow2,vm.conf}
+set -uo pipefail
+[ "$(id -u)" = 0 ] || { echo "pds-vm-provision: run as root" >&2; exit 1; }
+
+NAME="${1:-}"; shift || true
+[ -n "$NAME" ] || { echo "usage: pds-vm-provision <name> [--ram MB] [--vcpus N] [--disk GB] [--release noble]" >&2; exit 2; }
+case "$NAME" in *[!a-z0-9-]*|-*|"") echo "vm name must be lowercase alnum/hyphen: '$NAME'" >&2; exit 2;; esac
+
+RAM=8192; VCPUS=4; DISK=30; RELEASE=noble
+while [ $# -gt 0 ]; do case "$1" in
+  --ram) RAM="$2"; shift 2;; --vcpus) VCPUS="$2"; shift 2;;
+  --disk) DISK="$2"; shift 2;; --release) RELEASE="$2"; shift 2;; *) shift;; esac; done
+
+if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then G=$'\e[32m'; Rd=$'\e[31m'; D=$'\e[2m'; Z=$'\e[0m'; else G='' Rd='' D='' Z=''; fi
+LOG="${PDS_INSTALL_LOG:-$(mktemp /tmp/pds-vm.XXXXXX.log)}"
+ok(){ printf '  %s✓%s %s\n' "$G" "$Z" "$*" >&2; }
+die(){ printf '  %s✗ %s%s\n' "$Rd" "$*" "$Z" >&2; printf '  %s(details: %s)%s\n' "$D" "$LOG" "$D" >&2; exit 1; }
+run(){ local l="$1"; shift; printf '  %s·%s %s… ' "$D" "$Z" "$l" >&2
+  if "$@" >>"$LOG" 2>&1; then printf '\r  %s✓%s %s\033[K\n' "$G" "$Z" "$l" >&2; else printf '\r  %s✗%s %s\033[K\n' "$Rd" "$Z" "$l" >&2; die "step failed: $l"; fi; }
+
+DOMAIN="pds-$NAME"
+ROOT=/var/lib/pseudodragon/vm
+IMG_DIR="$ROOT/images"; VM_DIR="$ROOT/$NAME"
+BASE="$IMG_DIR/$RELEASE-cloud.img"
+IMG_URL="https://cloud-images.ubuntu.com/$RELEASE/current/$RELEASE-server-cloudimg-amd64.img"
+SUM_URL="https://cloud-images.ubuntu.com/$RELEASE/current/SHA256SUMS"
+
+virsh dominfo "$DOMAIN" >/dev/null 2>&1 && die "a VM named '$NAME' (domain $DOMAIN) already exists — pick another name or 'pseudodragon vm rm $NAME'"
+
+# 1) host virtualization deps (idempotent)
+if ! command -v virt-install >/dev/null 2>&1 || ! command -v cloud-localds >/dev/null 2>&1; then
+  export DEBIAN_FRONTEND=noninteractive
+  run "installing virtualization deps (qemu/libvirt/virtinst)" \
+    apt-get install -y -qq qemu-kvm libvirt-daemon-system libvirt-clients virtinst cloud-image-utils
+fi
+run "starting libvirtd" systemctl enable --now libvirtd
+# ensure the default NAT network is up + autostarts
+if ! virsh net-info default >/dev/null 2>&1; then virsh net-define /usr/share/libvirt/networks/default.xml >/dev/null 2>&1 || true; fi
+virsh net-start default >/dev/null 2>&1 || true
+virsh net-autostart default >/dev/null 2>&1 || true
+
+mkdir -p "$IMG_DIR" "$VM_DIR"
+
+# 2) base cloud image — fetch once, verify SHA256
+if [ ! -f "$BASE" ]; then
+  run "fetching Ubuntu $RELEASE cloud image (~700MB, one-time)" \
+    bash -c "curl -fSL '$IMG_URL' -o '$BASE.part' && mv '$BASE.part' '$BASE'"
+  run "verifying image checksum" bash -c "
+    sums=\$(curl -fsSL '$SUM_URL') || exit 1
+    want=\$(printf '%s\n' \"\$sums\" | grep '$RELEASE-server-cloudimg-amd64.img' | awk '{print \$1}' | head -1)
+    [ -n \"\$want\" ] || exit 1
+    got=\$(sha256sum '$BASE' | awk '{print \$1}')
+    [ \"\$want\" = \"\$got\" ]"
+else ok "base image cached ($BASE)"; fi
+
+# 3) per-VM ssh key
+if [ ! -f "$VM_DIR/id_ed25519" ]; then
+  run "generating per-VM ssh key" ssh-keygen -t ed25519 -N '' -C "pds-$NAME" -f "$VM_DIR/id_ed25519"
+fi
+PUBKEY="$(cat "$VM_DIR/id_ed25519.pub")"
+
+# 4) cloud-init seed (NOPASSWD dev user, key-only ssh)
+cat > "$VM_DIR/meta-data" <<EOF
+instance-id: $NAME-001
+local-hostname: $NAME
+EOF
+cat > "$VM_DIR/user-data" <<EOF
+#cloud-config
+hostname: $NAME
+users:
+  - name: dev
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    ssh_authorized_keys:
+      - $PUBKEY
+ssh_pwauth: false
+EOF
+run "building cloud-init seed" cloud-localds "$VM_DIR/seed.img" "$VM_DIR/user-data" "$VM_DIR/meta-data"
+
+# 5) backing disk (copy-on-write over the shared base; grows to DISK on first boot)
+run "creating ${DISK}G backing disk" \
+  qemu-img create -f qcow2 -F qcow2 -b "$BASE" "$VM_DIR/$NAME.qcow2" "${DISK}G"
+
+# 6) define + boot
+run "defining + booting VM $DOMAIN (${RAM}MB / ${VCPUS} vCPU)" \
+  virt-install --import --name "$DOMAIN" --memory "$RAM" --vcpus "$VCPUS" \
+    --disk "path=$VM_DIR/$NAME.qcow2,format=qcow2,bus=virtio" \
+    --disk "path=$VM_DIR/seed.img,device=cdrom" \
+    --os-variant "ubuntu${RELEASE}" --network network=default \
+    --graphics none --noautoconsole --autostart
+# (--os-variant may not know the codename; fall back generically if needed)
+virsh dominfo "$DOMAIN" >/dev/null 2>&1 || \
+  run "defining + booting VM $DOMAIN (generic os-variant)" \
+    virt-install --import --name "$DOMAIN" --memory "$RAM" --vcpus "$VCPUS" \
+      --disk "path=$VM_DIR/$NAME.qcow2,format=qcow2,bus=virtio" \
+      --disk "path=$VM_DIR/seed.img,device=cdrom" \
+      --os-variant linux2024 --network network=default --graphics none --noautoconsole --autostart
+
+# 7) wait for IP + ssh
+printf '  %s·%s waiting for VM network + ssh (cloud-init first boot)… ' "$D" "$Z" >&2
+IP=""; SSHOPT=(-i "$VM_DIR/id_ed25519" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5)
+for i in $(seq 1 60); do
+  IP="$(virsh -q domifaddr "$DOMAIN" --source lease 2>/dev/null | grep -oE '192\.168\.122\.[0-9]+' | head -1)"
+  if [ -n "$IP" ] && ssh "${SSHOPT[@]}" "dev@$IP" true 2>/dev/null; then break; fi
+  sleep 5
+done
+[ -n "$IP" ] || { printf '\r\033[K' >&2; die "VM booted but never got an IP (check: virsh console $DOMAIN)"; }
+printf '\r  %s✓%s VM up at %s\033[K\n' "$G" "$Z" "$IP" >&2
+
+# 8) record state for the `pseudodragon vm` manager
+cat > "$VM_DIR/vm.conf" <<EOF
+NAME=$NAME
+DOMAIN=$DOMAIN
+RELEASE=$RELEASE
+RAM=$RAM
+VCPUS=$VCPUS
+DISK=$DISK
+KEY=$VM_DIR/id_ed25519
+IP=$IP
+EOF
+ok "VM '$NAME' provisioned (domain $DOMAIN, $IP). reach it: pseudodragon vm ssh $NAME"
+echo "$IP"   # stdout: the IP, for callers that capture it

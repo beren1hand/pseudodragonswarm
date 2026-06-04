@@ -1,99 +1,128 @@
 #!/usr/bin/env bash
 # install.sh — bootstrap Pseudodragon Swarm on a fresh Debian/Ubuntu box. Run as root.
-# The first fork is the engine: ollama (free/local) vs claude (best/needs account).
-set -euo pipefail
+# Installs host deps + the chosen AI engine, deploys the framework, runs `init`.
+# Engine is a 3-way choice: ollama (free/local) | claude (best) | codex (OpenAI).
+# Heavy commands stream to a logfile; the console shows a clean ✓/✗ status report.
+set -uo pipefail
 SRC="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 DEST=/opt/pseudodragon
 [ "$(id -u)" = 0 ] || { echo "run as root (sudo bash install.sh)"; exit 1; }
 
-# --prereqs-only: install the software but create NO swarm/users (cut a base image).
-# --wizard:       invoked from ./setup — skip the next-steps tail (setup prints them).
 PREREQS_ONLY=0; WIZARD=0
 for a in "$@"; do case "$a" in --prereqs-only) PREREQS_ONLY=1;; --wizard) WIZARD=1;; esac; done
 
-echo "== core deps (idempotent — apt skips what's already present) =="
-export DEBIAN_FRONTEND=noninteractive
-# Don't let a single flaky/expired mirror (clock skew on a fresh box, an offline
-# backports repo, etc.) abort the whole install — apt-get install is the real gate.
-apt-get update -qq || echo "WARN: apt-get update reported issues — continuing (check clock/network if installs fail below)"
-apt-get install -y -qq bash python3 git tmux pass gnupg jq curl rsync mosh openssh-server
+# ---- clean status UX: heavy output → log; console shows · doing / ✓ done / ✗ failed ----
+LOG="${PDS_INSTALL_LOG:-$(mktemp /tmp/pds-install.XXXXXX.log)}"
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then G=$'\e[32m'; Y=$'\e[33m'; Rd=$'\e[31m'; D=$'\e[2m'; Z=$'\e[0m'; else G='' Y='' Rd='' D='' Z=''; fi
+ok(){ printf '  %s✓%s %s\n' "$G" "$Z" "$*"; }
+warn(){ printf '  %s!%s %s\n' "$Y" "$Z" "$*"; }
+die(){ printf '  %s✗ %s%s\n' "$Rd" "$*" "$Z" >&2; printf '  %s(details: %s)%s\n' "$D" "$LOG" "$D" >&2; exit 1; }
+run(){ # run "label" cmd... — stream to log, show ✓/✗; abort on failure
+  local label="$1"; shift
+  printf '  %s·%s %s… ' "$D" "$Z" "$label"
+  if "$@" >>"$LOG" 2>&1; then printf '\r  %s✓%s %s\033[K\n' "$G" "$Z" "$label"; else
+    printf '\r  %s✗%s %s\033[K\n' "$Rd" "$Z" "$label"; die "step failed: $label"; fi
+}
+echo "  ${D}detailed install log: $LOG${Z}"
 
-# ----------------------------- the first fork: engine choice -----------------
+# ---- clock-skew guard: a reverted/old VM clock makes apt reject "not yet valid" metadata ----
+yr="$(date -u +%Y)"
+if [ "$yr" -lt 2025 ] 2>/dev/null; then
+  warn "system clock looks wrong ($(date -u)). apt may reject repo metadata."
+  if command -v timedatectl >/dev/null 2>&1; then timedatectl set-ntp true >/dev/null 2>&1 || true; sleep 2; fi
+fi
+
+# ---- host package manifest (single source of truth; disclosed by setup's preflight) ----
+export DEBIAN_FRONTEND=noninteractive
+CORE_PKGS="bash python3 git tmux pass gnupg jq curl rsync mosh openssh-server"
 ENGINE="${PDS_ENGINE:-}"
 if [ -z "$ENGINE" ]; then
   if [ -t 0 ]; then
     echo; echo "Choose the brain engine for your swarm:"
     echo "  1) ollama  — free, local, private  (great on a powerful box)"
-    echo "  2) claude  — Claude Code: best quality, needs an Anthropic account"
-    read -rp "Engine [1/2]: " ans
-    case "$ans" in 2|claude|c|C) ENGINE=claude;; *) ENGINE=ollama;; esac
-  else
-    ENGINE=ollama
-  fi
+    echo "  2) claude  — Claude Code: best quality, needs an Anthropic login"
+    echo "  3) codex   — OpenAI Codex CLI: needs a ChatGPT/OpenAI login"
+    read -rp "Engine [1/2/3]: " ans
+    case "$ans" in 2|claude|c|C) ENGINE=claude;; 3|codex|x|X) ENGINE=codex;; *) ENGINE=ollama;; esac
+  else ENGINE=ollama; fi
 fi
-echo "== engine: $ENGINE =="
+# claude's npm fallback and codex both need node/npm
+NODE_PKGS=""; case "$ENGINE" in claude|codex) NODE_PKGS="nodejs npm";; esac
 
-OLLAMA_MODEL="${PDS_OLLAMA_MODEL:-}"
-CLAUDE_MODEL="${PDS_CLAUDE_MODEL:-}"
+run "system package index (apt update)" bash -c 'apt-get update -qq || true'
+run "base packages (${CORE_PKGS%% *}, …${NODE_PKGS:+ +node})" apt-get install -y -qq $CORE_PKGS $NODE_PKGS
+for p in $CORE_PKGS; do command -v "${p%% *}" >/dev/null 2>&1 || true; done
+echo "  ${D}engine: $ENGINE${Z}"
 
-if [ "$ENGINE" = ollama ]; then
-  command -v ollama >/dev/null || { echo "installing ollama..."; curl -fsSL https://ollama.com/install.sh | sh; }
-  if [ -z "$OLLAMA_MODEL" ]; then
-    echo "== sizing a model to this box =="
-    OLLAMA_MODEL="$("$SRC/libexec/pds-recommend-model")"
-  fi
-  echo "== pulling ollama model: $OLLAMA_MODEL =="
-  ollama list 2>/dev/null | grep -q "${OLLAMA_MODEL%%:*}" || ollama pull "$OLLAMA_MODEL"
-elif [ "$ENGINE" = claude ]; then
-  if ! command -v claude >/dev/null 2>&1; then
-    echo "== installing Claude Code =="
-    curl -fsSL https://claude.ai/install.sh | bash \
-      || npm install -g @anthropic-ai/claude-code \
-      || echo "WARN: auto-install failed — install Claude Code manually (https://docs.anthropic.com/claude-code)"
-  fi
-  # The native installer drops claude under $HOME/.local (root-owned, mode 0700),
-  # which the per-bot uids can't reach. Relocate the runtime to a world-readable
-  # system path so every pds-<bot> can exec it.
-  claude_real="$(readlink -f "$(command -v claude 2>/dev/null || true)" 2>/dev/null || true)"
-  case "$claude_real" in
-    "$HOME"/.local/share/claude/*)
-      cp -a "$HOME/.local/share/claude" /usr/local/share/claude
-      chmod -R a+rX /usr/local/share/claude
-      ln -sf "$(printf '%s' "$claude_real" | sed "s#$HOME/.local/share#/usr/local/share#")" /usr/local/bin/claude
-      echo "   relocated claude -> /usr/local (readable by every bot uid)" ;;
-  esac
-  echo "NOTE: each claude bot authenticates once, into its own per-bot config:"
-  echo "      sudo pseudodragon auth <bot>     # opens /login; finish, then exit"
-fi
+OLLAMA_MODEL="${PDS_OLLAMA_MODEL:-}"; CLAUDE_MODEL="${PDS_CLAUDE_MODEL:-}"; CODEX_MODEL="${PDS_CODEX_MODEL:-}"
+
+# ---- relocate a privately-installed CLI to /usr/local so every bot uid can exec it ----
+# (the native Claude installer drops under root's $HOME/.local, mode 0700 — invisible to pds-<bot>.)
+relocate_if_private(){ # relocate_if_private <bin-path>
+  local real tree ver; real="$(readlink -f "$1" 2>/dev/null || true)"; [ -n "$real" ] || return 0
+  if sudo -u nobody test -r "$real" 2>/dev/null; then return 0; fi   # already world-readable → fine
+  tree="${real%%/versions/*}"; ver="versions/${real##*/versions/}"
+  [ "$tree" != "$real" ] && [ -d "$tree" ] || return 0
+  rm -rf /usr/local/share/claude 2>/dev/null || true
+  cp -a "$tree" /usr/local/share/claude && chmod -R a+rX /usr/local/share/claude
+  ln -sf "/usr/local/share/claude/$ver" /usr/local/bin/claude
+}
+
+case "$ENGINE" in
+  ollama)
+    command -v ollama >/dev/null 2>&1 || run "installing ollama" bash -c 'curl -fsSL https://ollama.com/install.sh | sh'
+    [ -n "$OLLAMA_MODEL" ] || OLLAMA_MODEL="$("$SRC/libexec/pds-recommend-model" 2>/dev/null || echo llama3.2:1b)"
+    if ! ollama list 2>/dev/null | grep -q "${OLLAMA_MODEL%%:*}"; then
+      run "pulling model $OLLAMA_MODEL (may be multi-GB)" ollama pull "$OLLAMA_MODEL"
+    else ok "model $OLLAMA_MODEL present"; fi
+    ;;
+  claude)
+    if ! command -v claude >/dev/null 2>&1; then
+      run "installing Claude Code" bash -c 'curl -fsSL https://claude.ai/install.sh | bash || npm install -g @anthropic-ai/claude-code'
+    fi
+    command -v claude >/dev/null 2>&1 || die "Claude Code install failed (see log; manual: https://docs.anthropic.com/claude-code)"
+    relocate_if_private "$(command -v claude)"
+    sudo -u nobody env HOME=/tmp "$(command -v claude)" --version >/dev/null 2>&1 \
+      || die "claude installed but not runnable by an unprivileged user — relocation failed"
+    ok "Claude Code ready ($(claude --version 2>/dev/null | head -1))"
+    ;;
+  codex)
+    if ! command -v codex >/dev/null 2>&1; then
+      run "installing Codex CLI (npm -g @openai/codex)" npm install -g @openai/codex
+    fi
+    command -v codex >/dev/null 2>&1 || die "Codex CLI install failed (see log; manual: npm i -g @openai/codex)"
+    # npm -g installs world-readable under the npm prefix; verify a bot uid can exec it.
+    sudo -u nobody env HOME=/tmp "$(command -v codex)" --version >/dev/null 2>&1 \
+      || die "codex installed but not runnable by an unprivileged user (check npm global prefix perms)"
+    ok "Codex CLI ready ($(codex --version 2>/dev/null | head -1))"
+    ;;
+esac
 
 if [ "$PREREQS_ONLY" = 1 ]; then
-  echo; echo "Prereqs installed (engine: $ENGINE). No swarm or users created."
-  echo "Snapshot this as your base image; later 'sudo bash install.sh' detects these and just configures."
+  echo; ok "Prereqs installed (engine: $ENGINE). No swarm or users created."
+  echo "  Snapshot this as your base image; later 'sudo bash install.sh' detects these and just configures."
   exit 0
 fi
 
-# ----------------------------- install the framework (root-owned, world-readable)
-echo "== install framework -> $DEST =="
-mkdir -p "$DEST"
-rsync -a --delete --no-o --no-g --exclude='.git' "$SRC"/ "$DEST"/
-chown -R root:root "$DEST"
-chmod -R u=rwX,go=rX "$DEST"
-chmod 0755 "$DEST"/bin/* "$DEST"/lib/engine/* "$DEST"/lib/secrets/* "$DEST"/plugins/*/tools/* 2>/dev/null || true
-find "$DEST/libexec" -type f -exec chmod 0755 {} + 2>/dev/null || true
-ln -sf "$DEST/bin/pseudodragon" /usr/local/bin/pseudodragon
-
-echo "== pseudodragon init =="
-ENGINE="$ENGINE" OLLAMA_MODEL="$OLLAMA_MODEL" CLAUDE_MODEL="$CLAUDE_MODEL" \
+# ---- deploy the framework (root-owned, world-readable) + init ----
+run "installing framework → $DEST" bash -c '
+  mkdir -p "'"$DEST"'"
+  rsync -a --delete --no-o --no-g --exclude=.git "'"$SRC"'"/ "'"$DEST"'"/
+  chown -R root:root "'"$DEST"'"
+  chmod -R u=rwX,go=rX "'"$DEST"'"
+  chmod 0755 "'"$DEST"'"/bin/* "'"$DEST"'"/lib/engine/* "'"$DEST"'"/lib/secrets/* "'"$DEST"'"/plugins/*/tools/* 2>/dev/null || true
+  find "'"$DEST"'"/libexec -type f -exec chmod 0755 {} + 2>/dev/null || true
+  ln -sf "'"$DEST"'"/bin/pseudodragon /usr/local/bin/pseudodragon'
+run "initializing swarm (pseudodragon init)" env \
+  ENGINE="$ENGINE" OLLAMA_MODEL="$OLLAMA_MODEL" CLAUDE_MODEL="$CLAUDE_MODEL" CODEX_MODEL="$CODEX_MODEL" \
   SECRETS_BACKEND="${SECRETS_BACKEND:-pass}" BANDED="${BANDED:-0}" "$DEST/bin/pseudodragon" init
 
 if [ "$WIZARD" != 1 ]; then
 cat <<EOF
 
 Done (engine: $ENGINE). Next:
-  sudo pseudodragon init-defaults     # sysadmin sysassist conductor assistant
-  pseudodragon doctor
-  pseudodragon say assistant "hello"
-  sudo pseudodragon plugin add $DEST/plugins/autophilosophers
-  symposium "What is a good life?"
+  sudo pseudodragon init-defaults     # hephaestus + the default roster
+  sudo pseudodragon doctor
+  pseudodragon say hephaestus "hello"
 EOF
 fi

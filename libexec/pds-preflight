@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# pds-preflight — check the box CAN do the install, and disclose what it'll do,
+# BEFORE anything is installed or any sudo is invoked. Print-only + assess; never
+# mutates the box, never escalates (the y/N consent gate lives in `setup`).
+#
+#   pds-preflight perms    # permissions/sudo (+ VM virt) — exits nonzero on a hard block
+#   pds-preflight sized    # resources (RAM/disk/vCPU/VRAM) + host-package disclosure
+#
+# Sized to the chosen path via env: PDS_ENGINE (ollama|claude|codex), PDS_TARGET
+# (local|vm), PDS_OLLAMA_MODEL, PDS_INVOKER. Output goes to stderr so a caller can
+# show it inline.
+set -uo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then G=$'\e[32m'; Y=$'\e[33m'; Rd=$'\e[31m'; D=$'\e[2m'; Z=$'\e[0m'; else G='' Y='' Rd='' D='' Z=''; fi
+ok(){   printf '    %s✓%s %s\n' "$G" "$Z" "$*" >&2; }
+warn(){ printf '    %s!%s %s\n' "$Y" "$Z" "$*" >&2; }
+bad(){  printf '    %s✗ %s%s\n' "$Rd" "$*" "$Z" >&2; }
+
+ENGINE="${PDS_ENGINE:-ollama}"; TARGET="${PDS_TARGET:-local}"
+INVOKER="${PDS_INVOKER:-${SUDO_USER:-$USER}}"
+
+# --------------------------------------------------------------- permissions
+cmd_perms(){
+  local hard=0
+  if [ "$(id -u)" = 0 ]; then ok "running as root"
+  elif ! command -v sudo >/dev/null 2>&1; then
+    bad "this install needs root, and 'sudo' isn't installed."; echo "      → re-run as root (e.g. 'su -' then 'bash setup')" >&2; hard=1
+  elif sudo -n true 2>/dev/null; then ok "sudo available (passwordless)"
+  elif sudo -v 2>/dev/null; then ok "sudo available (password accepted)"
+  else
+    bad "you don't have sudo rights — the install can't proceed."
+    echo "      → ask an admin to run:  sudo usermod -aG sudo $INVOKER   (then log out/in)" >&2; hard=1
+  fi
+  if [ "$TARGET" = vm ]; then
+    if [ -e /dev/kvm ]; then ok "/dev/kvm present (hardware virtualization on)"
+    else warn "/dev/kvm missing — enable VT-x/AMD-V in BIOS or the VM can't run (or runs slow)"; fi
+    local grps; grps=" $(id -nG "$INVOKER" 2>/dev/null) "
+    if [ "$(id -u)" = 0 ] || { case "$grps" in *" kvm "*) true;; *) false;; esac; }; then
+      ok "virtualization group access ok"
+    else warn "$INVOKER not in the kvm/libvirt groups yet — the installer adds them (you'll need to re-login once)"; fi
+  fi
+  return $hard
+}
+
+# --------------------------------------------------------------- resources
+_field(){ # _field LABEL HAVE NEED   (integers in GB)
+  local label="$1" have="$2" need="$3"
+  if [ "${have:-0}" -ge "$need" ] 2>/dev/null; then ok "$label ${have}GB (need ~${need}GB)"
+  else warn "$label ${have:-?}GB — recommended ≥${need}GB; install may struggle"; fi
+}
+cmd_resources(){
+  local mem disk cpus
+  mem=$(awk '/MemTotal/{printf "%d",$2/1024/1024}' /proc/meminfo 2>/dev/null)
+  disk=$(df -BG --output=avail /opt 2>/dev/null | tail -1 | tr -dc 0-9)
+  [ -n "$disk" ] || disk=$(df -BG --output=avail / 2>/dev/null | tail -1 | tr -dc 0-9)
+  cpus=$(nproc 2>/dev/null || echo 1)
+  local need_mem=2 need_disk=3
+  case "$ENGINE" in claude|codex) need_disk=$((need_disk+2));; ollama) need_disk=$((need_disk+10));; esac
+  if [ "$TARGET" = vm ]; then need_mem=8; need_disk=$((need_disk+30)); fi
+  _field RAM  "$mem"  "$need_mem"
+  _field disk "$disk" "$need_disk"
+  if [ "$TARGET" = vm ] && [ "${cpus:-1}" -lt 4 ] 2>/dev/null; then warn "vCPU ${cpus} — a VM wants ≥4 for comfort"; else ok "vCPU ${cpus}"; fi
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    local v; v=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc 0-9)
+    [ -n "$v" ] && ok "GPU: NVIDIA ${v}MB VRAM" || ok "GPU: NVIDIA present"
+  elif [ "$ENGINE" = ollama ]; then
+    warn "no NVIDIA GPU detected — ollama runs on CPU (slower); a smaller model is wise"
+  fi
+}
+
+# --------------------------------------------------------------- disclosure
+cmd_disclose(){
+  local pkgs="bash python3 git tmux pass gnupg jq curl rsync mosh openssh-server"
+  case "$ENGINE" in claude|codex) pkgs="$pkgs nodejs npm";; esac
+  [ "$TARGET" = vm ] && pkgs="$pkgs qemu-kvm libvirt-daemon-system libvirt-clients virtinst cloud-image-utils"
+  printf '    %sWill apt-install on the host:%s %s\n' "$D" "$Z" "$pkgs" >&2
+  case "$ENGINE" in
+    ollama) local m="${PDS_OLLAMA_MODEL:-$("$HERE/pds-recommend-model" 2>/dev/null | head -1 || echo llama3.2:1b)}"; m="${m:-llama3.2:1b}"
+            printf '    %sWill fetch:%s ollama (ollama.com/install.sh) + model %s (multi-GB)\n' "$D" "$Z" "$m" >&2;;
+    claude) printf '    %sWill fetch:%s Claude Code (claude.ai/install.sh)\n' "$D" "$Z" >&2;;
+    codex)  printf '    %sWill fetch:%s @openai/codex (npm, global)\n' "$D" "$Z" >&2;;
+  esac
+  local paths="/opt/pseudodragon /etc/pseudodragon /srv/pseudodragon /usr/local/bin"
+  [ "$TARGET" = vm ] && paths="$paths /var/lib/pseudodragon/vm"
+  printf '    %sWrites to:%s %s\n' "$D" "$Z" "$paths" >&2
+}
+
+case "${1:-}" in
+  perms)     cmd_perms ;;
+  resources) cmd_resources ;;
+  disclose)  cmd_disclose ;;
+  sized)     cmd_resources; echo >&2; cmd_disclose ;;
+  *) echo "usage: pds-preflight {perms|resources|disclose|sized}" >&2; exit 2 ;;
+esac

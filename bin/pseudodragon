@@ -588,12 +588,40 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   plugin add <dir> | plugin list
   doctor                    health check (exit nonzero on failure)
   logs <bot> [n]            tail a bot's log
+  vm <create|list|ssh|ip|start|stop|rm|console> [name]   manage named libvirt VMs (root)
 EOF
+}
+
+# ---------------------------------------------------------------- vm (named libvirt VMs)
+_vm_conf(){ local f="/var/lib/pseudodragon/vm/$1/vm.conf"; [ -f "$f" ] || die "no VM named '$1' (see: pseudodragon vm list)"; . "$f"; }
+_vm_ip(){ virsh -q domifaddr "$1" --source lease 2>/dev/null | grep -oE '192\.168\.122\.[0-9]+' | head -1; }
+cmd_vm(){
+  local sub="${1:-list}"; shift || true
+  case "$sub" in
+    create) pds_need_root "vm create"; exec "$PDS_PREFIX/libexec/pds-vm-provision" "$@";;
+    list)   pds_need_root "vm list"
+            printf '%-16s %-12s %-15s %s\n' NAME DOMAIN IP STATE
+            local d; for d in /var/lib/pseudodragon/vm/*/vm.conf; do [ -f "$d" ] || continue
+              ( . "$d"; printf '%-16s %-12s %-15s %s\n' "$NAME" "$DOMAIN" "$(_vm_ip "$DOMAIN" || echo "${IP:-?}")" "$(virsh -q domstate "$DOMAIN" 2>/dev/null || echo '?')" ); done;;
+    ssh)    pds_need_root "vm ssh"; local n="${1:?usage: vm ssh <name> [cmd...]}"; shift || true; _vm_conf "$n"
+            local ip; ip="$(_vm_ip "$DOMAIN")"; ip="${ip:-$IP}"
+            exec ssh -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "dev@$ip" "$@";;
+    ip)     pds_need_root "vm ip"; _vm_conf "${1:?usage: vm ip <name>}"; _vm_ip "$DOMAIN";;
+    start)  pds_need_root "vm start"; _vm_conf "${1:?}"; virsh start "$DOMAIN";;
+    stop)   pds_need_root "vm stop"; _vm_conf "${1:?}"; virsh shutdown "$DOMAIN";;
+    console) pds_need_root "vm console"; _vm_conf "${1:?}"; virsh console "$DOMAIN";;
+    rm)     pds_need_root "vm rm"; local n="${1:?usage: vm rm <name>}"; _vm_conf "$n"
+            virsh destroy "$DOMAIN" 2>/dev/null || true; virsh undefine "$DOMAIN" --nvram 2>/dev/null || virsh undefine "$DOMAIN" 2>/dev/null || true
+            mv "/var/lib/pseudodragon/vm/$n" "/var/lib/pseudodragon/vm/.removed-$n-$(date +%s)" 2>/dev/null || true
+            echo ">> VM '$n' destroyed; its disk dir archived (move-don't-delete).";;
+    *) die "usage: pseudodragon vm {create <name> [--ram MB --vcpus N --disk GB]|list|ssh <name> [cmd]|ip <name>|start|stop|console|rm <name>}";;
+  esac
 }
 
 cmd="${1:-help}"; shift || true
 case "$cmd" in
   init) cmd_init;;
+  vm) cmd_vm "$@";;
   init-defaults) cmd_init_defaults;;
   new-bot) cmd_new_bot "$@";;
   rm-bot) cmd_rm_bot "$@";;
