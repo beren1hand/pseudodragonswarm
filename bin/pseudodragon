@@ -310,12 +310,23 @@ cmd_auth(){
   pds_need_root auth
   local bot="${1:?usage: auth <bot>}"
   pds_bot_known "$bot" || die "unknown bot '$bot' (see: pseudodragon bots)"
-  command -v claude >/dev/null 2>&1 || die "claude not installed (install Claude Code first)"
-  local user brain home ccd
+  local user brain home ccd eng
   user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"; user="${user:-$(pds_user "$bot")}"
   brain="$(pds_brain "$bot")"
+  eng="$(awk -F= '/^ENGINE=/{print $2; exit}' "$brain/engine.conf" 2>/dev/null)"; eng="${eng:-$ENGINE}"
   if [ "$user" = "$(pds_user "$bot")" ]; then home="$brain"; ccd="$brain/.claude"
   else home="$SWARM_ROOT/.shared/$user"; ccd="$home/.claude"; fi
+  if [ "$eng" = codex ]; then
+    command -v codex >/dev/null 2>&1 || die "codex not installed"
+    local cxh="$home/.codex"
+    mkdir -p "$cxh"; chown -R "$user:$GROUP" "$cxh" 2>/dev/null; chmod 700 "$cxh"
+    echo ">> Codex device-auth as $user (CODEX_HOME: $cxh)."
+    echo "   A short code + URL will appear — approve it on any device, then it finishes on its own."
+    sudo -u "$user" env HOME="$home" CODEX_HOME="$cxh" codex login --device-auth || true
+    echo ">> Auth done. Apply it:  pseudodragon restart $bot"
+    return
+  fi
+  command -v claude >/dev/null 2>&1 || die "claude not installed (install Claude Code first)"
   mkdir -p "$ccd"; chown -R "$user:$GROUP" "$ccd" 2>/dev/null; chmod 700 "$ccd"
   echo ">> Launching Claude Code as $user (config: $ccd). Run /login, finish OAuth, then exit (Ctrl-D)."
   [ "$user" != "$(pds_user "$bot")" ] && echo "   shared account '$user' — this one login covers ALL its bots."
