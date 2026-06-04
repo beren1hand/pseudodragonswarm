@@ -11,7 +11,10 @@
 #   sudo PDS_ENGINE=ollama PDS_FREEDOM=operator PDS_UNATTENDED=1 ./setup
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-[ "$(id -u)" = 0 ] || exec sudo -E env PDS_INVOKER="${SUDO_USER:-$USER}" bash "$0" "$@"
+INVOKER="${PDS_INVOKER:-${SUDO_USER:-$USER}}"
+IS_ROOT=0; [ "$(id -u)" = 0 ] && IS_ROOT=1
+# Escalation is DEFERRED: we run the wizard + preflight + disclosure as you, take
+# your consent, and ONLY THEN sudo for the install (see the consent gate below).
 
 # ----------------------------------------------------------------- ui ----
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -107,61 +110,124 @@ collect_creds(){
 }
 
 # --------------------------------------------------------------- execution
+CREATED_BOTS=""
 run_install(){
-  phase "Installing the core"
-  note "This is idempotent — safe to re-run."
-  export PDS_ENGINE="$ENGINE" SECRETS_BACKEND="$SECRETS" BANDED="$BANDED"
-  PDS_ENGINE="$ENGINE" SECRETS_BACKEND="$SECRETS" bash "$HERE/install.sh" --wizard \
-    || die "core install failed (see output above)"
-  # record wizard choices in the config for later commands / Tron / freedom
+  if [ "$TARGET" = vm ]; then run_install_vm; return; fi
+  phase "Installing the core"; note "Idempotent — safe to re-run."
+  PDS_ENGINE="$ENGINE" SECRETS_BACKEND="$SECRETS" BANDED="$BANDED" bash "$HERE/install.sh" --wizard \
+    || die "core install failed (see the log above)"
   local conf=/etc/pseudodragon/pseudodragon.conf
   { grep -qx "SYSADMIN_FREEDOM=$FREEDOM" "$conf" 2>/dev/null || printf 'SYSADMIN_FREEDOM=%s\n' "$FREEDOM" >> "$conf"
     grep -q '^TARGET=' "$conf" 2>/dev/null || printf 'TARGET=%s\n' "$TARGET" >> "$conf"; } 2>/dev/null || true
+  create_bots
+  auth_phase
+}
 
+# Provision a named VM, then run THIS installer inside it (unattended, local mode).
+run_install_vm(){
+  phase "Provisioning VM '$VM_NAME'"
+  "$HERE/libexec/pds-vm-provision" "$VM_NAME" >/dev/null || die "VM provisioning failed"
+  phase "Installing the swarm inside '$VM_NAME'"
+  note "Running the same installer in the VM (unattended)…"
+  tar czf - -C "$HERE" --exclude=.git --exclude='*.log' . \
+    | pseudodragon vm ssh "$VM_NAME" 'sudo rm -rf /tmp/pds-src && sudo mkdir -p /tmp/pds-src && sudo tar xzf - -C /tmp/pds-src' \
+    || die "could not copy the installer into the VM"
+  pseudodragon vm ssh "$VM_NAME" "cd /tmp/pds-src && sudo PDS_GO=1 PDS_TARGET=local PDS_UNATTENDED=1 PDS_ENGINE=$ENGINE PDS_SECRETS=$SECRETS PDS_FREEDOM=$FREEDOM PDS_PLUGIN_ASSISTANT=$P_ASSIST PDS_PLUGIN_AUTOPHIL=$P_PHIL bash ./setup" \
+    || die "in-VM install failed (debug: sudo pseudodragon vm ssh $VM_NAME)"
+  ok "swarm installed inside VM '$VM_NAME'"
+}
+
+create_bots(){
   phase "Creating your bots"
-  pseudodragon new-bot hephaestus sysadmin
-  pseudodragon freedom "$FREEDOM" || warn "could not apply freedom tier '$FREEDOM'"
-  pseudodragon new-bot tron tron >/dev/null 2>&1 || warn "Tron not available yet in this build"
-  if [ "$P_ASSIST" = 1 ]; then pseudodragon new-bot jane assistant; fi
+  local n r
+  for spec in hephaestus:sysadmin tron:tron; do
+    n="${spec%%:*}"; r="${spec##*:}"
+    if pseudodragon new-bot "$n" "$r" --engine "$ENGINE" >/dev/null 2>&1; then CREATED_BOTS="$CREATED_BOTS $n"; ok "$n ($r)"
+    else warn "could not create $n"; fi
+  done
+  pseudodragon freedom "$FREEDOM" >/dev/null 2>&1 || warn "freedom tier '$FREEDOM' not applied"
+  if [ "$P_ASSIST" = 1 ]; then
+    pseudodragon new-bot jane assistant --engine "$ENGINE" >/dev/null 2>&1 && { CREATED_BOTS="$CREATED_BOTS jane"; ok "jane (assistant)"; } || warn "could not create jane"
+  fi
   if [ "$P_PHIL" = 1 ]; then
-    pseudodragon new-bot conductor conductor
-    [ -d "$HERE/plugins/autophilosophers" ] && pseudodragon plugin add "$HERE/plugins/autophilosophers" || true
+    pseudodragon new-bot conductor conductor --engine "$ENGINE" >/dev/null 2>&1 && { CREATED_BOTS="$CREATED_BOTS conductor"; ok "conductor"; } || true
+    [ -d "$HERE/plugins/autophilosophers" ] && pseudodragon plugin add "$HERE/plugins/autophilosophers" >/dev/null 2>&1 || true
   fi
   if [ "$WANT_TG" = 1 ] && [ -n "${TG_TOKEN:-}" ]; then
     local tgbot=jane; [ "$P_ASSIST" = 1 ] || tgbot=hephaestus
-    pseudodragon telegram add "$tgbot" "$TG_TOKEN" || warn "telegram wiring failed; do it later with 'pseudodragon telegram add'"
+    pseudodragon telegram add "$tgbot" "$TG_TOKEN" >/dev/null 2>&1 && ok "Telegram wired to $tgbot" || warn "telegram wiring failed"
   fi
+}
 
-  if [ "$ENGINE" = claude ]; then
-    phase "One-time Claude login"
-    note "Claude Code needs one login, shared by every bot (no API key, nothing stored in plaintext)."
-    local firstbot=hephaestus; [ "$P_ASSIST" = 1 ] && firstbot=jane
-    if [ "$UNATTENDED" = 1 ]; then
-      warn "When you're ready, run:  sudo pseudodragon auth $firstbot   (opens the login, then exit)"
-    else
-      local dologin; yesno dologin PDS_DO_LOGIN "Log in to Claude now?" y
-      if [ "$dologin" = 1 ]; then pseudodragon auth "$firstbot" || warn "login didn't complete — retry: sudo pseudodragon auth $firstbot"
-      else note "Later:  sudo pseudodragon auth $firstbot"; fi
-    fi
+# Engine-aware, TTY-gated. ollama → none; claude → one shared login; codex → per-bot device-auth.
+auth_phase(){
+  if [ "$ENGINE" = ollama ]; then ok "Ollama — no login needed; your bots can already think."; return 0; fi
+  phase "Authentication"
+  local tty=0; { [ -t 0 ] && [ -t 1 ]; } && tty=1
+  if [ "$tty" != 1 ]; then
+    case "$ENGINE" in
+      claude) warn "Headless — when at a browser:  sudo pseudodragon auth --all   (one login → every claude bot)";;
+      codex)  warn "Headless — per codex bot:  sudo pseudodragon auth <bot>   (device code, approve on any device)";;
+    esac
+    return 0
   fi
+  case "$ENGINE" in
+    claude) note "One Claude login, shared by every claude bot (no API key, nothing in plaintext)."
+            local dl; yesno dl PDS_DO_LOGIN "Log in to Claude now?" y
+            if [ "$dl" = 1 ]; then pseudodragon auth --all || warn "login didn't finish — retry: sudo pseudodragon auth --all"
+            else note "Later:  sudo pseudodragon auth --all"; fi;;
+    codex)  note "Each codex bot logs in once (a short device code — approve on any device)."
+            local b dl; for b in $CREATED_BOTS; do
+              yesno dl PDS_DO_LOGIN "Log in codex bot '$b' now?" y
+              if [ "$dl" = 1 ]; then pseudodragon auth "$b" || warn "auth $b didn't finish"; else note "Later: sudo pseudodragon auth $b"; fi
+            done;;
+  esac
 }
 
 done_message(){
-  local first=jane; [ "$P_ASSIST" = 1 ] || first=hephaestus
   printf "\n"; line
-  printf "  ${G}${B}Your swarm is alive.${Z}\n\n"
-  printf "  Talk to a bot from this shell:\n"
-  printf "      ${B}pseudodragon say %s \"hello\"${Z}\n\n" "$first"
-  [ "$WANT_TG" = 1 ] && printf "  …or DM your bot on Telegram (the one you just wired up).\n" || true
-  [ "$ENGINE" = claude ] && printf "  …or reach a claude-engine bot through the Claude app (remote-control).\n" || true
-  printf "\n  Useful next steps:\n"
-  printf "      ${B}pseudodragon bots${Z}        list your bots\n"
-  printf "      ${B}pseudodragon doctor${Z}      health check\n"
-  printf "      ${B}pseudodragon audit${Z}       Tron's latest security sweep\n"
-  printf "      ${B}pseudodragon plugin list${Z} add more capabilities\n\n"
+  if [ "$TARGET" = vm ]; then
+    printf "  ${G}${B}Your swarm is alive inside VM '%s'.${Z}\n\n" "$VM_NAME"
+    case "$ENGINE" in
+      claude) printf "  Light it — one Claude login for every bot:\n      ${B}sudo pseudodragon vm ssh %s sudo pseudodragon auth --all${Z}\n\n" "$VM_NAME";;
+      codex)  printf "  Light each codex bot (device code — approve on any device):\n      ${B}sudo pseudodragon vm ssh %s sudo pseudodragon auth hephaestus${Z}\n\n" "$VM_NAME";;
+      *)      printf "  No login needed (ollama) — the bots can already think.\n\n";;
+    esac
+    printf "  Talk to a bot:   ${B}sudo pseudodragon vm ssh %s pseudodragon say hephaestus \"hello\"${Z}\n" "$VM_NAME"
+    printf "  Manage the VM:   ${B}sudo pseudodragon vm {list|ssh|stop|start|rm} %s${Z}\n" "$VM_NAME"
+    printf "  ${D}Your bots can build the rest with you. Welcome to the Pseudodragon way.${Z}\n"
+    line; return
+  fi
+  local first=jane; [ "$P_ASSIST" = 1 ] || first=hephaestus
+  printf "  ${G}${B}Your swarm is alive.${Z}\n"
+  sudo pseudodragon doctor >/dev/null 2>&1 && ok "doctor: all green" || warn "doctor flagged something — run: sudo pseudodragon doctor"
+  if [ "$ENGINE" != ollama ] && ! sudo pseudodragon auth-status 2>/dev/null | grep -q authed; then
+    note "(${ENGINE} not authenticated yet — once you log in, the bots come alive.)"
+  else
+    printf "  Asking %s to say hello…\n" "$first"
+    local reply; reply="$(timeout 130 pseudodragon say "$first" "Say hello in one short sentence." 2>/dev/null | tail -3)"
+    if [ -n "$reply" ] && ! printf '%s' "$reply" | grep -qiE 'not authenticated|not installed|no reply|engine error'; then
+      printf "  ${G}✓ %s answered:${Z}\n" "$first"; printf '%s\n' "$reply" | sed 's/^/      /'
+    else warn "couldn't confirm a reply yet — try: pseudodragon say $first \"hi\""; fi
+  fi
+  printf "\n  Talk to a bot:   ${B}pseudodragon say %s \"hello\"${Z}\n" "$first"
+  printf "  Your bots:       ${B}pseudodragon bots${Z}   ·   health: ${B}sudo pseudodragon doctor${Z}\n"
   printf "  ${D}Your bots can build the rest with you. Welcome to the Pseudodragon way.${Z}\n"
   line
 }
+
+# ---- post-consent fast path: the sudo re-exec (after consent) lands here ----
+# Choices already made + consented in the user-run instance; just install. Auth
+# still runs interactively iff there's a TTY (sudo -E preserves it).
+if [ "${PDS_GO:-0}" = 1 ]; then
+  TARGET="${PDS_TARGET:-local}"; VM_NAME="${PDS_VM_NAME:-}"; ENGINE="${PDS_ENGINE:-ollama}"
+  BANDED="${PDS_BANDED:-0}"; SECRETS="${PDS_SECRETS:-pass}"; FREEDOM="${PDS_FREEDOM:-operator}"
+  P_ASSIST="${PDS_PLUGIN_ASSISTANT:-1}"; P_PHIL="${PDS_PLUGIN_AUTOPHIL:-0}"
+  WANT_TG="${PDS_WANT_TELEGRAM:-0}"; TG_TOKEN="${PDS_TG_TOKEN:-}"
+  run_install
+  done_message
+  exit 0
+fi
 
 # ------------------------------------------------------------------ flow ----
 clear 2>/dev/null || true
@@ -181,13 +247,31 @@ note "Pseudodragon gives each bot real OS privileges. A dedicated box or VM keep
 note "that blast radius off your daily driver — but it's your call."
 choose TARGET PDS_TARGET "Install target:" local \
   "local:this machine" \
-  "vm:a dedicated VM / box (recommended for isolation)"
+  "vm:provision a dedicated, named libvirt VM (recommended — keeps blast radius off your daily driver)"
+VM_NAME=""
+if [ "$TARGET" = vm ]; then
+  VM_NAME="${PDS_VM_NAME:-}"
+  if [ -z "$VM_NAME" ]; then
+    if [ "$UNATTENDED" = 1 ]; then VM_NAME=swarm
+    else
+      printf "  ${B}Name this VM${Z} ${D}(lowercase; you can make more than one)${Z}\n"
+      read -rp "  name [swarm]: " VM_NAME || true; VM_NAME="${VM_NAME:-swarm}"
+    fi
+  fi
+  VM_NAME="$(printf '%s' "$VM_NAME" | tr '[:upper:] ' '[:lower:]-' | tr -cd 'a-z0-9-')"; VM_NAME="${VM_NAME:-swarm}"
+  ok "VM name → ${B}${VM_NAME}${Z} (domain pds-${VM_NAME})"
+fi
 
 step "Brain engine"
 note "Who does the thinking inside each bot."
 choose ENGINE PDS_ENGINE "Engine:" ollama \
   "ollama:Ollama — free, local, private, no account (runs on this box)" \
-  "claude:Claude Code — best quality, one shared Anthropic login"
+  "claude:Claude Code — best quality, one shared Anthropic login" \
+  "codex:OpenAI Codex CLI — a ChatGPT/OpenAI login"
+
+# perms gate, EARLY + path-aware (now that target+engine are known): fail fast on no-sudo
+PDS_TARGET="$TARGET" PDS_ENGINE="$ENGINE" PDS_INVOKER="$INVOKER" \
+  "$HERE/libexec/pds-preflight" perms || die "permissions check failed — see above"
 
 step "Directory style"
 note "How the swarm lays out its files."
@@ -230,8 +314,23 @@ printf "    bots: ${B}hephaestus${Z}, ${B}tron${Z}"
 [ "$P_PHIL"   = 1 ] && printf ", ${B}conductor${Z} + ${B}autophilosophers${Z}" || true
 [ "$WANT_TG"  = 1 ] && printf "   ${D}(+ Telegram)${Z}" || true
 printf "\n"
+
+# ---- preflight: resources + full host-package disclosure (sized to choices), before consent ----
+printf "${C}${B}  Preflight — resources & what gets installed${Z}\n"; line
+PDS_TARGET="$TARGET" PDS_ENGINE="$ENGINE" PDS_OLLAMA_MODEL="${PDS_OLLAMA_MODEL:-}" PDS_INVOKER="$INVOKER" \
+  "$HERE/libexec/pds-preflight" sized || true
+printf "\n"
+
 yesno GO PDS_GO "Proceed with install?" y
 [ "$GO" = 1 ] || { warn "Aborted. Nothing changed."; exit 0; }
 
-run_install
-done_message
+if [ "$IS_ROOT" = 1 ]; then
+  run_install; done_message
+else
+  note "Escalating to root for the install (one sudo)…"
+  exec sudo -E env PDS_INVOKER="$INVOKER" PDS_GO=1 \
+    PDS_TARGET="$TARGET" PDS_VM_NAME="$VM_NAME" PDS_ENGINE="$ENGINE" PDS_BANDED="$BANDED" \
+    PDS_SECRETS="$SECRETS" PDS_FREEDOM="$FREEDOM" PDS_PLUGIN_ASSISTANT="$P_ASSIST" \
+    PDS_PLUGIN_AUTOPHIL="$P_PHIL" PDS_WANT_TELEGRAM="$WANT_TG" PDS_TG_TOKEN="${TG_TOKEN:-}" \
+    PDS_OLLAMA_MODEL="${PDS_OLLAMA_MODEL:-}" bash "$0"
+fi

@@ -126,6 +126,14 @@ cmd_new_bot(){
     user="$(pds_user "$name")"; home="$brain"; ccd="$brain/.claude"
     id "$user" >/dev/null 2>&1 || { echo ">> creating user $user"; useradd -m -s /usr/sbin/nologin -g "$GROUP" "$user"; }
   fi
+  # idempotent: if this brain already exists, KEEP it (preserve user/bot edits to
+  # soul.md/directions.md) — just (re)register + (re)start. PDS_FORCE=1 re-scaffolds.
+  if [ -f "$brain/soul.md" ] && [ -z "${PDS_FORCE:-}" ]; then
+    pds_register_bot "$name" "$role" "$user" "$plugin" 2>/dev/null || true
+    pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 || true
+    echo ">> bot '$name' already present — kept its brain (PDS_FORCE=1 to re-scaffold)"
+    return 0
+  fi
   echo ">> brain $brain (role=$role${eng:+, engine=$eng}${model:+/$model})"
   mkdir -p "$brain/inbox" "$brain/outbox" "$brain/archive"
   sed -e "s/{{NAME}}/$Name/g" -e "s/{{ROLE}}/$role/g" "$roledir/soul.md"       > "$brain/soul.md"
