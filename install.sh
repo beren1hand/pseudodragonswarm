@@ -77,14 +77,18 @@ case "$ENGINE" in
     else ok "model $OLLAMA_MODEL present"; fi
     ;;
   claude)
-    if ! command -v claude >/dev/null 2>&1; then
+    # find claude even when its install dir isn't on PATH (native installer → ~/.local/bin)
+    find_claude(){ command -v claude 2>/dev/null && return 0
+      local d; for d in "${HOME:-/root}/.local/bin" /root/.local/bin /usr/local/bin; do [ -x "$d/claude" ] && { echo "$d/claude"; return 0; }; done; return 1; }
+    if ! find_claude >/dev/null; then
       run "installing Claude Code" bash -c 'curl -fsSL https://claude.ai/install.sh | bash || npm install -g @anthropic-ai/claude-code'
     fi
-    command -v claude >/dev/null 2>&1 || die "Claude Code install failed (see log; manual: https://docs.anthropic.com/claude-code)"
-    relocate_if_private "$(command -v claude)"
-    sudo -u nobody env HOME=/tmp "$(command -v claude)" --version >/dev/null 2>&1 \
+    claude_bin="$(find_claude)" || die "Claude Code install failed (see log; manual: https://docs.anthropic.com/claude-code)"
+    relocate_if_private "$claude_bin"
+    claude_bin="$(find_claude)"   # re-resolve (relocation may have moved it to /usr/local/bin)
+    sudo -u nobody env HOME=/tmp "$claude_bin" --version >/dev/null 2>&1 \
       || die "claude installed but not runnable by an unprivileged user — relocation failed"
-    ok "Claude Code ready ($(claude --version 2>/dev/null | head -1))"
+    ok "Claude Code ready ($("$claude_bin" --version 2>/dev/null | head -1))"
     ;;
   codex)
     if ! command -v codex >/dev/null 2>&1; then

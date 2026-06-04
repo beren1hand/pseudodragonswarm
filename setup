@@ -124,15 +124,28 @@ run_install(){
 }
 
 # Provision a named VM, then run THIS installer inside it (unattended, local mode).
+# The HOST gets only the framework CLI (so `pseudodragon vm …` works here); the
+# SWARM itself lives in the VM.
 run_install_vm(){
+  local PD="$HERE/bin/pseudodragon"
+  phase "Installing the VM manager on this host"
+  note "(only the CLI lands here — the swarm itself goes in the VM)"
+  mkdir -p /opt/pseudodragon
+  rsync -a --delete --no-o --no-g --exclude=.git "$HERE"/ /opt/pseudodragon/ >/dev/null 2>&1 || die "host framework copy failed"
+  chmod 0755 /opt/pseudodragon/bin/* /opt/pseudodragon/lib/engine/* /opt/pseudodragon/lib/secrets/* 2>/dev/null || true
+  find /opt/pseudodragon/libexec -type f -exec chmod 0755 {} + 2>/dev/null || true
+  ln -sf /opt/pseudodragon/bin/pseudodragon /usr/local/bin/pseudodragon
+  PD=/usr/local/bin/pseudodragon; ok "VM manager ready (pseudodragon vm …)"
+
   phase "Provisioning VM '$VM_NAME'"
-  "$HERE/libexec/pds-vm-provision" "$VM_NAME" >/dev/null || die "VM provisioning failed"
+  "$PD" vm create "$VM_NAME" >/dev/null || die "VM provisioning failed"
+
   phase "Installing the swarm inside '$VM_NAME'"
   note "Running the same installer in the VM (unattended)…"
   tar czf - -C "$HERE" --exclude=.git --exclude='*.log' . \
-    | pseudodragon vm ssh "$VM_NAME" 'sudo rm -rf /tmp/pds-src && sudo mkdir -p /tmp/pds-src && sudo tar xzf - -C /tmp/pds-src' \
+    | "$PD" vm ssh "$VM_NAME" 'sudo rm -rf /tmp/pds-src && sudo mkdir -p /tmp/pds-src && sudo tar xzf - -C /tmp/pds-src' \
     || die "could not copy the installer into the VM"
-  pseudodragon vm ssh "$VM_NAME" "cd /tmp/pds-src && sudo PDS_GO=1 PDS_TARGET=local PDS_UNATTENDED=1 PDS_ENGINE=$ENGINE PDS_SECRETS=$SECRETS PDS_FREEDOM=$FREEDOM PDS_PLUGIN_ASSISTANT=$P_ASSIST PDS_PLUGIN_AUTOPHIL=$P_PHIL bash ./setup" \
+  "$PD" vm ssh "$VM_NAME" "cd /tmp/pds-src && sudo PDS_GO=1 PDS_TARGET=local PDS_UNATTENDED=1 PDS_ENGINE=$ENGINE PDS_SECRETS=$SECRETS PDS_FREEDOM=$FREEDOM PDS_PLUGIN_ASSISTANT=$P_ASSIST PDS_PLUGIN_AUTOPHIL=$P_PHIL bash ./setup" \
     || die "in-VM install failed (debug: sudo pseudodragon vm ssh $VM_NAME)"
   ok "swarm installed inside VM '$VM_NAME'"
 }
