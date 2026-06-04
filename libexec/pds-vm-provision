@@ -89,20 +89,14 @@ run "building cloud-init seed" cloud-localds "$VM_DIR/seed.img" "$VM_DIR/user-da
 run "creating ${DISK}G backing disk" \
   qemu-img create -f qcow2 -F qcow2 -b "$BASE" "$VM_DIR/$NAME.qcow2" "${DISK}G"
 
-# 6) define + boot
+# 6) define + boot (os-variant auto-detected from the image; never fail on an
+#    unknown codename — require=off proceeds without it on older libosinfo)
 run "defining + booting VM $DOMAIN (${RAM}MB / ${VCPUS} vCPU)" \
   virt-install --import --name "$DOMAIN" --memory "$RAM" --vcpus "$VCPUS" \
     --disk "path=$VM_DIR/$NAME.qcow2,format=qcow2,bus=virtio" \
     --disk "path=$VM_DIR/seed.img,device=cdrom" \
-    --os-variant "ubuntu${RELEASE}" --network network=default \
+    --os-variant detect=on,require=off --network network=default \
     --graphics none --noautoconsole --autostart
-# (--os-variant may not know the codename; fall back generically if needed)
-virsh dominfo "$DOMAIN" >/dev/null 2>&1 || \
-  run "defining + booting VM $DOMAIN (generic os-variant)" \
-    virt-install --import --name "$DOMAIN" --memory "$RAM" --vcpus "$VCPUS" \
-      --disk "path=$VM_DIR/$NAME.qcow2,format=qcow2,bus=virtio" \
-      --disk "path=$VM_DIR/seed.img,device=cdrom" \
-      --os-variant linux2024 --network network=default --graphics none --noautoconsole --autostart
 
 # 7) wait for IP + ssh
 printf '  %s·%s waiting for VM network + ssh (cloud-init first boot)… ' "$D" "$Z" >&2
