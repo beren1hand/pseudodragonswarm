@@ -89,7 +89,7 @@ creds_preview(){
   if [ "$P_ASSIST" = 1 ]; then
     note "${D}(jane can later connect Google/Calendar — optional, set up on demand, not now.)${Z}"
   fi
-  [ "$need" = 0 ] && ok "Nothing to fetch up front. Nice."
+  [ "$need" = 0 ] && ok "Nothing to fetch up front. Nice." || true
 }
 
 # securely capture the credentials we can (hidden input; nothing echoed to screen,
@@ -152,8 +152,8 @@ done_message(){
   printf "  ${G}${B}Your swarm is alive.${Z}\n\n"
   printf "  Talk to a bot from this shell:\n"
   printf "      ${B}pseudodragon say %s \"hello\"${Z}\n\n" "$first"
-  [ "$WANT_TG" = 1 ] && printf "  …or DM your bot on Telegram (the one you just wired up).\n"
-  [ "$ENGINE" = claude ] && printf "  …or reach a claude-engine bot through the Claude app (remote-control).\n"
+  [ "$WANT_TG" = 1 ] && printf "  …or DM your bot on Telegram (the one you just wired up).\n" || true
+  [ "$ENGINE" = claude ] && printf "  …or reach a claude-engine bot through the Claude app (remote-control).\n" || true
   printf "\n  Useful next steps:\n"
   printf "      ${B}pseudodragon bots${Z}        list your bots\n"
   printf "      ${B}pseudodragon doctor${Z}      health check\n"
@@ -226,9 +226,9 @@ printf "\n${C}${B}  Summary${Z}\n"; line
 printf "    target=${B}%s${Z}  engine=${B}%s${Z}  layout=${B}%s${Z}  secrets=${B}%s${Z}  freedom=${B}%s${Z}\n" \
   "$TARGET" "$ENGINE" "$LAYOUT" "$SECRETS" "$FREEDOM"
 printf "    bots: ${B}sysadmin${Z}, ${B}tron${Z}"
-[ "$P_ASSIST" = 1 ] && printf ", ${B}jane${Z}"
-[ "$P_PHIL"   = 1 ] && printf ", ${B}conductor${Z} + ${B}autophilosophers${Z}"
-[ "$WANT_TG"  = 1 ] && printf "   ${D}(+ Telegram)${Z}"
+[ "$P_ASSIST" = 1 ] && printf ", ${B}jane${Z}" || true
+[ "$P_PHIL"   = 1 ] && printf ", ${B}conductor${Z} + ${B}autophilosophers${Z}" || true
+[ "$WANT_TG"  = 1 ] && printf "   ${D}(+ Telegram)${Z}" || true
 printf "\n"
 yesno GO PDS_GO "Proceed with install?" y
 [ "$GO" = 1 ] || { warn "Aborted. Nothing changed."; exit 0; }

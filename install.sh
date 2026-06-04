@@ -51,6 +51,17 @@ elif [ "$ENGINE" = claude ]; then
       || npm install -g @anthropic-ai/claude-code \
       || echo "WARN: auto-install failed — install Claude Code manually (https://docs.anthropic.com/claude-code)"
   fi
+  # The native installer drops claude under $HOME/.local (root-owned, mode 0700),
+  # which the per-bot uids can't reach. Relocate the runtime to a world-readable
+  # system path so every pds-<bot> can exec it.
+  claude_real="$(readlink -f "$(command -v claude 2>/dev/null || true)" 2>/dev/null || true)"
+  case "$claude_real" in
+    "$HOME"/.local/share/claude/*)
+      cp -a "$HOME/.local/share/claude" /usr/local/share/claude
+      chmod -R a+rX /usr/local/share/claude
+      ln -sf "$(printf '%s' "$claude_real" | sed "s#$HOME/.local/share#/usr/local/share#")" /usr/local/bin/claude
+      echo "   relocated claude -> /usr/local (readable by every bot uid)" ;;
+  esac
   echo "NOTE: each claude bot authenticates once, into its own per-bot config:"
   echo "      sudo pseudodragon auth <bot>     # opens /login; finish, then exit"
 fi
