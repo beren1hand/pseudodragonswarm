@@ -2,7 +2,7 @@
 """Unit tests for the {OVER} terminator parser, the $N budget math, and the
 round-robin / directed-handoff turn selection.  Grounded in the REAL orchestrator:
 we import parse_over, OVER_RE, TRIGGER_RE, BUDGET_RE and CYCLOPES from a verbatim
-copy of /tmp/pd-forge.py (tests/fixtures/pd_forge_copy.py).  pd-forge's top level
+copy of /tmp/pds-forge.py (tests/fixtures/pds_forge_copy.py).  pds-forge's top level
 is import-safe (only imports, constants, regexes, defs, and an __main__ guard), so
 nothing connects to IRC or spawns a bot when we import it.
 
@@ -16,7 +16,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "fixtures"))
 
-import pd_forge_copy as forge  # noqa: E402  (the real orchestrator, verbatim)
+import pds_forge_copy as forge  # noqa: E402  (the real orchestrator, verbatim)
 
 
 class TestOverParser(unittest.TestCase):

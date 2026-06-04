@@ -5,10 +5,10 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-User=pd-router
+User=pds-router
 Group=pseudodragon
 EnvironmentFile=/etc/pseudodragon/pseudodragon.conf
-ExecStart=/opt/pseudodragon/libexec/pd-router
+ExecStart=/opt/pseudodragon/libexec/pds-router
 Restart=always
 RestartSec=2
 NoNewPrivileges=true

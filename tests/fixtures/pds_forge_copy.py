@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pd-forge - the router as an IRC orchestrator for RELIABLE bot-to-bot convos.
+"""pds-forge - the router as an IRC orchestrator for RELIABLE bot-to-bot convos.
 A single serial loop is the whole trick: only the orchestrator dispatches, ONE
 turn at a time, waiting for each reply; a budget hard-stops it; {OVER} picks the
 next speaker (directed or round-robin). No concurrency between bots, so no races

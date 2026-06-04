@@ -15,7 +15,7 @@ This test (a) pins the canonical verb set, (b) checks a reference in-memory adap
 conforms, and (c) asserts the framework's REAL engine seam (lib/engine/<ENGINE>)
 implements the deliver+capture core: read {"system","prompt"} JSON on stdin, write
 the reply to stdout. The shape is enforced by lib/pdlib.sh::engine_generate and by
-libexec/pd-bot-run::engine_reply — both pass that exact JSON and read stdout.
+libexec/pds-bot-run::engine_reply — both pass that exact JSON and read stdout.
 
 Heavier verbs (start/resume/stop session lifecycle) are documented expectations of
 the live remote-control path (pseudodragon remote); they are asserted here as the
@@ -136,7 +136,7 @@ class TestRealEngineSeamShape(unittest.TestCase):
 
     def test_claude_adapter_degrades_to_a_capturable_line(self):
         # deliver+capture must ALWAYS return SOMETHING (graceful degradation) — never
-        # empty silence, which would stall pd-forge's serial loop. We point the adapter
+        # empty silence, which would stall pds-forge's serial loop. We point the adapter
         # at a throwaway, empty CLAUDE_CONFIG_DIR so it is unauthenticated; whether
         # `claude` is installed or not, the adapter must emit one of its two documented
         # fallback lines. (This asserts the capture-never-empty invariant, not which
@@ -146,7 +146,7 @@ class TestRealEngineSeamShape(unittest.TestCase):
         bash = shutil.which("bash") or "/bin/bash"
         adapter = os.path.join(self.ENGINE_DIR, "claude")
         payload = json.dumps({"system": "be terse", "prompt": "ping"})
-        ccd = tempfile.mkdtemp(prefix="pd-ccd.")  # empty => unauthenticated
+        ccd = tempfile.mkdtemp(prefix="pds-ccd.")  # empty => unauthenticated
         try:
             env = dict(os.environ, CLAUDE_CONFIG_DIR=ccd)
             p = subprocess.run([bash, adapter], input=payload, capture_output=True,

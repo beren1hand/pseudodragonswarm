@@ -9,9 +9,9 @@ Ground truth from inspection (read before starting):
   uncommitted edits. Makefile, `docs/DESIGN-NOTES-v0.2.md`, and `tests/` are
   untracked.
 - **The forge orchestrator and the `auth --all` keytab block exist only as
-  `tests/fixtures/pd_forge_copy.py` and `tests/fixtures/auth_all_block.sh`** —
+  `tests/fixtures/pds_forge_copy.py` and `tests/fixtures/auth_all_block.sh`** —
   test copies, NOT yet wired into shipping code. `bin/pseudodragon` has per-bot
-  `auth <bot>` but no `auth --all`; `libexec/pd-router` and `install.sh` have
+  `auth <bot>` but no `auth --all`; `libexec/pds-router` and `install.sh` have
   no IRC/ngircd/#forge.
 - There is no `framework/` dir (repo uses `libexec/`) and no `VERSION` file.
 - Real `~/.claude/.credentials.json` contains a `refreshToken` (gate G3 is live).
@@ -43,22 +43,22 @@ Ground truth from inspection (read before starting):
 
 ## B. Consolidate this session's VM code into source (the real work)
 
-- [ ] **B1. Promote the IRC orchestrator.** Move `tests/fixtures/pd_forge_copy.py`
-      out of fixtures into shipping code as `libexec/pd-forge` (the repo's
+- [ ] **B1. Promote the IRC orchestrator.** Move `tests/fixtures/pds_forge_copy.py`
+      out of fixtures into shipping code as `libexec/pds-forge` (the repo's
       convention is `libexec/`, not a `framework/` dir). Wire it as a
       `pseudodragon forge` subcommand in `bin/pseudodragon` (or its own launcher).
       Keep the fixture as the test's frozen copy, or repoint the test at the real
       file. — **[needs code consolidation]**
 - [ ] **B2. Promote the keytab `auth --all` block.** Fold
       `tests/fixtures/auth_all_block.sh` into `bin/pseudodragon` beside the
-      existing `cmd_auth` (`PD_KEYTAB`, sealed per-bot 600 copies, the
+      existing `cmd_auth` (`PDS_KEYTAB`, sealed per-bot 600 copies, the
       `_resolve_ccd` helper). Add `auth --all` to the usage/dispatch. Repoint or
       keep the fixture for `test_keytab.sh`. — **[needs code consolidation]**
 - [ ] **B3. ngircd + #forge into the installer.** Add to `install.sh`/`setup`:
       install `ngircd`, drop a minimal local-only config (127.0.0.1:6667), ensure
       `#forge` exists/is joinable, enable the service. No TLS/no external bind —
       localhost only. — **[needs code consolidation]**
-- [ ] **B4. Reconcile orchestrator constants.** `pd_forge_copy.py` hardcodes
+- [ ] **B4. Reconcile orchestrator constants.** `pds_forge_copy.py` hardcodes
       `CYCLOPES=["arges","brontes","steropes"]` and `#forge`. Make the roster +
       channel config-driven (roles registry), not literals, before it ships as a
       generic citizen-of-the-machine. — **[needs code consolidation]**
@@ -79,11 +79,11 @@ Ground truth from inspection (read before starting):
 ## D. HARD GATES — block the push (do NOT clear these yourself)
 
 - [ ] **G1. Steve's real `auth --all` OAuth login.** One human OAuth flow must
-      land the master credential under `PD_KEYTAB` and fan out sealed per-bot
-      600 copies on the real box (the VM proof used sealed `pd-sage` copies; this
+      land the master credential under `PDS_KEYTAB` and fan out sealed per-bot
+      600 copies on the real box (the VM proof used sealed `pds-sage` copies; this
       needs Steve at the keyboard). — **[PENDING - needs Steve]**
 - [ ] **G2. Real multi-bot forge test.** With ngircd live and ≥2 real bots
-      authed via the keytab, run a `#forge` conversation through `pd-forge`:
+      authed via the keytab, run a `#forge` conversation through `pds-forge`:
       serial dispatch, `$N` budget hard-stop, `{OVER}` (bare round-robin +
       `{OVER: name}` directed) all verified on the real machine, not the VM. —
       **[PENDING - needs Steve]** (needs G1 first)
@@ -92,7 +92,7 @@ Ground truth from inspection (read before starting):
       `expiresAt`. Open question to answer BEFORE relying on the krenew timer:
       **does Claude Code rotate the `refreshToken` on refresh (rotating refresh
       tokens), or only the `accessToken`?** If the refreshToken rotates, the
-      master copy under `PD_KEYTAB` goes stale after the engine refreshes in
+      master copy under `PDS_KEYTAB` goes stale after the engine refreshes in
       place — the renew timer must re-seal FROM the engine's live file, not just
       re-fan a frozen master. Determine empirically (refresh once, diff the
       `refreshToken`) and adjust the renewal design accordingly. — **[PENDING -

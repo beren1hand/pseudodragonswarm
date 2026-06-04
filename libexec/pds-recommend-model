@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pd-recommend-model — inspect the box, print the recommended Ollama model on
+# pds-recommend-model — inspect the box, print the recommended Ollama model on
 # stdout (just the model tag), with reasoning on stderr. Used by the installer's
 # Ollama path. Keys off the larger of discrete VRAM or ~system memory, since
 # unified-memory boxes (e.g. Ryzen AI Max+) run big models from system RAM.

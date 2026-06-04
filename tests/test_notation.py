@@ -7,7 +7,7 @@ The notation (from the locked vision, 2026-06-03):
                       notices stay on the channel as plain text.
 
 This codifies the rule as a small reference implementation (strip_transport) and
-tests it against the ACTUAL visible-control strings pd-forge emits:
+tests it against the ACTUAL visible-control strings pds-forge emits:
   - the terminator {OVER} / {OVER: name}
   - the system notices self.post("router", "{forge: ...}") in run_convo
 and the council's `{curly braces}` direct-line form. The transport-bracket cases
@@ -21,7 +21,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "fixtures"))
 
-import pd_forge_copy as forge  # noqa: E402
+import pds_forge_copy as forge  # noqa: E402
 
 # The transport bracket: a leading [Channel:Sender] addressing envelope.
 TRANSPORT_RE = re.compile(r"^\s*\[[^\]]*:[^\]]*\]\s*")
@@ -91,8 +91,8 @@ class TestVisibleControlSurvives(unittest.TestCase):
 
 
 class TestCouncilCurlyDirectLine(unittest.TestCase):
-    """pd-council's contract: a whole message wrapped in {braces} is a direct line
-    to the conductor (visible-control semantics), per libexec/pd-council."""
+    """pds-council's contract: a whole message wrapped in {braces} is a direct line
+    to the conductor (visible-control semantics), per libexec/pds-council."""
 
     def is_direct_line(self, text):
         text = text.strip()

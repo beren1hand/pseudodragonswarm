@@ -8,7 +8,7 @@
 # index, writes rag.conf, installs the retrieve hook, restarts it.
 set -uo pipefail
 PLUGINDIR=/opt/pseudodragon/plugins/autophilosophers
-. /opt/pseudodragon/lib/pdlib.sh; pd_load_config
+. /opt/pseudodragon/lib/pdlib.sh; pds_load_config
 [ "$(id -u)" = 0 ] || { echo "run as root (sudo)"; exit 1; }
 VENV_PY="$SWARM_ROOT/.venvs/autophilosophers/bin/python"
 
@@ -69,17 +69,17 @@ for p in "$@"; do
   role="${spec%%:*}"; rest="${spec#*:}"; coll="${rest%%:*}"; idxname="${rest##*:}"
   bot="${PFX}${p}${SFX}"
   echo "== $p -> bot '$bot' (role=$role, collection=$coll) =="
-  if pd_bot_known "$bot"; then
+  if pds_bot_known "$bot"; then
     echo "   exists; wiring RAG only"
   else
     args=("$bot" "$role" --plugin autophilosophers)
     [ -n "$ENG" ] && args+=(--engine "$ENG")
     [ -n "$MODEL" ] && args+=(--model "$MODEL")
     [ -n "$USERACCT" ] && args+=(--user "$USERACCT")
-    pseudodragon new-bot "${args[@]}" >/dev/null && echo "   created $bot (user ${USERACCT:-pd-$bot})" \
+    pseudodragon new-bot "${args[@]}" >/dev/null && echo "   created $bot (user ${USERACCT:-pds-$bot})" \
       || { echo "   FAILED to create $bot"; continue; }
   fi
-  brain="$(pd_brain "$bot")"; botuser="${USERACCT:-$(pd_user "$bot")}"
+  brain="$(pds_brain "$bot")"; botuser="${USERACCT:-$(pds_user "$bot")}"
   mkdir -p "$brain/rag"
   if [ -n "$ISRC" ] && [ -d "$ISRC/$idxname" ]; then
     rm -rf "$brain/rag/index"; cp -r "$ISRC/$idxname" "$brain/rag/index"; echo "   index <- $ISRC/$idxname"

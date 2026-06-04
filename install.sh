@@ -19,7 +19,7 @@ apt-get update -qq || echo "WARN: apt-get update reported issues — continuing 
 apt-get install -y -qq bash python3 git tmux pass gnupg jq curl rsync mosh openssh-server
 
 # ----------------------------- the first fork: engine choice -----------------
-ENGINE="${PD_ENGINE:-}"
+ENGINE="${PDS_ENGINE:-}"
 if [ -z "$ENGINE" ]; then
   if [ -t 0 ]; then
     echo; echo "Choose the brain engine for your swarm:"
@@ -33,14 +33,14 @@ if [ -z "$ENGINE" ]; then
 fi
 echo "== engine: $ENGINE =="
 
-OLLAMA_MODEL="${PD_OLLAMA_MODEL:-}"
-CLAUDE_MODEL="${PD_CLAUDE_MODEL:-}"
+OLLAMA_MODEL="${PDS_OLLAMA_MODEL:-}"
+CLAUDE_MODEL="${PDS_CLAUDE_MODEL:-}"
 
 if [ "$ENGINE" = ollama ]; then
   command -v ollama >/dev/null || { echo "installing ollama..."; curl -fsSL https://ollama.com/install.sh | sh; }
   if [ -z "$OLLAMA_MODEL" ]; then
     echo "== sizing a model to this box =="
-    OLLAMA_MODEL="$("$SRC/libexec/pd-recommend-model")"
+    OLLAMA_MODEL="$("$SRC/libexec/pds-recommend-model")"
   fi
   echo "== pulling ollama model: $OLLAMA_MODEL =="
   ollama list 2>/dev/null | grep -q "${OLLAMA_MODEL%%:*}" || ollama pull "$OLLAMA_MODEL"

@@ -1,0 +1,10 @@
+[Unit]
+Description=pseudodragon — Tron security sweep (deterministic, no-LLM)
+After=pds-router.service
+
+[Service]
+Type=oneshot
+User=pds-tron
+Environment=PDS_PREFIX=/opt/pseudodragon
+ExecStart=/opt/pseudodragon/libexec/pds-tron-sweep
+Nice=10

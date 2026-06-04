@@ -11,4 +11,4 @@ test-sh:     ## only the bash checks (mail round-trip, keytab invariants)
 	@tests/run sh
 
 test-live:   ## include the live end-to-end smoke (needs a running swarm)
-	@PD_TEST_LIVE=1 tests/run all
+	@PDS_TEST_LIVE=1 tests/run all

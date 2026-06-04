@@ -9,47 +9,47 @@
 #       `install -o <user>` succeed without privilege, the non-root tier registers
 #       one bot whose Unix user is the CALLER's own username (chown-to-self is allowed).
 #   (B) FULL ownership invariants (sealed copy owned by a PEER uid; peer-cannot-read)
-#       need root for cross-user chown — SKIPPED unless run as root / PD_TEST_ROOT=1.
+#       need root for cross-user chown — SKIPPED unless run as root / PDS_TEST_ROOT=1.
 set -uo pipefail
 SHTEST_NAME="keytab"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$HERE")"
 . "$HERE/shtest.sh"
 
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/pd-keytab.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/pds-keytab.XXXXXX")"
 EPHEMERAL_USERS=""        # test-created system users to delete on exit (root tier only)
 cleanup(){ rm -rf "$TMP"; for u in $EPHEMERAL_USERS; do userdel "$u" >/dev/null 2>&1 || true; done; }
 trap cleanup EXIT
 
-export PD_CONF="$TMP/pseudodragon.conf"
+export PDS_CONF="$TMP/pseudodragon.conf"
 export SWARM_ROOT="$TMP/srv"
 export GROUP="$(id -gn)"
-export USER_PREFIX="pd-"
-export PD_KEYTAB="$TMP/keytab"
+export USER_PREFIX="pds-"
+export PDS_KEYTAB="$TMP/keytab"
 export ENGINE="claude"
 ME="$(id -un)"
-IS_ROOT=0; { [ "$(id -u)" -eq 0 ] || [ "${PD_TEST_ROOT:-0}" = 1 ]; } && IS_ROOT=1
+IS_ROOT=0; { [ "$(id -u)" -eq 0 ] || [ "${PDS_TEST_ROOT:-0}" = 1 ]; } && IS_ROOT=1
 
 # shellcheck source=/dev/null
-. "$REPO/lib/pdlib.sh"; pd_load_config
+. "$REPO/lib/pdlib.sh"; pds_load_config
 # Stub `die` to EXIT (matching the real CLI) — keytab guards rely on exit, not return.
 die(){ echo "die: $*" >&2; exit 1; }
 # shellcheck source=/dev/null
 . "$HERE/fixtures/auth_all_block.sh"                    # the real _resolve_ccd / _distribute_keytab
 
 # --- registry + brains ------------------------------------------------------
-# claudebot: a dedicated-user claude bot. Its Unix user is pd-arges under root,
+# claudebot: a dedicated-user claude bot. Its Unix user is pds-arges under root,
 #   or the caller's own user under non-root (so install -o succeeds).
 # echo: an OLLAMA bot -> must be SKIPPED by distribution.
 mkdir -p "$SWARM_ROOT/state"
-REG="$(pd_registry)"
+REG="$(pds_registry)"
 # The keytab's `install -o <user>` needs <user> to be a REAL account. Pick users
 # that actually exist: under non-root, the caller (chown-to-self is allowed); under
-# root, real `pd-arges`/`pd-forum` if present, else ephemeral test users we create
+# root, real `pds-arges`/`pds-forum` if present, else ephemeral test users we create
 # and delete on exit (gives genuine cross-uid peer-cannot-read coverage).
 ensure_user(){ id "$1" >/dev/null 2>&1 || { useradd -r -M -s /usr/sbin/nologin "$1" 2>/dev/null && EPHEMERAL_USERS="$EPHEMERAL_USERS $1"; }; }
 if [ "$IS_ROOT" -eq 1 ]; then
-  CB_USER="pd-arges"; SHARED_USER="pd-forum"
+  CB_USER="pds-arges"; SHARED_USER="pds-forum"
   ensure_user "$CB_USER"; ensure_user "$SHARED_USER"
 else
   CB_USER="$ME"; SHARED_USER="$ME"
@@ -58,22 +58,22 @@ fi
   printf 'arges\tsysadmin\t%s\tcore\n' "$CB_USER"
   printf 'echo\tassistant\tpd-echo\tcore\n'
 } > "$REG"
-mkdir -p "$(pd_brain arges)" "$(pd_brain echo)"
-printf 'ENGINE=ollama\n' > "$(pd_brain echo)/engine.conf"     # echo opts out of claude
+mkdir -p "$(pds_brain arges)" "$(pds_brain echo)"
+printf 'ENGINE=ollama\n' > "$(pds_brain echo)/engine.conf"     # echo opts out of claude
 
 # === (A) resolution logic ===================================================
-# _resolve_ccd's rule: if the registry user == pd-<name> (a dedicated user) the ccd
+# _resolve_ccd's rule: if the registry user == pds-<name> (a dedicated user) the ccd
 # is brain/.claude; otherwise (a shared/foreign account) it is .shared/<user>/.claude.
 _resolve_ccd arges
 assert_eq "bot user comes from the registry" "$CB_USER" "$R_USER"
-if [ "$CB_USER" = "$(pd_user arges)" ]; then
-  assert_eq "dedicated-user bot: ccd is brain/.claude" "$(pd_brain arges)/.claude" "$R_CCD"
+if [ "$CB_USER" = "$(pds_user arges)" ]; then
+  assert_eq "dedicated-user bot: ccd is brain/.claude" "$(pds_brain arges)/.claude" "$R_CCD"
 else
   assert_eq "non-dedicated user: ccd is .shared/<user>/.claude" \
     "$SWARM_ROOT/.shared/$CB_USER/.claude" "$R_CCD"
 fi
 
-# A shared-account bot (registry user != pd-<name>) resolves into .shared/<user>.
+# A shared-account bot (registry user != pds-<name>) resolves into .shared/<user>.
 printf 'socrates\tphilosopher\t%s\tautophil\n' "$SHARED_USER" >> "$REG"
 _resolve_ccd socrates
 assert_eq "shared-account bot: R_USER from registry" "$SHARED_USER" "$R_USER"
@@ -95,10 +95,10 @@ check "a credential file => authed" authed "$ASDIR"
 # missing master => _distribute_keytab must die (run in a subshell so its exit
 # is contained and we can observe the nonzero status).
 not_check "_distribute_keytab dies with no master credential" \
-  bash -c '. "'"$REPO"'/lib/pdlib.sh"; pd_load_config; die(){ exit 1; }; . "'"$HERE"'/fixtures/auth_all_block.sh"; _distribute_keytab'
+  bash -c '. "'"$REPO"'/lib/pdlib.sh"; pds_load_config; die(){ exit 1; }; . "'"$HERE"'/fixtures/auth_all_block.sh"; _distribute_keytab'
 
-mkdir -p "$PD_KEYTAB/.claude"
-printf 'MASTER-CRED' > "$PD_KEYTAB/.credentials.json"
+mkdir -p "$PDS_KEYTAB/.claude"
+printf 'MASTER-CRED' > "$PDS_KEYTAB/.credentials.json"
 
 OUT="$(_distribute_keytab 2>&1)"
 assert_contains "distribute reports the claude bots keyed" "$OUT" "claude bot(s) keyed"
@@ -106,7 +106,7 @@ assert_contains "distribute reports the claude bots keyed" "$OUT" "claude bot(s)
 # Read the sealed copy from the path _distribute_keytab actually used for this bot
 # (R_CCD, as resolved by the real _resolve_ccd — brain/.claude for a dedicated user,
 # .shared/<user>/.claude for a shared account). Under non-root the registry user is
-# the caller, so arges resolves to the shared-account branch; under root it's pd-arges
+# the caller, so arges resolves to the shared-account branch; under root it's pds-arges
 # in brain/.claude. Either way, the SEAL invariants must hold on the resolved path.
 _resolve_ccd arges
 AC="$R_CCD/.credentials.json"

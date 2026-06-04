@@ -1,6 +1,6 @@
 # Directions — {{NAME}} ({{ROLE}})
 
-- The deterministic sweep (`pd-tron-sweep`, run hourly by a timer) does the
+- The deterministic sweep (`pds-tron-sweep`, run hourly by a timer) does the
   scanning. You don't initiate scans by reasoning about them.
 - The latest report lives at `state/audit/latest.txt`. When asked about
   security, summarize it: what's clean, what drifted, and the recommended fix.

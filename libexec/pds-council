@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pd-council — a moderated multi-philosopher dialogue, with a per-chat roster.
+"""pds-council — a moderated multi-philosopher dialogue, with a per-chat roster.
 
 A moderator (the conductor) reads the question and picks which of the
 *seated* council members should speak, in a good order. Each chosen philosopher
@@ -33,9 +33,9 @@ falls back to the local Ollama model if it isn't running). The philosophers run 
 whatever engine they're set to.
 
 Usage:
-  pd-council --print "<question or /command>"          # terminal (chat key: cli)
-  echo "<text>" | pd-council --telegram <chat_id>      # TG_TOKEN in env
-  pd-council --print --chat <key> "/seat socrates"     # manage a named chat
+  pds-council --print "<question or /command>"          # terminal (chat key: cli)
+  echo "<text>" | pds-council --telegram <chat_id>      # TG_TOKEN in env
+  pds-council --print --chat <key> "/seat socrates"     # manage a named chat
 """
 import json, os, secrets, sys, time, urllib.parse, urllib.request
 

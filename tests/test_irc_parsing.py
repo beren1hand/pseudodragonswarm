@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Unit tests for pd-forge's IRC line parsing: the PING/PONG reflex, the JOIN-on-001
+"""Unit tests for pds-forge's IRC line parsing: the PING/PONG reflex, the JOIN-on-001
 gate, PRIVMSG sender+body extraction, and the `forge: <topic> $N` trigger.
 
-These exercise the EXACT expressions pd-forge uses:
+These exercise the EXACT expressions pds-forge uses:
   - PONG:        t.startswith("PING")  ->  "PONG" + t[4:]
   - JOIN gate:   " 001 " in t and not joined
   - sender:      line.split("!", 1)[0].lstrip(":")
@@ -17,7 +17,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "fixtures"))
 
-import pd_forge_copy as forge  # noqa: E402
+import pds_forge_copy as forge  # noqa: E402
 
 
 def pong_for(line):
@@ -68,7 +68,7 @@ class TestWelcomeJoinGate(unittest.TestCase):
         self.assertFalse(is_welcome(":irc.local 433 * router :Nickname is already in use"))
 
     def test_433_is_detectable_separately(self):
-        # pd-forge checks " 433 " to notice a nick collision (currently a no-op pass).
+        # pds-forge checks " 433 " to notice a nick collision (currently a no-op pass).
         self.assertIn(" 433 ", ":irc.local 433 * router :Nickname is already in use")
 
 

@@ -172,7 +172,7 @@ pseudodragon audit                 # the watchman's latest sweep
 pseudodragon doctor                # health check
 ```
 
-Every prompt has a `PD_*` env override, so the whole thing is scriptable.
+Every prompt has a `PDS_*` env override, so the whole thing is scriptable.
 
 ---
 
@@ -331,7 +331,7 @@ pseudodragon
 
 ## Configuration
 
-The wizard's choices (each overridable as `PD_*`, and re-runnable):
+The wizard's choices (each overridable as `PDS_*`, and re-runnable):
 
 | Choice | Options | Default |
 |---|---|---|

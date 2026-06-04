@@ -50,9 +50,9 @@ inside a bot's own home, if a bot wants it.)
   lib/pdlib.sh                    shared bash library (config + helpers)
   lib/engine/<engine>             ADAPTER per AI CLI: claude, ollama, codex, gemini, aider
   lib/secrets/<backend>           pass (default), onepassword (stub)
-  libexec/pd-router               the orchestrator daemon (python3 stdlib)
-  libexec/pd-bot-run              per-bot session supervisor (bash; tmux + engine)
-  libexec/pd-keytab               keytab fan-out + renewal (bash)
+  libexec/pds-router               the orchestrator daemon (python3 stdlib)
+  libexec/pds-bot-run              per-bot session supervisor (bash; tmux + engine)
+  libexec/pds-keytab               keytab fan-out + renewal (bash)
   roles/<role>/                   soul.md + directions.md templates ({{NAME}})
   plugins/<plugin>/               plugin.toml + roles/ + tools/
   systemd/                        unit templates (installed to /etc/systemd/system)
@@ -93,8 +93,8 @@ inside a bot's own home, if a bot wants it.)
   pub/                            anything a bot publishes for the swarm or the human
 
 journald                        THE AUDIT TRAIL
-  every unit logs to journald with SyslogIdentifier=pd-<bot> / pd-router.
-  `pseudodragon logs <bot>` == `journalctl -u pd-bot@<bot>`. No bespoke log files
+  every unit logs to journald with SyslogIdentifier=pds-<bot> / pds-router.
+  `pseudodragon logs <bot>` == `journalctl -u pds-bot@<bot>`. No bespoke log files
   for anything systemd already captures; transcripts/ is the only human-curated log.
 ```
 
@@ -244,7 +244,7 @@ no web stack, no message broker, no database-of-messages: IRC *is* the bus, and
 ```
 
 The **router/orchestrator connects to ngircd as a privileged nick** (e.g.
-`pd-conductor`) and is the only component that *dispatches* turns. Bots do **not**
+`pds-conductor`) and is the only component that *dispatches* turns. Bots do **not**
 freely interrupt each other; they speak only when handed the turn (§3.3). The
 human can type into any channel at any time — a human line is an event the
 orchestrator schedules like any other.
@@ -350,12 +350,12 @@ bot anything).
 **The shared low-priv chatbot tier.** Stateless, episodic chatbots that never
 touch the filesystem meaningfully — pure conversational personas (e.g. the
 autophilosophers reciting from their souls) — do **not** each get a uid. They
-share **one** low-privilege "nobody-tier" user (`pd-chat`), distinguished only by
+share **one** low-privilege "nobody-tier" user (`pds-chat`), distinguished only by
 their IRC nick and their brain directory. This keeps the uid space meaningful:
 a uid means "this agent can act on the box."
 
 **No bot ever runs as the human's login.** Each per-uid bot is supervised by
-`pd-bot@<bot>.service` with `User=<bot>`, `Group=pseudodragon`. Capability is
+`pds-bot@<bot>.service` with `User=<bot>`, `Group=pseudodragon`. Capability is
 granted **only** via narrowly-scoped `/etc/sudoers.d/<bot>` drop-ins — the smith
 gets exactly the commands its role needs, the guard gets none.
 
@@ -378,7 +378,7 @@ The human logs in **once** (the engine's normal OAuth/device flow), producing th
 
 ### 5.2 Sealed per-bot copies (the fan-out)
 
-`libexec/pd-keytab fan` distributes a **sealed copy** to each bot:
+`libexec/pds-keytab fan` distributes a **sealed copy** to each bot:
 
 ```
 for bot in $(roster nicks); do
@@ -395,8 +395,8 @@ the keytab: one secret, many least-privilege principals, each holding only its o
 
 ### 5.3 Renewal (the krenew timer)
 
-A `systemd` timer, `pd-keytab-renew.timer`, periodically runs
-`pd-keytab refresh`, which:
+A `systemd` timer, `pds-keytab-renew.timer`, periodically runs
+`pds-keytab refresh`, which:
 
 1. refreshes the **master** credential (the engine's token refresh against
    `master.cred`), then
@@ -425,7 +425,7 @@ GROUP=pseudodragon
 ENGINE=claude                       # claude | ollama | codex | gemini | aider
 IRC_HOST=127.0.0.1
 IRC_PORT=6667
-ORCHESTRATOR_NICK=pd-conductor
+ORCHESTRATOR_NICK=pds-conductor
 DEFAULT_BUDGET=3                     # laps of the room if the human gives no $N
 OLLAMA_HOST=http://127.0.0.1:11434  # used only when ENGINE=ollama
 OLLAMA_MODEL=llama3.2:1b
@@ -444,10 +444,10 @@ hephaestus    cyclops     hephaestus   claude   #forge,#council
 brontes       cyclops     brontes      claude   #forge
 tron          guard       tron         claude   #council
 topham        conductor   topham       claude   #forge,#council,#symposium
-socrates      chatbot     pd-chat      claude   #symposium
+socrates      chatbot     pds-chat      claude   #symposium
 ```
 
-`uid` may repeat for the shared low-priv tier (e.g. every `chatbot` row → `pd-chat`).
+`uid` may repeat for the shared low-priv tier (e.g. every `chatbot` row → `pds-chat`).
 
 ### 6.3 `/etc/pseudodragon/channels.conf`
 
@@ -467,19 +467,19 @@ socrates      chatbot     pd-chat      claude   #symposium
   `/run` via tmpfiles.d, copy `/usr/share/pseudodragon/reference` → `/srv`);
   install + enable **ngircd** (loopback config); init secrets (gpg+pass under
   `/var/lib`); install systemd unit templates and `daemon-reload`; create the
-  `topham`/`pd-conductor` orchestrator user and enable `pd-router.service`;
+  `topham`/`pds-conductor` orchestrator user and enable `pds-router.service`;
   symlink the CLI into `/usr/local/bin`.
 - **`new-bot <nick> [role] [uid]`** (root) — create the Unix user (own home, group
   `GROUP`); render `/home/<nick>/{soul.md,directions.md}` from `roles/<role>`
   (substitute `{{NAME}}`); install the role's `sudoers.d` drop-in (none for
-  `guard`); seal the bot's credential copy (`pd-keytab fan` for one bot);
-  append to `roster.tsv`; `systemctl enable --now pd-bot@<nick>`. A `chatbot`
-  role reuses the shared `pd-chat` uid instead of creating one.
-- **`rm-bot <nick>`** — stop+disable `pd-bot@<nick>`; **move** the brain to
+  `guard`); seal the bot's credential copy (`pds-keytab fan` for one bot);
+  append to `roster.tsv`; `systemctl enable --now pds-bot@<nick>`. A `chatbot`
+  role reuses the shared `pds-chat` uid instead of creating one.
+- **`rm-bot <nick>`** — stop+disable `pds-bot@<nick>`; **move** the brain to
   `/var/lib/pseudodragon/history/<nick>-<date>/` (never hard-delete); drop the
   roster line; leave the uid (reversibility).
-- **`start|stop|restart|status [nick|--all]`** — `systemctl` on `pd-bot@<nick>`
-  (+ `pd-router`).
+- **`start|stop|restart|status [nick|--all]`** — `systemctl` on `pds-bot@<nick>`
+  (+ `pds-router`).
 - **`say <nick> "msg"`** — open a one-off exchange: the orchestrator joins a
   scratch channel, delivers one turn to `<nick>`, captures the reply, prints it,
   budget `$1`. (The shell-facing equivalent of speaking in-channel.)
@@ -488,14 +488,14 @@ socrates      chatbot     pd-chat      claude   #symposium
   orchestrator run until `{budget exhausted}`. Prints the transcript path.
 - **`msg --from X --to Y "body"`** — durable Maildir mail (§3.4).
 - **`inbox <nick> [--read]`** — list/print `/home/<nick>/Maildir/new`.
-- **`bots`** — roster + each bot's `pd-bot@<nick>` `is-active` + IRC-joined state.
+- **`bots`** — roster + each bot's `pds-bot@<nick>` `is-active` + IRC-joined state.
 - **`auth [--all]`** — the keytab: log in once (master), then fan sealed copies
   to every (or one) bot; idempotent. (`pseudodragon auth --all` is the proven
   command — it logs in once and seals a `0600` copy into each bot's `.claude`.)
 - **`plugin add <dir>` / `plugin list`** — read `plugin.toml`; copy its `roles/*`
   into `/opt/pseudodragon/roles`; `new-bot` each declared bot; install `tools/*`
   → `/usr/local/bin`.
-- **`logs <nick>`** — `journalctl -u pd-bot@<nick>` (journald is the log).
+- **`logs <nick>`** — `journalctl -u pds-bot@<nick>` (journald is the log).
 - **`doctor`** — verify: group + FHS dirs + perms; ngircd reachable on
   loopback; orchestrator joined; each bot service active and IRC-joined; the
   keytab master refreshable and every sealed copy present + `0600` + correctly
@@ -505,18 +505,18 @@ socrates      chatbot     pd-chat      claude   #symposium
 
 ## 8. systemd units
 
-- **`pd-router.service`** — `User=topham`, `Group=pseudodragon`,
+- **`pds-router.service`** — `User=topham`, `Group=pseudodragon`,
   `EnvironmentFile=/etc/pseudodragon/pseudodragon.conf`,
-  `ExecStart=/opt/pseudodragon/libexec/pd-router`, `Restart=always`,
-  `SyslogIdentifier=pd-router`. The serial orchestrator; connects to ngircd as
-  `pd-conductor`.
-- **`pd-bot@.service`** — `User=%i`, `Group=pseudodragon`, the EnvironmentFile,
-  `ExecStart=/opt/pseudodragon/libexec/pd-bot-run %i`, `Restart=always`,
-  `RestartSec=2`, `SyslogIdentifier=pd-bot@%i`. `pd-bot-run` calls
+  `ExecStart=/opt/pseudodragon/libexec/pds-router`, `Restart=always`,
+  `SyslogIdentifier=pds-router`. The serial orchestrator; connects to ngircd as
+  `pds-conductor`.
+- **`pds-bot@.service`** — `User=%i`, `Group=pseudodragon`, the EnvironmentFile,
+  `ExecStart=/opt/pseudodragon/libexec/pds-bot-run %i`, `Restart=always`,
+  `RestartSec=2`, `SyslogIdentifier=pds-bot@%i`. `pds-bot-run` calls
   `engine resume <bot>` to bring up the bot's session and keeps it alive.
 - **`ngircd.service`** — the distro package; configured loopback-only.
-- **`pd-keytab-renew.timer`** + **`pd-keytab-renew.service`** — periodic
-  `pd-keytab refresh` (§5.3).
+- **`pds-keytab-renew.timer`** + **`pds-keytab-renew.service`** — periodic
+  `pds-keytab refresh` (§5.3).
 
 Each per-uid bot is supervised exactly once (the "one supervised process per bot"
 invariant). The orchestrator is the **only** component that dispatches turns; bot
@@ -535,7 +535,7 @@ services only keep their own session alive and joined to their channels.
 - **`conductor`** — Topham: runs orchestration logic on the router; no destructive
   power.
 - **`assistant`** — Jane: local helper with *only* her own service creds.
-- **`chatbot`** — stateless conversational persona on the shared `pd-chat` uid
+- **`chatbot`** — stateless conversational persona on the shared `pds-chat` uid
   (the autophilosophers' base role).
 
 ---

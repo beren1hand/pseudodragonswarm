@@ -18,17 +18,17 @@ REPO="$(dirname "$HERE")"
 . "$HERE/shtest.sh"
 
 ADAPTER="$REPO/lib/engine/codex"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/pd-codex.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/pds-codex.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 # --- a stub `codex` that emulates `exec ... -o FILE -- PROMPT` -----------------
-# Modes via PD_TEST_CODEX_MODE: ok (write last-message) | empty (exit 0, no write)
-# | fail (nonzero, no write). Records its argv to PD_TEST_ARGV_LOG for the
+# Modes via PDS_TEST_CODEX_MODE: ok (write last-message) | empty (exit 0, no write)
+# | fail (nonzero, no write). Records its argv to PDS_TEST_ARGV_LOG for the
 # model-passthrough assertion.
 STUB="$TMP/bin"; mkdir -p "$STUB"
 cat > "$STUB/codex" <<'STUBEOF'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "${PD_TEST_ARGV_LOG:-/dev/null}"
+printf '%s\n' "$*" >> "${PDS_TEST_ARGV_LOG:-/dev/null}"
 out=""; prompt=""; prev=""; dd=0
 for a in "$@"; do
   [ "$prev" = "-o" ] && out="$a"
@@ -36,7 +36,7 @@ for a in "$@"; do
   [ "$a" = "--" ] && dd=1
   prev="$a"
 done
-case "${PD_TEST_CODEX_MODE:-ok}" in
+case "${PDS_TEST_CODEX_MODE:-ok}" in
   ok)    [ -n "$out" ] && printf 'STUBREPLY saw=[%s]' "$prompt" > "$out"; exit 0 ;;
   empty) exit 0 ;;
   fail)  exit 7 ;;
@@ -46,8 +46,8 @@ chmod 0755 "$STUB/codex"
 
 run_adapter(){ # run_adapter <json> ; honors PATH override via $WITH_PATH
   printf '%s' "$1" | env -i PATH="$WITH_PATH" HOME="$TMP" \
-    PD_TEST_CODEX_MODE="${PD_TEST_CODEX_MODE:-ok}" \
-    PD_TEST_ARGV_LOG="${PD_TEST_ARGV_LOG:-}" \
+    PDS_TEST_CODEX_MODE="${PDS_TEST_CODEX_MODE:-ok}" \
+    PDS_TEST_ARGV_LOG="${PDS_TEST_ARGV_LOG:-}" \
     CODEX_MODEL="${CODEX_MODEL:-}" CODEX_SANDBOX="${CODEX_SANDBOX:-read-only}" \
     bash "$ADAPTER"
 }
@@ -62,17 +62,17 @@ assert_contains "sandbox defaults to read-only"    "$SRC" "read-only"
 
 # === deliver + capture (happy path) =========================================
 WITH_PATH="$STUB:/usr/bin:/bin"
-PD_TEST_CODEX_MODE=ok
+PDS_TEST_CODEX_MODE=ok
 out="$(run_adapter '{"system":"SYSMARK persona","prompt":"PROMPTMARK hello"}')"
 assert_contains "capture returns the stub reply"   "$out" "STUBREPLY"
 assert_contains "prompt reaches codex"             "$out" "PROMPTMARK"
 assert_contains "system folded into the prompt"    "$out" "SYSMARK"
 
 # === --model passthrough ====================================================
-PD_TEST_ARGV_LOG="$TMP/argv.log"; : > "$PD_TEST_ARGV_LOG"
+PDS_TEST_ARGV_LOG="$TMP/argv.log"; : > "$PDS_TEST_ARGV_LOG"
 CODEX_MODEL="gpt-test-x" \
-  out="$(WITH_PATH="$STUB:/usr/bin:/bin" PD_TEST_ARGV_LOG="$PD_TEST_ARGV_LOG" CODEX_MODEL="gpt-test-x" run_adapter '{"system":"","prompt":"hi"}')"
-assert_contains "CODEX_MODEL passed as -m"         "$(cat "$PD_TEST_ARGV_LOG")" "-m gpt-test-x"
+  out="$(WITH_PATH="$STUB:/usr/bin:/bin" PDS_TEST_ARGV_LOG="$PDS_TEST_ARGV_LOG" CODEX_MODEL="gpt-test-x" run_adapter '{"system":"","prompt":"hi"}')"
+assert_contains "CODEX_MODEL passed as -m"         "$(cat "$PDS_TEST_ARGV_LOG")" "-m gpt-test-x"
 unset CODEX_MODEL
 
 # === capture-never-empty: codex absent ======================================
@@ -83,7 +83,7 @@ assert_contains "codex-absent degrades non-empty"  "$out" "not installed"
 
 # === capture-never-empty: codex present but produced nothing (auth fail) =====
 WITH_PATH="$STUB:/usr/bin:/bin"
-PD_TEST_CODEX_MODE=fail
+PDS_TEST_CODEX_MODE=fail
 out="$(run_adapter '{"system":"","prompt":"hi"}')"
 assert_contains "codex-failed degrades non-empty"  "$out" "no reply"
 [ -n "$out" ] && _ok "codex-failed output is non-empty" || _no "codex-failed output is non-empty"

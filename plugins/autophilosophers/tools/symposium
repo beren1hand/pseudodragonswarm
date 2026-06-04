@@ -4,7 +4,7 @@
 # Pure orchestration over the swarm's mail + responses; no external deps.
 set -uo pipefail
 . /opt/pseudodragon/lib/pdlib.sh
-pd_load_config
+pds_load_config
 
 Q="${*:-}"
 [ -n "$Q" ] || { echo 'usage: symposium "<question>"'; exit 1; }
@@ -22,7 +22,7 @@ echo
 ask(){ # <bot> <prompt>
   local bot="$1" prompt="$2" id reply i=0
   id="$TID-$bot"
-  pd_msg_write cli "$bot" "symposium" "cli:$id" "$TID" "$prompt" >/dev/null
+  pds_msg_write cli "$bot" "symposium" "cli:$id" "$TID" "$prompt" >/dev/null
   reply="$SWARM_ROOT/comms/responses/$id.reply"
   while [ $i -lt 180 ]; do [ -f "$reply" ] && { cat "$reply"; return; }; sleep 1; i=$((i+1)); done
   echo "[no reply from $bot]"

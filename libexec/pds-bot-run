@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pd-bot-run <bot> — the per-bot agent loop for the pseudodragon swarm.
+"""pds-bot-run <bot> — the per-bot agent loop for the pseudodragon swarm.
 
 Loads the bot's brain (identity/soul/directions), polls its inbox for *.msg,
 asks the engine for a reply, delivers per the message's reply_to, archives the
@@ -21,7 +21,7 @@ def load_conf(path=CONF):
                 c[k.strip()] = v.strip()
     defaults = {"SWARM_ROOT": "/srv/pseudodragon", "ENGINE": "ollama",
                 "OLLAMA_HOST": "http://127.0.0.1:11434", "OLLAMA_MODEL": "llama3.2:1b",
-                "POLL_INTERVAL": "2", "PD_PREFIX": "/opt/pseudodragon"}
+                "POLL_INTERVAL": "2", "PDS_PREFIX": "/opt/pseudodragon"}
     for k, v in defaults.items():
         c.setdefault(k, v)
     for k in list(c):                       # env always wins
@@ -72,7 +72,7 @@ def engine_reply(conf, system, prompt):
     try:
         if eng == "ollama":
             return ollama_generate(conf["OLLAMA_HOST"], conf["OLLAMA_MODEL"], system, prompt)
-        p = subprocess.run([os.path.join(conf["PD_PREFIX"], "lib", "engine", eng)],
+        p = subprocess.run([os.path.join(conf["PDS_PREFIX"], "lib", "engine", eng)],
                            input=json.dumps({"system": system, "prompt": prompt}),
                            capture_output=True, text=True, timeout=300,
                            env={**os.environ, **conf})
@@ -96,7 +96,7 @@ def write_msg(swarm, frm, to, subject, reply_to, thread, body):
 
 def main():
     if len(sys.argv) < 2:
-        sys.exit("usage: pd-bot-run <bot>")
+        sys.exit("usage: pds-bot-run <bot>")
     bot = sys.argv[1]
     os.umask(0o002)                 # group-writable: bots share transcripts/responses
     conf = load_conf()
@@ -134,7 +134,7 @@ def main():
         except Exception:
             pass
 
-    log("pd-bot-run start bot=%s engine=%s model=%s" % (bot, conf["ENGINE"], conf.get("OLLAMA_MODEL")))
+    log("pds-bot-run start bot=%s engine=%s model=%s" % (bot, conf["ENGINE"], conf.get("OLLAMA_MODEL")))
     poll = float(conf.get("POLL_INTERVAL", "2"))
 
     while True:

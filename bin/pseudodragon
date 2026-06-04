@@ -2,23 +2,23 @@
 # pseudodragon — the swarm CLI. Self-locating; sources lib/pdlib.sh.
 set -uo pipefail
 
-PD_PREFIX="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-export PD_PREFIX
+PDS_PREFIX="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+export PDS_PREFIX
 # shellcheck source=/dev/null
-. "$PD_PREFIX/lib/pdlib.sh"
-pd_load_config
+. "$PDS_PREFIX/lib/pdlib.sh"
+pds_load_config
 
-pd_systemctl(){ if pd_is_root; then systemctl "$@"; else sudo systemctl "$@"; fi; }
+pds_systemctl(){ if pds_is_root; then systemctl "$@"; else sudo systemctl "$@"; fi; }
 die(){ echo "pseudodragon: $*" >&2; exit 1; }
 cap(){ printf '%s%s' "$(printf '%s' "${1:0:1}" | tr '[:lower:]' '[:upper:]')" "${1:1}"; }
 
 # ---------------------------------------------------------------- init
 cmd_init(){
-  pd_need_root init
+  pds_need_root init
   echo ">> creating group '$GROUP'";        groupadd -f "$GROUP"
-  if ! id pd-router >/dev/null 2>&1; then
-    echo ">> creating router user 'pd-router'"
-    useradd -r -M -s /usr/sbin/nologin -g "$GROUP" pd-router
+  if ! id pds-router >/dev/null 2>&1; then
+    echo ">> creating router user 'pds-router'"
+    useradd -r -M -s /usr/sbin/nologin -g "$GROUP" pds-router
   fi
   echo ">> swarm root $SWARM_ROOT"
   local d
@@ -30,10 +30,10 @@ cmd_init(){
   chmod -R g+rwX "$SWARM_ROOT"
   find "$SWARM_ROOT" -type d -exec chmod g+s {} +    # setgid: inherit group
 
-  if [ ! -f "$PD_CONF" ]; then
-    echo ">> writing $PD_CONF"
-    mkdir -p "$(dirname "$PD_CONF")"
-    cat > "$PD_CONF" <<EOF
+  if [ ! -f "$PDS_CONF" ]; then
+    echo ">> writing $PDS_CONF"
+    mkdir -p "$(dirname "$PDS_CONF")"
+    cat > "$PDS_CONF" <<EOF
 SWARM_ROOT=$SWARM_ROOT
 GROUP=$GROUP
 USER_PREFIX=$USER_PREFIX
@@ -71,9 +71,9 @@ GPG
   fi
 
   echo ">> installing systemd units"
-  cp "$PD_PREFIX/systemd/pd-bot@.service" "$PD_PREFIX/systemd/pd-router.service" /etc/systemd/system/
+  cp "$PDS_PREFIX/systemd/pds-bot@.service" "$PDS_PREFIX/systemd/pds-router.service" /etc/systemd/system/
   systemctl daemon-reload
-  systemctl enable --now pd-router.service >/dev/null 2>&1 && echo "   pd-router started"
+  systemctl enable --now pds-router.service >/dev/null 2>&1 && echo "   pds-router started"
 
   if [ "$ENGINE" = claude ]; then
     echo ">> engine=claude (per-bot auth): after each bot is created, run  sudo pseudodragon auth <bot>"
@@ -86,13 +86,13 @@ GPG
 # Swarm reference
 Shared knowledge for this pseudodragon swarm. Bots may read this band.
 EOF
-  ln -sf "$PD_PREFIX/bin/pseudodragon" /usr/local/bin/pseudodragon
+  ln -sf "$PDS_PREFIX/bin/pseudodragon" /usr/local/bin/pseudodragon
   echo ">> init complete. Next: pseudodragon new-bot <name> <role>  (or scaffold the defaults)"
 }
 
 # scaffold the four default bots
 cmd_init_defaults(){
-  pd_need_root init-defaults
+  pds_need_root init-defaults
   cmd_new_bot sysadmin sysadmin
   cmd_new_bot sysassist sysassist
   cmd_new_bot conductor conductor
@@ -101,7 +101,7 @@ cmd_init_defaults(){
 
 # ---------------------------------------------------------------- new-bot
 cmd_new_bot(){
-  pd_need_root new-bot
+  pds_need_root new-bot
   local plugin="core" eng="" model="" sharuser=""; local -a pos=()
   while [ $# -gt 0 ]; do case "$1" in
     --engine) eng="$2"; shift 2;;
@@ -112,18 +112,18 @@ cmd_new_bot(){
   esac; done
   local name="${pos[0]:-}" role="${pos[1]:-assistant}"
   [ -n "$name" ] || die "usage: new-bot <name> [role] [--engine claude|ollama|codex] [--model M]"
-  local roledir="$PD_PREFIX/roles/$role"
+  local roledir="$PDS_PREFIX/roles/$role"
   if [ ! -d "$roledir" ]; then
-    for d in "$PD_PREFIX"/plugins/*/roles/"$role"; do [ -d "$d" ] && roledir="$d" && break; done
+    for d in "$PDS_PREFIX"/plugins/*/roles/"$role"; do [ -d "$d" ] && roledir="$d" && break; done
   fi
-  [ -d "$roledir" ] || die "unknown role '$role' (not in $PD_PREFIX/roles or any plugin)"
-  local user brain Name home ccd; brain="$(pd_brain "$name")"; Name="$(cap "$name")"
+  [ -d "$roledir" ] || die "unknown role '$role' (not in $PDS_PREFIX/roles or any plugin)"
+  local user brain Name home ccd; brain="$(pds_brain "$name")"; Name="$(cap "$name")"
   if [ -n "$sharuser" ]; then                       # shared account (e.g. chatbots): one user, one auth
     user="$sharuser"; home="$SWARM_ROOT/.shared/$user"; ccd="$home/.claude"
     id "$user" >/dev/null 2>&1 || { echo ">> creating shared user $user"; useradd -r -s /usr/sbin/nologin -g "$GROUP" -d "$home" "$user"; }
     mkdir -p "$home"; chown "$user:$GROUP" "$home"; chmod 2750 "$home"
   else                                              # default: a dedicated Unix user per bot
-    user="$(pd_user "$name")"; home="$brain"; ccd="$brain/.claude"
+    user="$(pds_user "$name")"; home="$brain"; ccd="$brain/.claude"
     id "$user" >/dev/null 2>&1 || { echo ">> creating user $user"; useradd -m -s /usr/sbin/nologin -g "$GROUP" "$user"; }
   fi
   echo ">> brain $brain (role=$role${eng:+, engine=$eng}${model:+/$model})"
@@ -151,41 +151,41 @@ JSON
   chmod -R g+rwX "$brain"; find "$brain" -type d -exec chmod g+s {} +
   if [ -d "$ccd" ]; then chown -R "$user:$GROUP" "$ccd"; chmod 700 "$ccd"; fi   # creds owner-only
   if [ -n "$sharuser" ]; then                                  # per-instance override: shared user + shared auth dir
-    local dd="/etc/systemd/system/pd-bot@$name.service.d"; mkdir -p "$dd"
+    local dd="/etc/systemd/system/pds-bot@$name.service.d"; mkdir -p "$dd"
     cat > "$dd/00-user.conf" <<EOF
 [Service]
 User=$user
 Environment=HOME=$home
 Environment=CLAUDE_CONFIG_DIR=$ccd
 EOF
-    pd_systemctl daemon-reload
+    pds_systemctl daemon-reload
   fi
-  pd_register_bot "$name" "$role" "$user" "$plugin"
-  pd_systemctl enable --now "pd-bot@$name.service" >/dev/null 2>&1 \
-    && echo ">> pd-bot@$name started" || echo ">> WARN: could not start pd-bot@$name"
+  pds_register_bot "$name" "$role" "$user" "$plugin"
+  pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 \
+    && echo ">> pds-bot@$name started" || echo ">> WARN: could not start pds-bot@$name"
   [ "$eng" = claude ] && echo ">> claude bot — authenticate it:  sudo pseudodragon auth $name"
   if [ "$role" = tron ]; then                       # the watchman: hourly sweep + a narrow verdict grant
-    cp "$PD_PREFIX/systemd/pd-tron.service" "$PD_PREFIX/systemd/pd-tron.timer" /etc/systemd/system/ 2>/dev/null || true
-    printf 'pd-tron ALL=(root) NOPASSWD: %s/libexec/tron-checks/sudoers-verdict\n' "$PD_PREFIX" > /etc/sudoers.d/pd-tron-checks
-    chmod 0440 /etc/sudoers.d/pd-tron-checks
-    visudo -cf /etc/sudoers.d/pd-tron-checks >/dev/null 2>&1 || { rm -f /etc/sudoers.d/pd-tron-checks; echo ">> WARN: tron verdict-grant rejected by visudo"; }
+    cp "$PDS_PREFIX/systemd/pds-tron.service" "$PDS_PREFIX/systemd/pds-tron.timer" /etc/systemd/system/ 2>/dev/null || true
+    printf 'pds-tron ALL=(root) NOPASSWD: %s/libexec/tron-checks/sudoers-verdict\n' "$PDS_PREFIX" > /etc/sudoers.d/pds-tron-checks
+    chmod 0440 /etc/sudoers.d/pds-tron-checks
+    visudo -cf /etc/sudoers.d/pds-tron-checks >/dev/null 2>&1 || { rm -f /etc/sudoers.d/pds-tron-checks; echo ">> WARN: tron verdict-grant rejected by visudo"; }
     mkdir -p "$SWARM_ROOT/state/audit"; chown "$user:$GROUP" "$SWARM_ROOT/state/audit"; chmod 2770 "$SWARM_ROOT/state/audit"
-    pd_systemctl daemon-reload
-    pd_systemctl enable --now pd-tron.timer >/dev/null 2>&1 && echo ">> Tron's security sweep scheduled (hourly)"
-    "$PD_PREFIX/libexec/pd-tron-sweep" >/dev/null 2>&1 || true   # one sweep now so 'audit' has something
+    pds_systemctl daemon-reload
+    pds_systemctl enable --now pds-tron.timer >/dev/null 2>&1 && echo ">> Tron's security sweep scheduled (hourly)"
+    "$PDS_PREFIX/libexec/pds-tron-sweep" >/dev/null 2>&1 || true   # one sweep now so 'audit' has something
   fi
   return 0
 }
 
 # ---------------------------------------------------------------- rm-bot (reversible)
 cmd_rm_bot(){
-  pd_need_root rm-bot
+  pds_need_root rm-bot
   local name="${1:?usage: rm-bot <name>}"
-  pd_systemctl disable --now "pd-bot@$name.service" >/dev/null 2>&1 || true
-  local brain dst; brain="$(pd_brain "$name")"; dst="$SWARM_ROOT/history/removed-$name-$(date +%s)"
+  pds_systemctl disable --now "pds-bot@$name.service" >/dev/null 2>&1 || true
+  local brain dst; brain="$(pds_brain "$name")"; dst="$SWARM_ROOT/history/removed-$name-$(date +%s)"
   mkdir -p "$SWARM_ROOT/history"
-  [ -d "$brain" ] && mv "$brain" "$dst" && echo ">> brain archived to $dst (user pd-$name kept)"
-  local reg tmp; reg="$(pd_registry)"; tmp="$(mktemp "$(dirname "$reg")/.bots.XXXXXX")"
+  [ -d "$brain" ] && mv "$brain" "$dst" && echo ">> brain archived to $dst (user pds-$name kept)"
+  local reg tmp; reg="$(pds_registry)"; tmp="$(mktemp "$(dirname "$reg")/.bots.XXXXXX")"
   awk -F'\t' -v n="$name" '$1!=n' "$reg" > "$tmp" 2>/dev/null && { chmod 0644 "$tmp"; mv -f "$tmp" "$reg"; } || rm -f "$tmp"
 }
 
@@ -193,20 +193,20 @@ cmd_rm_bot(){
 cmd_svc(){
   local action="$1" target="${2:---all}"
   if [ "$target" = "--all" ]; then
-    pd_systemctl "$action" pd-router.service >/dev/null 2>&1 || true
-    local b; for b in $(pd_bots); do pd_systemctl "$action" "pd-bot@$b.service" >/dev/null 2>&1 || true; done
+    pds_systemctl "$action" pds-router.service >/dev/null 2>&1 || true
+    local b; for b in $(pds_bots); do pds_systemctl "$action" "pds-bot@$b.service" >/dev/null 2>&1 || true; done
     echo ">> $action --all done"; cmd_bots
   else
-    pd_systemctl "$action" "pd-bot@$target.service"
+    pds_systemctl "$action" "pds-bot@$target.service"
   fi
 }
 
 # ---------------------------------------------------------------- say (send + await reply)
 cmd_say(){
   local bot="${1:?usage: say <bot> \"message\"}"; shift; local body="$*"
-  pd_bot_known "$bot" || die "unknown bot '$bot' (see: pseudodragon bots)"
+  pds_bot_known "$bot" || die "unknown bot '$bot' (see: pseudodragon bots)"
   local id; id="$(date +%s)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
-  pd_msg_write cli "$bot" "" "cli:$id" "" "$body" >/dev/null
+  pds_msg_write cli "$bot" "" "cli:$id" "" "$body" >/dev/null
   local reply="$SWARM_ROOT/comms/responses/$id.reply" i=0
   printf '... waiting for %s' "$bot"
   while [ $i -lt 120 ]; do
@@ -224,11 +224,11 @@ cmd_msg(){
     --subject) subj="$2"; shift 2;; *) body="$body${body:+ }$1"; shift;;
   esac; done
   [ -n "$from" ] && [ -n "$to" ] || die "usage: msg --from X --to Y [--subject S] \"body\""
-  pd_msg_write "$from" "$to" "$subj" none "" "$body"
+  pds_msg_write "$from" "$to" "$subj" none "" "$body"
 }
 
 cmd_inbox(){
-  local bot="${1:?usage: inbox <bot> [--read]}" inbox; inbox="$(pd_brain "$bot")/inbox"
+  local bot="${1:?usage: inbox <bot> [--read]}" inbox; inbox="$(pds_brain "$bot")/inbox"
   if [ "${2:-}" = "--read" ]; then for f in "$inbox"/*.msg; do [ -e "$f" ] || continue; echo "=== $f ==="; cat "$f"; echo; done
   else ls -1 "$inbox" 2>/dev/null | grep -c '\.msg$' | xargs -I{} echo "$bot inbox: {} message(s)"; ls -1 "$inbox"/*.msg 2>/dev/null || true; fi
 }
@@ -238,9 +238,9 @@ cmd_bots(){
   local b role user
   while IFS=$'\t' read -r b role user _; do
     [ -n "$b" ] || continue
-    printf '%-14s %-12s %-14s %s\n' "$b" "$role" "$user" "$(pd_systemctl is-active "pd-bot@$b.service" 2>/dev/null || echo ?)"
-  done < <(cat "$(pd_registry)" 2>/dev/null)
-  printf '%-14s %-12s %-14s %s\n' "(router)" "-" "pd-router" "$(pd_systemctl is-active pd-router.service 2>/dev/null || echo ?)"
+    printf '%-14s %-12s %-14s %s\n' "$b" "$role" "$user" "$(pds_systemctl is-active "pds-bot@$b.service" 2>/dev/null || echo ?)"
+  done < <(cat "$(pds_registry)" 2>/dev/null)
+  printf '%-14s %-12s %-14s %s\n' "(router)" "-" "pds-router" "$(pds_systemctl is-active pds-router.service 2>/dev/null || echo ?)"
 }
 
 # ---------------------------------------------------------------- plugin
@@ -248,12 +248,12 @@ cmd_plugin(){
   local sub="${1:-list}"; shift || true
   case "$sub" in
     add)
-      pd_need_root "plugin add"
+      pds_need_root "plugin add"
       local dir="${1:?usage: plugin add <dir>}"; [ -f "$dir/plugin.toml" ] || die "no plugin.toml in $dir"
       local pname; pname="$(python3 -c 'import tomllib,sys; print(tomllib.load(open(sys.argv[1],"rb")).get("name",""))' "$dir/plugin.toml")"
       echo ">> installing plugin '$pname' from $dir"
       # copy roles into the framework roles registry
-      if [ -d "$dir/roles" ]; then cp -r "$dir"/roles/* "$PD_PREFIX/roles/"; fi
+      if [ -d "$dir/roles" ]; then cp -r "$dir"/roles/* "$PDS_PREFIX/roles/"; fi
       # tools
       python3 - "$dir/plugin.toml" <<'PY' | while IFS=$'\t' read -r kind a b; do
 import tomllib,sys
@@ -271,7 +271,7 @@ PY
       done
       echo ">> plugin '$pname' done";;
     list)
-      awk -F'\t' '$4!="core" && $4!=""{print $4"\t"$1}' "$(pd_registry)" 2>/dev/null | sort -u || true;;
+      awk -F'\t' '$4!="core" && $4!=""{print $4"\t"$1}' "$(pds_registry)" 2>/dev/null | sort -u || true;;
     *) die "usage: plugin {add <dir>|list}";;
   esac
 }
@@ -283,7 +283,7 @@ cmd_doctor(){
   echo "pseudodragon doctor:"
   chk "group $GROUP exists"            "getent group $GROUP"
   chk "swarm root $SWARM_ROOT"         "test -d $SWARM_ROOT/brains"
-  chk "config $PD_CONF"                "test -f $PD_CONF"
+  chk "config $PDS_CONF"                "test -f $PDS_CONF"
   if [ "$ENGINE" = ollama ]; then
     chk "ollama reachable ($OLLAMA_HOST)" "curl -fsS $OLLAMA_HOST/api/tags"
     chk "model $OLLAMA_MODEL present"     "curl -fsS $OLLAMA_HOST/api/tags | grep -q '${OLLAMA_MODEL%%:*}'"
@@ -297,28 +297,28 @@ cmd_doctor(){
     secret_set __doctor__ "pong-$$" >/dev/null 2>&1
     chk "secrets round-trip ($SECRETS_BACKEND)" "[ \"\$(secret_get __doctor__)\" = pong-$$ ]"
   fi
-  chk "router active"                  "pd_systemctl is-active pd-router.service"
-  local b; for b in $(pd_bots); do chk "bot $b active" "pd_systemctl is-active pd-bot@$b.service"; done
+  chk "router active"                  "pds_systemctl is-active pds-router.service"
+  local b; for b in $(pds_bots); do chk "bot $b active" "pds_systemctl is-active pds-bot@$b.service"; done
   [ $fail -eq 0 ] && echo "ALL GREEN" || echo "SOME CHECKS FAILED"
   return $fail
 }
 
-cmd_logs(){ local bot="${1:?usage: logs <bot>}"; tail -n "${2:-40}" "$(pd_brain "$bot")/bot.log" 2>/dev/null || echo "(no log yet)"; }
+cmd_logs(){ local bot="${1:?usage: logs <bot>}"; tail -n "${2:-40}" "$(pds_brain "$bot")/bot.log" 2>/dev/null || echo "(no log yet)"; }
 
 # ---------------------------------------------------------------- claude auth (per bot)
 cmd_auth(){
-  pd_need_root auth
+  pds_need_root auth
   local bot="${1:?usage: auth <bot>}"
-  pd_bot_known "$bot" || die "unknown bot '$bot' (see: pseudodragon bots)"
+  pds_bot_known "$bot" || die "unknown bot '$bot' (see: pseudodragon bots)"
   command -v claude >/dev/null 2>&1 || die "claude not installed (install Claude Code first)"
   local user brain home ccd
-  user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pd_registry)")"; user="${user:-$(pd_user "$bot")}"
-  brain="$(pd_brain "$bot")"
-  if [ "$user" = "$(pd_user "$bot")" ]; then home="$brain"; ccd="$brain/.claude"
+  user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"; user="${user:-$(pds_user "$bot")}"
+  brain="$(pds_brain "$bot")"
+  if [ "$user" = "$(pds_user "$bot")" ]; then home="$brain"; ccd="$brain/.claude"
   else home="$SWARM_ROOT/.shared/$user"; ccd="$home/.claude"; fi
   mkdir -p "$ccd"; chown -R "$user:$GROUP" "$ccd" 2>/dev/null; chmod 700 "$ccd"
   echo ">> Launching Claude Code as $user (config: $ccd). Run /login, finish OAuth, then exit (Ctrl-D)."
-  [ "$user" != "$(pd_user "$bot")" ] && echo "   shared account '$user' — this one login covers ALL its bots."
+  [ "$user" != "$(pds_user "$bot")" ] && echo "   shared account '$user' — this one login covers ALL its bots."
   sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" claude || true
   echo ">> Auth done. Apply it:  pseudodragon restart $bot"
 }
@@ -328,41 +328,41 @@ cmd_auth_status(){
   local b role user brain eng ccd
   while IFS=$'\t' read -r b role user _; do
     [ -n "$b" ] || continue
-    brain="$(pd_brain "$b")"
+    brain="$(pds_brain "$b")"
     eng="$(awk -F= '/^ENGINE=/{print $2; exit}' "$brain/engine.conf" 2>/dev/null)"; eng="${eng:-$ENGINE}"
-    if [ -z "$user" ] || [ "$user" = "$(pd_user "$b")" ]; then ccd="$brain/.claude"; else ccd="$SWARM_ROOT/.shared/$user/.claude"; fi
+    if [ -z "$user" ] || [ "$user" = "$(pds_user "$b")" ]; then ccd="$brain/.claude"; else ccd="$SWARM_ROOT/.shared/$user/.claude"; fi
     if [ "$eng" = claude ]; then
       if find "$ccd" -maxdepth 1 -type f ! -name settings.json 2>/dev/null | grep -q .; then
         printf '%-18s %-8s %-15s %s\n' "$b" "$eng" "$user" "authed"
       else printf '%-18s %-8s %-15s %s\n' "$b" "$eng" "$user" "NOT-authed"; fi
     else printf '%-18s %-8s %-15s %s\n' "$b" "$eng" "$user" "n/a"; fi
-  done < <(cat "$(pd_registry)" 2>/dev/null)
+  done < <(cat "$(pds_registry)" 2>/dev/null)
 }
 
 # ---------------------------------------------------------------- telegram
 cmd_telegram(){
-  pd_need_root telegram
+  pds_need_root telegram
   local TG_LIST=/etc/pseudodragon/telegram.conf
   local sub="${1:-list}"; shift || true
   case "$sub" in
     add)
       local bot="${1:-}" token="${2:-}"
       [ -n "$bot" ] && [ -n "$token" ] || die "usage: telegram add <bot> <botfather-token>"
-      [ "$bot" = council ] || pd_bot_known "$bot" || die "unknown bot '$bot' (see: pseudodragon bots)"
+      [ "$bot" = council ] || pds_bot_known "$bot" || die "unknown bot '$bot' (see: pseudodragon bots)"
       case "$bot" in *-*) die "telegram bot names must not contain '-' (use '_')";; esac
       secret_set "telegram/$bot" "$token" || die "could not store token in pass"
       touch "$TG_LIST"; grep -qx "$bot" "$TG_LIST" 2>/dev/null || echo "$bot" >> "$TG_LIST"
-      cp "$PD_PREFIX/systemd/pd-telegram.service" /etc/systemd/system/; systemctl daemon-reload
-      systemctl enable --now pd-telegram.service >/dev/null 2>&1; systemctl restart pd-telegram.service
+      cp "$PDS_PREFIX/systemd/pds-telegram.service" /etc/systemd/system/; systemctl daemon-reload
+      systemctl enable --now pds-telegram.service >/dev/null 2>&1; systemctl restart pds-telegram.service
       echo ">> '$bot' wired to Telegram (token saved in pass: telegram/$bot). Bridge running."
       echo "   DM that bot on Telegram to reach it.";;
     list)
       echo "telegram-enabled bots:"; sed 's/^/  /' "$TG_LIST" 2>/dev/null || echo "  (none)"
-      echo "bridge: $(systemctl is-active pd-telegram.service 2>/dev/null || echo inactive)";;
+      echo "bridge: $(systemctl is-active pds-telegram.service 2>/dev/null || echo inactive)";;
     remove)
       local bot="${1:?usage: telegram remove <bot>}"
       [ -f "$TG_LIST" ] && { grep -vx "$bot" "$TG_LIST" > "$TG_LIST.tmp" 2>/dev/null; mv -f "$TG_LIST.tmp" "$TG_LIST"; }
-      systemctl restart pd-telegram.service 2>/dev/null || true; echo ">> removed $bot from Telegram";;
+      systemctl restart pds-telegram.service 2>/dev/null || true; echo ">> removed $bot from Telegram";;
     *) die "usage: telegram {add <bot> <token>|list|remove <bot>}";;
   esac
 }
@@ -375,24 +375,24 @@ cmd_council(){
   local chatargs=()
   if [ "${1:-}" = "--chat" ]; then chatargs=(--chat "$2"); shift 2; fi
   local q="$*"; [ -n "$q" ] || q="/seated"
-  "$PD_PREFIX/libexec/pd-council" --print "${chatargs[@]}" "$q"
+  "$PDS_PREFIX/libexec/pds-council" --print "${chatargs[@]}" "$q"
 }
 
 # freedom <advisor|operator|artificer> [bot] — set how much OS power a sysadmin bot
 # holds. Writes a validated /etc/sudoers.d drop-in + the bot's claude tool profile.
 # Root-only by design: a bot must never raise its own tier.
 cmd_freedom(){
-  pd_need_root freedom
+  pds_need_root freedom
   local tier="${1:-}" target="${2:-}"
   case "$tier" in advisor|operator|artificer) ;; *) die "usage: freedom <advisor|operator|artificer> [bot]";; esac
-  local reg; reg="$(pd_registry)"; local -a bots=()
+  local reg; reg="$(pds_registry)"; local -a bots=()
   if [ -n "$target" ]; then bots=("$target")
   else local n r u p; while IFS=$'\t' read -r n r u p; do [ "$r" = sysadmin ] && bots+=("$n"); done < "$reg"; fi
   [ "${#bots[@]}" -gt 0 ] || die "no sysadmin bot found (create one first)"
   local b user sf brain ccd
   for b in "${bots[@]}"; do
-    user="$(awk -F'\t' -v n="$b" '$1==n{print $3; exit}' "$reg")"; user="${user:-$(pd_user "$b")}"
-    sf="/etc/sudoers.d/pd-$b"
+    user="$(awk -F'\t' -v n="$b" '$1==n{print $3; exit}' "$reg")"; user="${user:-$(pds_user "$b")}"
+    sf="/etc/sudoers.d/pds-$b"
     case "$tier" in
       advisor) rm -f "$sf"; echo "   $b ($user): advisor — no sudo";;
       operator)
@@ -404,7 +404,7 @@ cmd_freedom(){
         chmod 0440 "$sf.tmp"
         visudo -cf "$sf.tmp" >/dev/null 2>&1 && { mv -f "$sf.tmp" "$sf"; echo "   $b ($user): artificer — full sudo"; } || { rm -f "$sf.tmp"; die "sudoers validation failed for $b"; };;
     esac
-    brain="$(pd_brain "$b")"; ccd="$brain/.claude"; mkdir -p "$ccd"
+    brain="$(pds_brain "$b")"; ccd="$brain/.claude"; mkdir -p "$ccd"
     case "$tier" in
       advisor)   printf '{ "permissions": { "deny": ["Bash","Edit","Write"] } }\n' > "$ccd/settings.json";;
       operator)  printf '{ "permissions": { "allow": ["Bash"], "deny": ["Write(/etc/**)","Write(/boot/**)"] } }\n' > "$ccd/settings.json";;
@@ -412,9 +412,9 @@ cmd_freedom(){
     esac
     chown -R "$user:$GROUP" "$ccd" 2>/dev/null || true; chmod 700 "$ccd"
   done
-  if grep -q '^SYSADMIN_FREEDOM=' "$PD_CONF" 2>/dev/null; then
-    sed -i "s/^SYSADMIN_FREEDOM=.*/SYSADMIN_FREEDOM=$tier/" "$PD_CONF"
-  else echo "SYSADMIN_FREEDOM=$tier" >> "$PD_CONF"; fi
+  if grep -q '^SYSADMIN_FREEDOM=' "$PDS_CONF" 2>/dev/null; then
+    sed -i "s/^SYSADMIN_FREEDOM=.*/SYSADMIN_FREEDOM=$tier/" "$PDS_CONF"
+  else echo "SYSADMIN_FREEDOM=$tier" >> "$PDS_CONF"; fi
   echo ">> sysadmin freedom = $tier"
 }
 
@@ -422,14 +422,14 @@ cmd_freedom(){
 # reachable through the Claude app. The 3rd talk path (alongside say + telegram).
 # Needs the claude engine + a one-time shared login (pseudodragon auth <bot>).
 cmd_remote(){
-  pd_need_root remote
+  pds_need_root remote
   local bot="${1:-}"; [ -n "$bot" ] || die "usage: remote <bot>   (live Claude session, reachable in the Claude app)"
-  pd_bot_known "$bot" || die "unknown bot '$bot' (see: pseudodragon bots)"
+  pds_bot_known "$bot" || die "unknown bot '$bot' (see: pseudodragon bots)"
   command -v claude >/dev/null 2>&1 || die "the remote-control channel needs the claude engine (claude is not installed)"
   local user brain home ccd
-  user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pd_registry)")"; user="${user:-$(pd_user "$bot")}"
-  brain="$(pd_brain "$bot")"
-  if [ "$user" = "$(pd_user "$bot")" ]; then home="$brain"; ccd="$brain/.claude"; else home="$SWARM_ROOT/.shared/$user"; ccd="$home/.claude"; fi
+  user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"; user="${user:-$(pds_user "$bot")}"
+  brain="$(pds_brain "$bot")"
+  if [ "$user" = "$(pds_user "$bot")" ]; then home="$brain"; ccd="$brain/.claude"; else home="$SWARM_ROOT/.shared/$user"; ccd="$home/.claude"; fi
   [ -d "$ccd" ] || die "bot '$bot' isn't authenticated yet — run:  sudo pseudodragon auth $bot"
   cat "$brain/identity.md" "$brain/soul.md" "$brain/directions.md" > "$brain/CLAUDE.md" 2>/dev/null || true  # persona for the live session
   chown "$user:$GROUP" "$brain/CLAUDE.md" 2>/dev/null || true
@@ -437,12 +437,12 @@ cmd_remote(){
   echo "   • reach it in your Claude app (claude.ai/code), bot name: $bot"
   echo "   • detach & leave it running: Ctrl-b then d    • stop: type 'exit'"
   exec sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" \
-    tmux -L "pd-$bot" new-session -A -s "$bot" "cd '$brain' && exec claude --remote-control '$bot'"
+    tmux -L "pds-$bot" new-session -A -s "$bot" "cd '$brain' && exec claude --remote-control '$bot'"
 }
 
 # audit [run] — show Tron's latest security sweep (run = force one now, root)
 cmd_audit(){
-  if [ "${1:-}" = run ]; then pd_need_root "audit run"; "$PD_PREFIX/libexec/pd-tron-sweep" --now; return $?; fi
+  if [ "${1:-}" = run ]; then pds_need_root "audit run"; "$PDS_PREFIX/libexec/pds-tron-sweep" --now; return $?; fi
   local rep="$SWARM_ROOT/state/audit/latest.txt"
   [ -f "$rep" ] && cat "$rep" || echo "no security audit yet — Tron runs hourly (force one: sudo pseudodragon audit run)"
 }

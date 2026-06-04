@@ -7,17 +7,17 @@
 # click-by-click guidance), then it installs a tiny, working swarm you can
 # talk to over your shell, the Claude app, or Telegram. Your bots grow the rest.
 #
-# Every prompt honors a PD_* env override, so it's also fully scriptable:
-#   sudo PD_ENGINE=ollama PD_FREEDOM=operator PD_UNATTENDED=1 ./setup
+# Every prompt honors a PDS_* env override, so it's also fully scriptable:
+#   sudo PDS_ENGINE=ollama PDS_FREEDOM=operator PDS_UNATTENDED=1 ./setup
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-[ "$(id -u)" = 0 ] || exec sudo -E env PD_INVOKER="${SUDO_USER:-$USER}" bash "$0" "$@"
+[ "$(id -u)" = 0 ] || exec sudo -E env PDS_INVOKER="${SUDO_USER:-$USER}" bash "$0" "$@"
 
 # ----------------------------------------------------------------- ui ----
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
   B=$'\e[1m'; D=$'\e[2m'; G=$'\e[32m'; C=$'\e[36m'; Y=$'\e[33m'; R=$'\e[31m'; M=$'\e[35m'; Z=$'\e[0m'
 else B='' D='' G='' C='' Y='' R='' M='' Z=''; fi
-UNATTENDED="${PD_UNATTENDED:-0}"; [ -t 0 ] || UNATTENDED=1
+UNATTENDED="${PDS_UNATTENDED:-0}"; [ -t 0 ] || UNATTENDED=1
 TOTAL=7; STEP=0
 line(){ printf "${D}  ────────────────────────────────────────────────────────────${Z}\n"; }
 step(){ STEP=$((STEP+1)); printf "\n${C}${B}  %s${Z}  ${D}(step %s/%s)${Z}\n" "$1" "$STEP" "$TOTAL"; line; }
@@ -96,7 +96,7 @@ creds_preview(){
 # nothing written to disk in plaintext — telegram tokens land in your secrets vault).
 collect_creds(){
   if [ "$WANT_TG" = 1 ]; then
-    TG_TOKEN="${PD_TG_TOKEN:-}"
+    TG_TOKEN="${PDS_TG_TOKEN:-}"
     if [ -z "$TG_TOKEN" ] && [ "$UNATTENDED" != 1 ]; then
       printf "\n  Paste the Telegram token from @BotFather ${D}(input is hidden)${Z}:\n"
       read -rsp "    token: " TG_TOKEN || true; echo
@@ -110,8 +110,8 @@ collect_creds(){
 run_install(){
   phase "Installing the core"
   note "This is idempotent — safe to re-run."
-  export PD_ENGINE="$ENGINE" SECRETS_BACKEND="$SECRETS" BANDED="$BANDED"
-  PD_ENGINE="$ENGINE" SECRETS_BACKEND="$SECRETS" bash "$HERE/install.sh" --wizard \
+  export PDS_ENGINE="$ENGINE" SECRETS_BACKEND="$SECRETS" BANDED="$BANDED"
+  PDS_ENGINE="$ENGINE" SECRETS_BACKEND="$SECRETS" bash "$HERE/install.sh" --wizard \
     || die "core install failed (see output above)"
   # record wizard choices in the config for later commands / Tron / freedom
   local conf=/etc/pseudodragon/pseudodragon.conf
@@ -139,7 +139,7 @@ run_install(){
     if [ "$UNATTENDED" = 1 ]; then
       warn "When you're ready, run:  sudo pseudodragon auth $firstbot   (opens the login, then exit)"
     else
-      local dologin; yesno dologin PD_DO_LOGIN "Log in to Claude now?" y
+      local dologin; yesno dologin PDS_DO_LOGIN "Log in to Claude now?" y
       if [ "$dologin" = 1 ]; then pseudodragon auth "$firstbot" || warn "login didn't complete — retry: sudo pseudodragon auth $firstbot"
       else note "Later:  sudo pseudodragon auth $firstbot"; fi
     fi
@@ -179,43 +179,43 @@ INTRO
 step "Where will this run?"
 note "Pseudodragon gives each bot real OS privileges. A dedicated box or VM keeps"
 note "that blast radius off your daily driver — but it's your call."
-choose TARGET PD_TARGET "Install target:" local \
+choose TARGET PDS_TARGET "Install target:" local \
   "local:this machine" \
   "vm:a dedicated VM / box (recommended for isolation)"
 
 step "Brain engine"
 note "Who does the thinking inside each bot."
-choose ENGINE PD_ENGINE "Engine:" ollama \
+choose ENGINE PDS_ENGINE "Engine:" ollama \
   "ollama:Ollama — free, local, private, no account (runs on this box)" \
   "claude:Claude Code — best quality, one shared Anthropic login"
 
 step "Directory style"
 note "How the swarm lays out its files."
-choose LAYOUT PD_BANDED "Layout:" flat \
+choose LAYOUT PDS_BANDED "Layout:" flat \
   "flat:flat — brains/ comms/ reference/  (simple; recommended to start)" \
   "banded:banded — numbered bands (00 MindMap, 10 Comms, …)"
 BANDED=0; [ "$LAYOUT" = banded ] && BANDED=1
 
 step "Secrets store"
 note "Where credentials are kept."
-choose SECRETS PD_SECRETS "Secrets backend:" pass \
+choose SECRETS PDS_SECRETS "Secrets backend:" pass \
   "pass:pass — gnupg-backed, local, zero accounts" \
   "onepassword:1Password — use your existing vault (needs the 'op' CLI)"
 
 step "Sysadmin freedom"
 note "Your sysadmin bot can manage this box. Choose how much rope it gets."
 note "You can change this anytime with: ${B}pseudodragon sysadmin freedom <tier>${Z}"
-choose FREEDOM PD_FREEDOM "Freedom tier:" operator \
+choose FREEDOM PDS_FREEDOM "Freedom tier:" operator \
   "advisor:advisor — no sudo; it proposes, you approve each step (safest)" \
   "operator:operator — targeted sudo; does its job, can't go off-road" \
   "artificer:artificer — full sudo, full autonomy (your own trusted box)"
 
 step "Plugins & reach"
 note "Your seed always includes a ${B}sysadmin${Z} bot and ${B}Tron${Z} (the security auditor)."
-yesno P_ASSIST PD_PLUGIN_ASSISTANT "Add 'jane', a friendly general assistant?" y
-yesno P_PHIL   PD_PLUGIN_AUTOPHIL   "Add the autophilosophers (Socrates, Gautama … a forum)?" n
+yesno P_ASSIST PDS_PLUGIN_ASSISTANT "Add 'jane', a friendly general assistant?" y
+yesno P_PHIL   PDS_PLUGIN_AUTOPHIL   "Add the autophilosophers (Socrates, Gautama … a forum)?" n
 P_CONDUCT=0; [ "$P_PHIL" = 1 ] && P_CONDUCT=1
-yesno WANT_TG  PD_WANT_TELEGRAM     "Also reach your bots over Telegram?" n
+yesno WANT_TG  PDS_WANT_TELEGRAM     "Also reach your bots over Telegram?" n
 
 step "Credentials you'll need"
 creds_preview
@@ -230,7 +230,7 @@ printf "    bots: ${B}sysadmin${Z}, ${B}tron${Z}"
 [ "$P_PHIL"   = 1 ] && printf ", ${B}conductor${Z} + ${B}autophilosophers${Z}"
 [ "$WANT_TG"  = 1 ] && printf "   ${D}(+ Telegram)${Z}"
 printf "\n"
-yesno GO PD_GO "Proceed with install?" y
+yesno GO PDS_GO "Proceed with install?" y
 [ "$GO" = 1 ] || { warn "Aborted. Nothing changed."; exit 0; }
 
 run_install

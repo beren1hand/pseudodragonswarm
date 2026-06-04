@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# sudoers-verdict — runs as ROOT, via pd-tron's single narrow sudo grant.
+# sudoers-verdict — runs as ROOT, via pds-tron's single narrow sudo grant.
 # Checks each sysadmin bot's sudoers against the configured SYSADMIN_FREEDOM tier
 # and prints ONLY a verdict per bot ("OK <bot>" / "DRIFT <bot>: <reason>").
 # It NEVER prints file contents — so Tron audits privilege without ever holding
 # it or seeing a secret. This is the keyhole that passes only verdicts.
 set -uo pipefail
-PD_PREFIX="${PD_PREFIX:-/opt/pseudodragon}"
-. "$PD_PREFIX/lib/pdlib.sh"; pd_load_config
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragon}"
+. "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
 tier="${SYSADMIN_FREEDOM:-operator}"
-reg="$(pd_registry)"; [ -f "$reg" ] || exit 0
+reg="$(pds_registry)"; [ -f "$reg" ] || exit 0
 
 while IFS=$'\t' read -r n r u p; do
   [ "$r" = sysadmin ] || continue
   [ -n "$n" ] || continue
-  f="/etc/sudoers.d/pd-$n"
+  f="/etc/sudoers.d/pds-$n"
   case "$tier" in
     advisor)
       if [ -e "$f" ]; then echo "DRIFT $n: tier=advisor but a sudoers grant exists"; else echo "OK $n"; fi;;

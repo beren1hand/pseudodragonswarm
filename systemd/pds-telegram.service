@@ -11,7 +11,7 @@ Type=simple
 User=root
 Group=pseudodragon
 EnvironmentFile=/etc/pseudodragon/pseudodragon.conf
-ExecStart=/opt/pseudodragon/libexec/pd-telegram
+ExecStart=/opt/pseudodragon/libexec/pds-telegram
 Restart=always
 RestartSec=3
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pd-router — classify + deliver undirected mail dropped in comms/router/inbox.
+"""pds-router — classify + deliver undirected mail dropped in comms/router/inbox.
 
 Mechanism, not policy: honors an explicit `to:` bot, else matches an @mention or
 role keyword in the body, else falls back to the conductor (then assistant). The
@@ -94,7 +94,7 @@ def main():
         except Exception:
             pass
 
-    log("pd-router start swarm=%s" % swarm)
+    log("pds-router start swarm=%s" % swarm)
     poll = float(conf.get("POLL_INTERVAL", "2"))
     while True:
         for path in sorted(glob.glob(os.path.join(inbox, "*.msg"))):

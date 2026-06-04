@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 # test_integration_live.sh — end-to-end smoke over the LIVE services.
-# SKIP-BY-DEFAULT: requires an installed, running swarm (pd-router + at least one
-# pd-bot@ service) and an engine (ollama reachable, or claude authed). Opt in with:
-#     PD_TEST_LIVE=1 tests/test_integration_live.sh
+# SKIP-BY-DEFAULT: requires an installed, running swarm (pds-router + at least one
+# pds-bot@ service) and an engine (ollama reachable, or claude authed). Opt in with:
+#     PDS_TEST_LIVE=1 tests/test_integration_live.sh
 # It exercises the real deliver+capture path: `pseudodragon say <bot> "ping"` must
-# write a comms/responses/<id>.reply that we read back — the same loop pd-forge and
+# write a comms/responses/<id>.reply that we read back — the same loop pds-forge and
 # the CLI depend on. Also smoke-tests router classification of an undirected message.
 set -uo pipefail
 SHTEST_NAME="integration-live"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/shtest.sh"
 
-if [ "${PD_TEST_LIVE:-0}" != 1 ]; then
-  skip "say round-trip (deliver+capture)" "set PD_TEST_LIVE=1 with a running swarm"
-  skip "router classifies an undirected message" "set PD_TEST_LIVE=1 with a running swarm"
-  skip "doctor is green" "set PD_TEST_LIVE=1 with a running swarm"
+if [ "${PDS_TEST_LIVE:-0}" != 1 ]; then
+  skip "say round-trip (deliver+capture)" "set PDS_TEST_LIVE=1 with a running swarm"
+  skip "router classifies an undirected message" "set PDS_TEST_LIVE=1 with a running swarm"
+  skip "doctor is green" "set PDS_TEST_LIVE=1 with a running swarm"
   finish; exit
 fi
 

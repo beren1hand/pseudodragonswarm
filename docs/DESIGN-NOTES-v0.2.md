@@ -34,10 +34,10 @@ Guiding heuristics for every revision below:
 
 **WAS** — Two transports, both bespoke. Bots talked to each other by dropping
 `*.msg` files into each other's `inbox/`, and a **custom router daemon
-(`pd-router`)** read the undirected pile and *classified* each message with a
+(`pds-router`)** read the undirected pile and *classified* each message with a
 hand-rolled `pick_target()` — regex for an `@mention`, then a role-keyword
 match, then a fallback to `conductor`/`assistant`. Humans reached bots over a
-**Telegram bridge (`pd-telegram`)**, treated as a first-class, co-equal talk
+**Telegram bridge (`pds-telegram`)**, treated as a first-class, co-equal talk
 channel right next to the shell. "Smart routing" was explicitly meant to live in
 a `conductor` bot reasoning over the file pile.
 
@@ -62,7 +62,7 @@ bus.
 **WHY** — IRC (RFC 1459, 1993; the protocol shape is older still) is the
 oldest, most battle-hardened multi-party chat primitive in existence, with a
 local daemon that needs no accounts, tokens, TLS, or cloud. It gives us rooms,
-nicks, presence, and history for free — all things `pd-router` + `*.msg` were
+nicks, presence, and history for free — all things `pds-router` + `*.msg` were
 re-inventing badly. Reliability comes from **serial dispatch**: one orchestrator,
 one turn at a time, waiting — no concurrency between bots, no races, no runaway
 loops, and a budget that mathematically terminates. The "smart classifier" was a
@@ -114,10 +114,10 @@ useful *personal* habit; they were never a good *system* contract.
 
 ## (c) Bot isolation
 
-**WAS** — v0 *did* give each bot its own Unix user (`pd-<name>`) — the strongest
+**WAS** — v0 *did* give each bot its own Unix user (`pds-<name>`) — the strongest
 idea in the original design — but the privilege story was thin and partly
 shared. The secrets store was a single group-readable `pass`/gnupg directory all
-`pd-*` bots could decrypt; the "freedom dial" tuned only the *sysadmin* bot's
+`pds-*` bots could decrypt; the "freedom dial" tuned only the *sysadmin* bot's
 sudo; and roles were named (`assistant`, `conductor`, …) without the roster
 itself encoding a privilege model. In the household practice that fed v0, several
 chat-only bots still ran under a human-ish or shared login.
@@ -174,7 +174,7 @@ oldest proven answer to "one credential, many principals": Kerberos's keytab,
 distributing sealed, per-identity copies rather than a shared blob. One human
 login; N sealed copies the kernel keeps separated; a timer that re-fans on
 renewal. *Proven in the VM this session: `pseudodragon auth --all` mechanically
-verified, producing sealed `pd-sage:600` copies.*
+verified, producing sealed `pds-sage:600` copies.*
 
 ---
 

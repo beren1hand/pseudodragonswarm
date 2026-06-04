@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pd-telegram — bridge Telegram <-> pseudodragon bots. Each enabled bot has its
+"""pds-telegram — bridge Telegram <-> pseudodragon bots. Each enabled bot has its
 own Telegram identity (its own BotFather token). stdlib only.
 
 Runs as root so it can read tokens from `pass` (no plaintext token on disk).
@@ -25,7 +25,7 @@ def load_conf():
                 k, v = line.split("=", 1)
                 c[k.strip()] = v.strip()
     c.setdefault("SWARM_ROOT", "/srv/pseudodragon")
-    c.setdefault("PD_PREFIX", "/opt/pseudodragon")
+    c.setdefault("PDS_PREFIX", "/opt/pseudodragon")
     return c
 
 
@@ -36,7 +36,7 @@ def now():
 def token_for(bot, prefix):
     try:
         r = subprocess.run(
-            ["bash", "-c", "source %s/lib/pdlib.sh; pd_load_config; secret_get telegram/%s" % (prefix, bot)],
+            ["bash", "-c", "source %s/lib/pdlib.sh; pds_load_config; secret_get telegram/%s" % (prefix, bot)],
             capture_output=True, text=True, timeout=15)
         return r.stdout.strip()
     except Exception:
@@ -73,7 +73,7 @@ def write_inbox(swarm, bot, body, reply_to):
 
 def main():
     conf = load_conf()
-    swarm, prefix = conf["SWARM_ROOT"], conf["PD_PREFIX"]
+    swarm, prefix = conf["SWARM_ROOT"], conf["PDS_PREFIX"]
     resp = os.path.join(swarm, "comms", "responses")
     logf = os.path.join(swarm, "comms", "transcripts", "telegram.log")
     os.makedirs(resp, exist_ok=True)
@@ -85,7 +85,7 @@ def main():
         except Exception:
             pass
 
-    log("pd-telegram start; enabled=%s" % enabled_bots())
+    log("pds-telegram start; enabled=%s" % enabled_bots())
     offsets, tokens = {}, {}
     while True:
         for bot in enabled_bots():
@@ -104,7 +104,7 @@ def main():
                 if chat and text:
                     if bot == "council":          # one front door -> moderated multi-philosopher dialogue
                         threading.Thread(target=lambda c=chat, t=text, k=tok: subprocess.run(
-                            [prefix + "/libexec/pd-council", "--telegram", str(c)],
+                            [prefix + "/libexec/pds-council", "--telegram", str(c)],
                             input=t, text=True, env={**os.environ, "TG_TOKEN": k}, timeout=900)).start()
                     else:
                         write_inbox(swarm, bot, text, "cli:tg-%s-%s-%d" % (bot, chat, int(time.time())))
