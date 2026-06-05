@@ -194,6 +194,7 @@ host_claude_cred(){
   h="$(getent passwd "$u" 2>/dev/null | cut -d: -f6)"; [ -n "$h" ] || h="${HOME:-}"
   f="$h/.claude/.credentials.json"
   [ -f "$f" ] && grep -q claudeAiOauth "$f" 2>/dev/null && printf '%s\n' "$f"
+  return 0   # always succeed: a no-match must NOT abort `hc=$(host_claude_cred)` under set -e
 }
 run_install(){
   if [ "$TARGET" = vm ]; then run_install_vm; return; fi
@@ -227,9 +228,11 @@ run_install_vm(){
   phase "🐉  Breathing life into '$VM_NAME'"
   note "Running the same rite inside, unattended…"
   tar czf - -C "$HERE" --exclude=.git --exclude='*.log' . \
-    | "$PD" vm ssh "$VM_NAME" 'sudo rm -rf /tmp/pds-src && sudo mkdir -p /tmp/pds-src && sudo tar xzf - -C /tmp/pds-src' \
+    | "$PD" vm ssh "$VM_NAME" 'sudo rm -rf /tmp/pds-src && sudo mkdir -p /tmp/pds-src && sudo tar xzf - -C /tmp/pds-src && sudo chmod 755 /tmp/pds-src' \
     || die "could not copy the installer into the VM"
-  "$PD" vm ssh "$VM_NAME" "cd /tmp/pds-src && sudo PDS_GO=1 PDS_TARGET=local PDS_UNATTENDED=1 PDS_ENGINE=$ENGINE PDS_SECRETS=$SECRETS PDS_FREEDOM=$FREEDOM PDS_PLUGIN_ASSISTANT=$P_ASSIST PDS_PLUGIN_AUTOPHIL=$P_PHIL bash ./setup" \
+  # run the in-VM install under sudo bash -c so `cd` happens as root (a restrictively
+  # permissioned clone dir would otherwise block the VM user from entering /tmp/pds-src).
+  "$PD" vm ssh "$VM_NAME" "sudo bash -c 'cd /tmp/pds-src && PDS_GO=1 PDS_TARGET=local PDS_UNATTENDED=1 PDS_ENGINE=$ENGINE PDS_SECRETS=$SECRETS PDS_FREEDOM=$FREEDOM PDS_PLUGIN_ASSISTANT=$P_ASSIST PDS_PLUGIN_AUTOPHIL=$P_PHIL bash ./setup'" \
     || die "in-VM install failed (debug: sudo pseudodragon vm ssh $VM_NAME)"
   ok "swarm nested inside '$VM_NAME' ✨"
 

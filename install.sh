@@ -20,7 +20,10 @@ die(){ printf '  %s✗ %s%s\n' "$Rd" "$*" "$Z" >&2; printf '  %s(details: %s)%s\
 run(){ # run "label" cmd... — stream to log, show ✓/✗; abort on failure
   local label="$1"; shift
   printf '  %s·%s %s… ' "$D" "$Z" "$label"
-  if "$@" >>"$LOG" 2>&1; then printf '\r  %s✓%s %s\033[K\n' "$G" "$Z" "$label"; else
+  local _t0; _t0=$(date +%s%3N 2>/dev/null || echo 0)
+  if "$@" >>"$LOG" 2>&1; then
+    [ -n "${PDS_TIMING:-}" ] && printf '%s\t%s\t%s\n' "$_t0" "$(date +%s%3N)" "$label" >> "$PDS_TIMING" 2>/dev/null
+    printf '\r  %s✓%s %s\033[K\n' "$G" "$Z" "$label"; else
     printf '\r  %s✗%s %s\033[K\n' "$Rd" "$Z" "$label"; die "step failed: $label"; fi
 }
 echo "  ${D}detailed install log: $LOG${Z}"
@@ -49,8 +52,16 @@ fi
 # claude's npm fallback and codex both need node/npm
 NODE_PKGS=""; case "$ENGINE" in claude|codex) NODE_PKGS="nodejs npm";; esac
 
+# keep apt-daily / unattended-upgrades from racing us for the dpkg lock (non-blocking:
+# mask future starts + kill any in-flight run), then let apt WAIT for the lock if held.
+systemctl mask apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service >/dev/null 2>&1 || true
+systemctl kill --kill-who=all apt-daily.service apt-daily-upgrade.service unattended-upgrades.service >/dev/null 2>&1 || true
+APT_OPTS="-o DPkg::Lock::Timeout=180"
+# eatmydata: no-op fsync for THIS build phase only — a big win on slow disks, while
+# the running VM keeps normal durability. The bare apt-get here primes eatmydata itself.
+EMD=""; apt-get install -y -qq $APT_OPTS eatmydata >/dev/null 2>&1 && EMD=eatmydata
 run "system package index (apt update)" bash -c 'apt-get update -qq || true'
-run "base packages (${CORE_PKGS%% *}, …${NODE_PKGS:+ +node})" apt-get install -y -qq $CORE_PKGS $NODE_PKGS
+run "base packages (${CORE_PKGS%% *}, …${NODE_PKGS:+ +node})" $EMD apt-get install -y -qq $APT_OPTS --no-install-recommends $CORE_PKGS $NODE_PKGS
 for p in $CORE_PKGS; do command -v "${p%% *}" >/dev/null 2>&1 || true; done
 echo "  ${D}engine: $ENGINE${Z}"
 
@@ -81,7 +92,7 @@ case "$ENGINE" in
     find_claude(){ command -v claude 2>/dev/null && return 0
       local d; for d in "${HOME:-/root}/.local/bin" /root/.local/bin /usr/local/bin; do [ -x "$d/claude" ] && { echo "$d/claude"; return 0; }; done; return 1; }
     if ! find_claude >/dev/null; then
-      run "installing Claude Code" bash -c 'curl -fsSL https://claude.ai/install.sh | bash || npm install -g @anthropic-ai/claude-code'
+      run "installing Claude Code" bash -c 'curl -fsSL https://claude.ai/install.sh | bash || npm install -g --no-audit --no-fund --progress=false @anthropic-ai/claude-code'
     fi
     claude_bin="$(find_claude)" || die "Claude Code install failed (see log; manual: https://docs.anthropic.com/claude-code)"
     relocate_if_private "$claude_bin"
@@ -92,7 +103,7 @@ case "$ENGINE" in
     ;;
   codex)
     if ! command -v codex >/dev/null 2>&1; then
-      run "installing Codex CLI (npm -g @openai/codex)" npm install -g @openai/codex
+      run "installing Codex CLI (npm -g @openai/codex)" npm install -g --no-audit --no-fund --progress=false @openai/codex
     fi
     command -v codex >/dev/null 2>&1 || die "Codex CLI install failed (see log; manual: npm i -g @openai/codex)"
     # npm -g installs world-readable under the npm prefix; verify a bot uid can exec it.

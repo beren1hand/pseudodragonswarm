@@ -23,14 +23,23 @@ if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then G=$'\e[32m'; Rd=$'\e[31m'; D=$'\e[2m
 LOG="${PDS_INSTALL_LOG:-$(mktemp /tmp/pds-vm.XXXXXX.log)}"
 ok(){ printf '  %s✓%s %s\n' "$G" "$Z" "$*" >&2; }
 die(){ printf '  %s✗ %s%s\n' "$Rd" "$*" "$Z" >&2; printf '  %s(details: %s)%s\n' "$D" "$LOG" "$D" >&2; exit 1; }
-run(){ local l="$1"; shift; printf '  %s·%s %s… ' "$D" "$Z" "$l" >&2
-  if "$@" >>"$LOG" 2>&1; then printf '\r  %s✓%s %s\033[K\n' "$G" "$Z" "$l" >&2; else printf '\r  %s✗%s %s\033[K\n' "$Rd" "$Z" "$l" >&2; die "step failed: $l"; fi; }
+run(){ local l="$1"; shift; printf '  %s·%s %s… ' "$D" "$Z" "$l" >&2; local _t0; _t0=$(date +%s%3N 2>/dev/null || echo 0)
+  if "$@" >>"$LOG" 2>&1; then
+    [ -n "${PDS_TIMING:-}" ] && printf '%s\t%s\t%s\n' "$_t0" "$(date +%s%3N)" "$l" >> "$PDS_TIMING" 2>/dev/null
+    printf '\r  %s✓%s %s\033[K\n' "$G" "$Z" "$l" >&2; else printf '\r  %s✗%s %s\033[K\n' "$Rd" "$Z" "$l" >&2; die "step failed: $l"; fi; }
 
 DOMAIN="pds-$NAME"
 ROOT=/var/lib/pseudodragon/vm
 IMG_DIR="$ROOT/images"; VM_DIR="$ROOT/$NAME"
-BASE="$IMG_DIR/$RELEASE-cloud.img"
-IMG_URL="https://cloud-images.ubuntu.com/$RELEASE/current/$RELEASE-server-cloudimg-amd64.img"
+# arch-aware (fixes the latent hardcoded-amd64 assumption)
+case "$(uname -m)" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; *) ARCH=amd64;; esac
+# the SERVER cloud image — reliable NoCloud+DHCP networking. (The smaller "minimal"
+# variant won't get a lease in our libvirt/virtio setup without an explicit
+# network-config; left as a future size optimization — the golden image + warm cache
+# make the one-time image fetch a non-issue anyway.) Cached + SHA256-verified.
+BASE="$IMG_DIR/$RELEASE-$ARCH.img"
+IMG_NAME="$RELEASE-server-cloudimg-$ARCH.img"
+IMG_URL="https://cloud-images.ubuntu.com/$RELEASE/current/$IMG_NAME"
 SUM_URL="https://cloud-images.ubuntu.com/$RELEASE/current/SHA256SUMS"
 
 virsh dominfo "$DOMAIN" >/dev/null 2>&1 && die "a VM named '$NAME' (domain $DOMAIN) already exists — pick another name or 'pseudodragon vm rm $NAME'"
@@ -47,15 +56,24 @@ if ! virsh net-info default >/dev/null 2>&1; then virsh net-define /usr/share/li
 virsh net-start default >/dev/null 2>&1 || true
 virsh net-autostart default >/dev/null 2>&1 || true
 
+# KVM sanity — refuse with a reason rather than a silent ~10× slower TCG fallback
+VIRT_TYPE=kvm; CPUOPT=(--cpu host-passthrough)
+if [ "${PDS_ALLOW_TCG:-0}" = 1 ]; then
+  VIRT_TYPE=qemu; CPUOPT=(); printf '  %s! PDS_ALLOW_TCG=1 — software CPU emulation (slow); self-tests only%s\n' "$Rd" "$Z" >&2
+else
+  grep -Eq '(vmx|svm)' /proc/cpuinfo 2>/dev/null || die "no CPU virtualization (vmx/svm) — enable VT-x/AMD-V in BIOS, or set PDS_ALLOW_TCG=1 for a slow software VM"
+  [ -e /dev/kvm ] || die "/dev/kvm missing — KVM unavailable (nested-virt off, or virtualization disabled). Set PDS_ALLOW_TCG=1 to force slow emulation"
+fi
+
 mkdir -p "$IMG_DIR" "$VM_DIR"
 
 # 2) base cloud image — fetch once, verify SHA256
 if [ ! -f "$BASE" ]; then
-  run "fetching Ubuntu $RELEASE cloud image (~700MB, one-time)" \
+  run "fetching Ubuntu $RELEASE image ($IMG_NAME, ~600MB, one-time)" \
     bash -c "curl -fSL '$IMG_URL' -o '$BASE.part' && mv '$BASE.part' '$BASE'"
   run "verifying image checksum" bash -c "
     sums=\$(curl -fsSL '$SUM_URL') || exit 1
-    want=\$(printf '%s\n' \"\$sums\" | grep '$RELEASE-server-cloudimg-amd64.img' | awk '{print \$1}' | head -1)
+    want=\$(printf '%s\n' \"\$sums\" | grep '$IMG_NAME' | awk '{print \$1}' | head -1)
     [ -n \"\$want\" ] || exit 1
     got=\$(sha256sum '$BASE' | awk '{print \$1}')
     [ \"\$want\" = \"\$got\" ]"
@@ -82,6 +100,15 @@ users:
     ssh_authorized_keys:
       - $PUBKEY
 ssh_pwauth: false
+# install-speed: trim apt (no recommends/translations). The apt-daily/unattended-
+# upgrades race is handled in install.sh after boot (mask + DPkg::Lock::Timeout) so
+# nothing blocks cloud-init's first-boot network stage.
+write_files:
+  - path: /etc/apt/apt.conf.d/99pds-lowfat
+    content: |
+      APT::Install-Recommends "false";
+      APT::Install-Suggests   "false";
+      Acquire::Languages "none";
 EOF
 run "building cloud-init seed" cloud-localds "$VM_DIR/seed.img" "$VM_DIR/user-data" "$VM_DIR/meta-data"
 
@@ -93,12 +120,14 @@ run "creating ${DISK}G backing disk" \
 #    unknown codename — require=off proceeds without it on older libosinfo)
 run "defining + booting VM $DOMAIN (${RAM}MB / ${VCPUS} vCPU)" \
   virt-install --import --name "$DOMAIN" --memory "$RAM" --vcpus "$VCPUS" \
-    --disk "path=$VM_DIR/$NAME.qcow2,format=qcow2,bus=virtio" \
+    --virt-type "$VIRT_TYPE" "${CPUOPT[@]}" \
+    --disk "path=$VM_DIR/$NAME.qcow2,format=qcow2,bus=virtio,io=threads" \
     --disk "path=$VM_DIR/seed.img,device=cdrom" \
     --os-variant detect=on,require=off --network network=default \
     --graphics none --noautoconsole --autostart
 
 # 7) wait for IP + ssh
+_tw0=$(date +%s%3N 2>/dev/null || echo 0)
 printf '  %s·%s waiting for VM network + ssh (cloud-init first boot)… ' "$D" "$Z" >&2
 IP=""; SSHOPT=(-i "$VM_DIR/id_ed25519" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5)
 for i in $(seq 1 60); do
@@ -107,6 +136,7 @@ for i in $(seq 1 60); do
   sleep 5
 done
 [ -n "$IP" ] || { printf '\r\033[K' >&2; die "VM booted but never got an IP (check: virsh console $DOMAIN)"; }
+[ -n "${PDS_TIMING:-}" ] && printf '%s\t%s\t%s\n' "$_tw0" "$(date +%s%3N)" "cloud-init first boot + ssh wait" >> "$PDS_TIMING" 2>/dev/null
 printf '\r  %s✓%s VM up at %s\033[K\n' "$G" "$Z" "$IP" >&2
 
 # 8) record state for the `pseudodragon vm` manager

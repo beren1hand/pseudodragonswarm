@@ -697,6 +697,7 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   doctor                    health check (exit nonzero on failure)
   logs <bot> [n]            tail a bot's log
   vm <create|list|ssh|ip|start|stop|rm|console> [name]   manage named libvirt VMs (root)
+  vm test <name> [--full]   smoke-test a VM swarm from the host (structural; --full = engine round-trip)
 EOF
 }
 
@@ -707,6 +708,7 @@ cmd_vm(){
   local sub="${1:-list}"; shift || true
   case "$sub" in
     create) pds_need_root "vm create"; exec "$PDS_PREFIX/libexec/pds-vm-provision" "$@";;
+    test)   pds_need_root "vm test"; exec "$PDS_PREFIX/tests/vm-smoke.sh" "$@";;
     list)   pds_need_root "vm list"
             printf '%-16s %-12s %-15s %s\n' NAME DOMAIN IP STATE
             local d; for d in /var/lib/pseudodragon/vm/*/vm.conf; do [ -f "$d" ] || continue
