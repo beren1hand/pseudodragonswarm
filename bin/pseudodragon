@@ -448,6 +448,14 @@ _resolve_ccd(){   # -> R_USER R_BRAIN R_HOME R_CCD (same resolution as cmd_auth)
   else R_HOME="$SWARM_ROOT/.shared/$R_USER"; R_CCD="$R_HOME/.claude"; fi
 }
 
+_is_claude_cred(){ jq -e '.claudeAiOauth.accessToken' "$1" >/dev/null 2>&1; }   # looks like a Claude OAuth credential?
+_host_cred_path(){   # the invoking human's own Claude login on this machine (if any)
+  local u="${PDS_INVOKER:-${SUDO_USER:-}}" h
+  [ -n "$u" ] || return 1
+  h="$(getent passwd "$u" 2>/dev/null | cut -d: -f6)"; [ -n "$h" ] || return 1
+  printf '%s/.claude/.credentials.json\n' "$h"
+}
+
 _bot_engine(){
   local brain eng; brain="$(pds_brain "$1")"
   eng="$(awk -F= '/^ENGINE=/{print $2; exit}' "$brain/engine.conf" 2>/dev/null)"
@@ -512,6 +520,8 @@ cmd_auth_all(){
     --all) mode=all;;
     --redistribute) mode=redistribute;;
     --from) mode=from; from="${2:?--from needs a bot}"; shift;;
+    --from-host) mode=fromhost;;
+    --import) mode=import; from="${2:?--import needs a credential file}"; shift;;
   esac; shift; done
   mkdir -p "$PDS_KEYTAB"; chmod 700 "$PDS_KEYTAB"
   local cred="$PDS_KEYTAB/.credentials.json"
@@ -521,6 +531,17 @@ cmd_auth_all(){
       _resolve_ccd "$from"
       [ -f "$R_CCD/.credentials.json" ] || die "$from is not authed (auth it first)"
       install -m 600 "$R_CCD/.credentials.json" "$cred";;
+    fromhost)
+      local hc; hc="$(_host_cred_path)" || die "couldn't resolve the host user's home"
+      [ -f "$hc" ] || die "no Claude login on this machine ($hc) — run 'claude' there first, or use plain --all"
+      _is_claude_cred "$hc" || die "$hc is not a Claude OAuth credential"
+      echo ">> seeding the keytab from this machine's Claude login"
+      install -m 600 "$hc" "$cred";;
+    import)
+      [ -f "$from" ] || die "no credential file at $from"
+      _is_claude_cred "$from" || die "$from is not a Claude OAuth credential"
+      echo ">> importing a Claude credential into the keytab"
+      install -m 600 "$from" "$cred";;
     all)
       if [ ! -f "$cred" ]; then
         echo ">> ONE login for the whole swarm. A browser OAuth opens; run /login, finish, exit (Ctrl-D)."
@@ -662,7 +683,9 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   msg --from X --to Y [--subject S] "body"   bot-to-bot mail
   inbox <bot> [--read]      list/read a bot's inbox
   bots                      list bots + service state
-  auth <bot>                authenticate a claude bot (interactive OAuth; run with sudo)
+  auth <bot> | auth --all [--from-host | --import <file>]
+                            authenticate claude bots (sudo). --all shares one login;
+                            --from-host / --import seed from an existing login (no browser)
   auth-status               which claude bots are authenticated
   telegram add <bot> <token> | telegram list | telegram remove <bot>   (bot=council for the moderated front door)
   remote <bot>              talk to a bot live via the Claude app (remote-control; claude engine)
@@ -718,7 +741,7 @@ case "$cmd" in
   msg) cmd_msg "$@";;
   inbox) cmd_inbox "$@";;
   bots) cmd_bots;;
-  auth) case "${1:-}" in --all|--redistribute|--from) cmd_auth_all "$@";; *) cmd_auth "$@";; esac;;
+  auth) case "${1:-}" in --all|--redistribute|--from|--from-host|--import) cmd_auth_all "$@";; *) cmd_auth "$@";; esac;;
   auth-status) cmd_auth_status;;
   telegram) cmd_telegram "$@";;
   council) cmd_council "$@";;

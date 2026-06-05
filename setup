@@ -186,6 +186,15 @@ collect_creds(){
 
 # --------------------------------------------------------------- execution
 CREATED_BOTS=""
+VM_SEEDED=0
+# Already logged into Claude on this machine? Then we can light the swarm from that
+# login — no browser, even headless. Cheap grep so it works before jq is installed.
+host_claude_cred(){
+  local u="${INVOKER:-$USER}" h f
+  h="$(getent passwd "$u" 2>/dev/null | cut -d: -f6)"; [ -n "$h" ] || h="${HOME:-}"
+  f="$h/.claude/.credentials.json"
+  [ -f "$f" ] && grep -q claudeAiOauth "$f" 2>/dev/null && printf '%s\n' "$f"
+}
 run_install(){
   if [ "$TARGET" = vm ]; then run_install_vm; return; fi
   phase "🔨  Forging the core"; note "Idempotent — safe to run again."
@@ -223,6 +232,22 @@ run_install_vm(){
   "$PD" vm ssh "$VM_NAME" "cd /tmp/pds-src && sudo PDS_GO=1 PDS_TARGET=local PDS_UNATTENDED=1 PDS_ENGINE=$ENGINE PDS_SECRETS=$SECRETS PDS_FREEDOM=$FREEDOM PDS_PLUGIN_ASSISTANT=$P_ASSIST PDS_PLUGIN_AUTOPHIL=$P_PHIL bash ./setup" \
     || die "in-VM install failed (debug: sudo pseudodragon vm ssh $VM_NAME)"
   ok "swarm nested inside '$VM_NAME' ✨"
+
+  # If this machine has a Claude login, seed the VM from it — no browser inside the VM.
+  if [ "$ENGINE" = claude ] && [ "${PDS_SEED_FROM_HOST:-1}" = 1 ]; then
+    local hc; hc="$(host_claude_cred)"
+    if [ -n "$hc" ]; then
+      phase "🔥  Lighting the realm from this machine's login"
+      if "$PD" vm ssh "$VM_NAME" 'sudo install -d -m 700 /run/pds-seed' >/dev/null 2>&1 \
+         && "$PD" vm ssh "$VM_NAME" 'sudo tee /run/pds-seed/cred.json >/dev/null && sudo chmod 600 /run/pds-seed/cred.json' < "$hc" >/dev/null 2>&1 \
+         && "$PD" vm ssh "$VM_NAME" 'sudo pseudodragon auth --all --import /run/pds-seed/cred.json; rc=$?; sudo rm -rf /run/pds-seed; exit $rc' >/dev/null 2>&1; then
+        VM_SEEDED=1; ok "every creature lit from your login — no browser needed ✨"
+      else
+        "$PD" vm ssh "$VM_NAME" 'sudo rm -rf /run/pds-seed' >/dev/null 2>&1 || true
+        warn "couldn't seed from host — log in inside the VM later:  sudo pseudodragon vm ssh $VM_NAME sudo pseudodragon auth --all"
+      fi
+    fi
+  fi
 }
 
 create_bots(){
@@ -251,6 +276,15 @@ create_bots(){
 auth_phase(){
   if [ "$ENGINE" = ollama ]; then ok "Ollama needs no rite — your creatures already dream. ✨"; return 0; fi
   phase "🔑  The rite of passage"
+  # Already logged into Claude on this machine? Seed from it — no browser, even headless.
+  if [ "$ENGINE" = claude ] && [ "${PDS_SEED_FROM_HOST:-1}" = 1 ]; then
+    local hc; hc="$(host_claude_cred)"
+    if [ -n "$hc" ]; then
+      note "✨ Found a Claude login on this machine — lighting the swarm from it (no browser)."
+      if pseudodragon auth --all --from-host; then ok "every creature lit from your login ✨"; return 0
+      else warn "couldn't seed from it — falling back to a normal login."; fi
+    fi
+  fi
   local tty=0; { [ -t 0 ] && [ -t 1 ]; } && tty=1
   if [ "$tty" != 1 ]; then
     case "$ENGINE" in
@@ -277,7 +311,8 @@ done_message(){
   if [ "$TARGET" = vm ]; then
     printf "  ${G}${B}🐉  Your swarm draws breath inside the realm '%s'.${Z}\n\n" "$VM_NAME"
     case "$ENGINE" in
-      claude) printf "  Light the spark — one Claude login for all:\n      ${B}sudo pseudodragon vm ssh %s sudo pseudodragon auth --all${Z}\n\n" "$VM_NAME";;
+      claude) if [ "$VM_SEEDED" = 1 ]; then printf "  Already lit from this machine's Claude login. ✨\n\n"
+              else printf "  Light the spark — one Claude login for all:\n      ${B}sudo pseudodragon vm ssh %s sudo pseudodragon auth --all${Z}\n\n" "$VM_NAME"; fi;;
       codex)  printf "  Light each codex creature (device code — approve anywhere):\n      ${B}sudo pseudodragon vm ssh %s sudo pseudodragon auth hephaestus${Z}\n\n" "$VM_NAME";;
       *)      printf "  No rite needed (ollama) — your creatures already dream.\n\n";;
     esac
