@@ -24,7 +24,11 @@ run_py(){
 run_sh(){
   echo "== bash checks =="
   local f
-  for f in "$HERE"/test_*.sh; do
+  # Match both test_*.sh and test-*.sh — the repo uses both styles, and globbing only
+  # the underscore form silently skipped test-pkg.sh / test-forge-setup.sh. shtest.sh
+  # (helper lib) and vm-smoke.sh (host-side VM battery, run via `vm test`) are not unit
+  # tests and are excluded by the test_/test- prefix.
+  for f in "$HERE"/test_*.sh "$HERE"/test-*.sh; do
     [ -e "$f" ] || continue
     echo "-- $(basename "$f") --"
     bash "$f" || rc=1
