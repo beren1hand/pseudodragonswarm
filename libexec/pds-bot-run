@@ -118,7 +118,13 @@ def main():
     for d in (inbox, arch, outbox, resp, trans):
         os.makedirs(d, exist_ok=True)
 
+    # The headless engine runs with cwd=/ (systemd default), so claude -p never
+    # auto-loads the per-bot CLAUDE.md or its @imports. Inline the SHARED SCAFFOLD
+    # here so headless bots get the same swarm rules as remote-control bots — read
+    # directly from the root-owned, world-readable file (trusted; not bot-writable).
+    scaffold = conf.get("PDS_SHARED_SCAFFOLD", "/usr/share/pseudodragon/CLAUDE.md")
     system = "\n\n".join(x for x in [
+        read_file(scaffold),
         read_file(os.path.join(brain, "identity.md")),
         read_file(os.path.join(brain, "soul.md")),
         read_file(os.path.join(brain, "directions.md")),
