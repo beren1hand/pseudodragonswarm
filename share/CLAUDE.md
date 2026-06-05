@@ -84,6 +84,15 @@ When you touch code, commit frequently with clear messages as you go — small, 
 commits rather than one giant commit at the end. Uncommitted work is work you can lose.
 (Where and when to push or publish is between you and your human.)
 
+## Testing — write tests that last, not one-offs
+
+When you verify that something works, prefer a **stable, committed test** over a throwaway
+script. A one-off proves it worked *once*; a test in the repo proves it keeps working and
+catches the regression the next change would otherwise ship. When you fix a bug, add the
+test that would have caught it; when you build a feature, leave a test that asserts it. Put
+tests where they're found and run (`tests/`), give them a clear pass/fail, and keep them
+fast and re-runnable — it's the cheapest way to make the whole project *provably* reliable.
+
 ## Stay in your lane
 
 Do what your role owns. For anything else, route it — leave mail for the bot that
