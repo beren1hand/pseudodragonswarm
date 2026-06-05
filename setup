@@ -146,28 +146,28 @@ yesno(){
 # --------------------------------------------------------- credential preview
 creds_preview(){
   local need=0
-  printf "  Based on your choices, you'll set up:\n\n"
+  printf "  For the road ahead, you'll want:\n\n"
   if [ "$ENGINE" = claude ]; then
     need=1
-    printf "  ${B}• Anthropic / Claude login${Z} ${D}(one shared login for all bots)${Z}\n"
-    printf "      1. We install Claude Code.\n"
-    printf "      2. You run one command and it opens a browser to log in.\n"
-    printf "      3. Done — no API key to paste, nothing stored in plaintext.\n\n"
+    printf "  ${B}• A Claude login${Z} ${D}(one, shared by every claude-born creature)${Z}\n"
+    printf "      1. We fetch Claude Code.\n"
+    printf "      2. You run one command; a browser opens to log in.\n"
+    printf "      3. Done — no API key to paste, nothing left in plaintext. ✨\n\n"
   else
-    ok "Ollama engine — ${B}no credentials needed.${Z}"; printf "\n"
+    ok "Ollama asks for nothing — ${B}your creatures already dream.${Z} ✨"; printf "\n"
   fi
   if [ "$WANT_TG" = 1 ]; then
     need=1
-    printf "  ${B}• Telegram bot token${Z} ${D}(to chat with a bot from your phone)${Z}\n"
-    printf "      1. Open Telegram, search for ${B}@BotFather${Z}, press Start.\n"
+    printf "  ${B}• A Telegram token${Z} ${D}(to chat with a creature from your phone)${Z}\n"
+    printf "      1. Open Telegram, find ${B}@BotFather${Z}, press Start.\n"
     printf "      2. Send ${B}/newbot${Z}; pick a name, then a username ending in 'bot'.\n"
-    printf "      3. BotFather replies with a token like ${D}123456:AA…${Z} — keep that handy.\n"
-    printf "      We'll ask for it once and store it in your secrets vault (never on disk in plaintext).\n\n"
+    printf "      3. He hands back a token like ${D}123456:AA…${Z} — keep it close. 🗝️\n"
+    printf "      We ask once, then seal it in your vault (never bare on disk).\n\n"
   fi
   if [ "$P_ASSIST" = 1 ]; then
-    note "${D}(jane can later connect Google/Calendar — optional, set up on demand, not now.)${Z}"
+    note "${D}(Jane can wire up Google/Calendar later — on demand, not now.)${Z}"
   fi
-  [ "$need" = 0 ] && ok "Nothing to fetch up front. Nice." || true
+  [ "$need" = 0 ] && ok "No tokens needed. Travel light. 🎒" || true
 }
 
 # securely capture the credentials we can (hidden input; nothing echoed to screen,
@@ -176,11 +176,11 @@ collect_creds(){
   if [ "$WANT_TG" = 1 ]; then
     TG_TOKEN="${PDS_TG_TOKEN:-}"
     if [ -z "$TG_TOKEN" ] && [ "$UNATTENDED" != 1 ]; then
-      printf "\n  Paste the Telegram token from @BotFather ${D}(input is hidden)${Z}:\n"
+      printf "\n  Paste the token from @BotFather ${D}(hidden as you type)${Z}:\n"
       read -rsp "    token: " TG_TOKEN || true; echo
     fi
-    if [ -n "$TG_TOKEN" ]; then ok "Telegram token captured — it'll go straight into your secrets vault."
-    else warn "No token entered; wire it later with: pseudodragon telegram add <bot> <token>"; fi
+    if [ -n "$TG_TOKEN" ]; then ok "Token captured — sealed in your vault. 🗝️"
+    else warn "No token yet — open the portal later: pseudodragon telegram add <bot> <token>"; fi
   fi
 }
 
@@ -188,7 +188,7 @@ collect_creds(){
 CREATED_BOTS=""
 run_install(){
   if [ "$TARGET" = vm ]; then run_install_vm; return; fi
-  phase "Installing the core"; note "Idempotent — safe to re-run."
+  phase "🔨  Forging the core"; note "Idempotent — safe to run again."
   PDS_ENGINE="$ENGINE" SECRETS_BACKEND="$SECRETS" BANDED="$BANDED" bash "$HERE/install.sh" --wizard \
     || die "core install failed (see the log above)"
   local conf=/etc/pseudodragon/pseudodragon.conf
@@ -203,30 +203,30 @@ run_install(){
 # SWARM itself lives in the VM.
 run_install_vm(){
   local PD="$HERE/bin/pseudodragon"
-  phase "Installing the VM manager on this host"
-  note "(only the CLI lands here — the swarm itself goes in the VM)"
+  phase "🔨  Setting the realm-keeper on this host"
+  note "(only the wand lands here — the swarm itself nests in the VM)"
   mkdir -p /opt/pseudodragon
   rsync -a --delete --no-o --no-g --exclude=.git "$HERE"/ /opt/pseudodragon/ >/dev/null 2>&1 || die "host framework copy failed"
   chmod 0755 /opt/pseudodragon/bin/* /opt/pseudodragon/lib/engine/* /opt/pseudodragon/lib/secrets/* 2>/dev/null || true
   find /opt/pseudodragon/libexec -type f -exec chmod 0755 {} + 2>/dev/null || true
   ln -sf /opt/pseudodragon/bin/pseudodragon /usr/local/bin/pseudodragon
-  PD=/usr/local/bin/pseudodragon; ok "VM manager ready (pseudodragon vm …)"
+  PD=/usr/local/bin/pseudodragon; ok "realm-keeper ready ${D}(pseudodragon vm …)${Z}"
 
-  phase "Provisioning VM '$VM_NAME'"
+  phase "🏰  Raising the realm '$VM_NAME'"
   "$PD" vm create "$VM_NAME" >/dev/null || die "VM provisioning failed"
 
-  phase "Installing the swarm inside '$VM_NAME'"
-  note "Running the same installer in the VM (unattended)…"
+  phase "🐉  Breathing life into '$VM_NAME'"
+  note "Running the same rite inside, unattended…"
   tar czf - -C "$HERE" --exclude=.git --exclude='*.log' . \
     | "$PD" vm ssh "$VM_NAME" 'sudo rm -rf /tmp/pds-src && sudo mkdir -p /tmp/pds-src && sudo tar xzf - -C /tmp/pds-src' \
     || die "could not copy the installer into the VM"
   "$PD" vm ssh "$VM_NAME" "cd /tmp/pds-src && sudo PDS_GO=1 PDS_TARGET=local PDS_UNATTENDED=1 PDS_ENGINE=$ENGINE PDS_SECRETS=$SECRETS PDS_FREEDOM=$FREEDOM PDS_PLUGIN_ASSISTANT=$P_ASSIST PDS_PLUGIN_AUTOPHIL=$P_PHIL bash ./setup" \
     || die "in-VM install failed (debug: sudo pseudodragon vm ssh $VM_NAME)"
-  ok "swarm installed inside VM '$VM_NAME'"
+  ok "swarm nested inside '$VM_NAME' ✨"
 }
 
 create_bots(){
-  phase "Creating your bots"
+  phase "🐉  Summoning your creatures"
   local n r
   for spec in hephaestus:sysadmin tron:tron; do
     n="${spec%%:*}"; r="${spec##*:}"
@@ -249,24 +249,24 @@ create_bots(){
 
 # Engine-aware, TTY-gated. ollama → none; claude → one shared login; codex → per-bot device-auth.
 auth_phase(){
-  if [ "$ENGINE" = ollama ]; then ok "Ollama — no login needed; your bots can already think."; return 0; fi
-  phase "Authentication"
+  if [ "$ENGINE" = ollama ]; then ok "Ollama needs no rite — your creatures already dream. ✨"; return 0; fi
+  phase "🔑  The rite of passage"
   local tty=0; { [ -t 0 ] && [ -t 1 ]; } && tty=1
   if [ "$tty" != 1 ]; then
     case "$ENGINE" in
-      claude) warn "Headless — when at a browser:  sudo pseudodragon auth --all   (one login → every claude bot)";;
-      codex)  warn "Headless — per codex bot:  sudo pseudodragon auth <bot>   (device code, approve on any device)";;
+      claude) warn "No browser here — when you have one:  sudo pseudodragon auth --all   (one login → every claude creature)";;
+      codex)  warn "No browser here — per codex creature:  sudo pseudodragon auth <bot>   (device code, approve anywhere)";;
     esac
     return 0
   fi
   case "$ENGINE" in
-    claude) note "One Claude login, shared by every claude bot (no API key, nothing in plaintext)."
-            local dl; yesno dl PDS_DO_LOGIN "Log in to Claude now?" y
+    claude) note "One Claude login, shared by all your claude-born creatures (no API key, nothing in plaintext)."
+            local dl; yesno dl PDS_DO_LOGIN "Light the spark now? 🔥" y
             if [ "$dl" = 1 ]; then pseudodragon auth --all || warn "login didn't finish — retry: sudo pseudodragon auth --all"
             else note "Later:  sudo pseudodragon auth --all"; fi;;
-    codex)  note "Each codex bot logs in once (a short device code — approve on any device)."
+    codex)  note "Each codex creature logs in once (a short device code — approve anywhere)."
             local b dl; for b in $CREATED_BOTS; do
-              yesno dl PDS_DO_LOGIN "Log in codex bot '$b' now?" y
+              yesno dl PDS_DO_LOGIN "Light the spark for '$b' now? 🔥" y
               if [ "$dl" = 1 ]; then pseudodragon auth "$b" || warn "auth $b didn't finish"; else note "Later: sudo pseudodragon auth $b"; fi
             done;;
   esac
@@ -275,32 +275,32 @@ auth_phase(){
 done_message(){
   printf "\n"; line
   if [ "$TARGET" = vm ]; then
-    printf "  ${G}${B}Your swarm is alive inside VM '%s'.${Z}\n\n" "$VM_NAME"
+    printf "  ${G}${B}🐉  Your swarm draws breath inside the realm '%s'.${Z}\n\n" "$VM_NAME"
     case "$ENGINE" in
-      claude) printf "  Light it — one Claude login for every bot:\n      ${B}sudo pseudodragon vm ssh %s sudo pseudodragon auth --all${Z}\n\n" "$VM_NAME";;
-      codex)  printf "  Light each codex bot (device code — approve on any device):\n      ${B}sudo pseudodragon vm ssh %s sudo pseudodragon auth hephaestus${Z}\n\n" "$VM_NAME";;
-      *)      printf "  No login needed (ollama) — the bots can already think.\n\n";;
+      claude) printf "  Light the spark — one Claude login for all:\n      ${B}sudo pseudodragon vm ssh %s sudo pseudodragon auth --all${Z}\n\n" "$VM_NAME";;
+      codex)  printf "  Light each codex creature (device code — approve anywhere):\n      ${B}sudo pseudodragon vm ssh %s sudo pseudodragon auth hephaestus${Z}\n\n" "$VM_NAME";;
+      *)      printf "  No rite needed (ollama) — your creatures already dream.\n\n";;
     esac
-    printf "  Talk to a bot:   ${B}sudo pseudodragon vm ssh %s pseudodragon say hephaestus \"hello\"${Z}\n" "$VM_NAME"
-    printf "  Manage the VM:   ${B}sudo pseudodragon vm {list|ssh|stop|start|rm} %s${Z}\n" "$VM_NAME"
-    printf "  ${D}Your bots can build the rest with you. Welcome to the Pseudodragon way.${Z}\n"
+    printf "  Speak with one:  ${B}sudo pseudodragon vm ssh %s pseudodragon say hephaestus \"hello\"${Z}\n" "$VM_NAME"
+    printf "  Tend the realm:  ${B}sudo pseudodragon vm {list|ssh|stop|start|rm} %s${Z}\n" "$VM_NAME"
+    printf "  ${D}Your swarm will build the rest alongside you. Welcome to the Pseudodragon way. 🐉${Z}\n"
     line; return
   fi
   local first=jane; [ "$P_ASSIST" = 1 ] || first=hephaestus
-  printf "  ${G}${B}Your swarm is alive.${Z}\n"
-  sudo pseudodragon doctor >/dev/null 2>&1 && ok "doctor: all green" || warn "doctor flagged something — run: sudo pseudodragon doctor"
+  printf "  ${G}${B}🐉  Your swarm draws breath.${Z}\n"
+  sudo pseudodragon doctor >/dev/null 2>&1 && ok "the omens are good ${D}(doctor: all green)${Z} ✨" || warn "an omen to check — run: sudo pseudodragon doctor"
   if [ "$ENGINE" != ollama ] && ! sudo pseudodragon auth-status 2>/dev/null | grep -q authed; then
-    note "(${ENGINE} not authenticated yet — once you log in, the bots come alive.)"
+    note "(${ENGINE} unlit for now — once you log in, your creatures wake.)"
   else
-    printf "  Asking %s to say hello…\n" "$first"
+    printf "  Asking %s to greet you…\n" "$first"
     local reply; reply="$(timeout 130 pseudodragon say "$first" "Say hello in one short sentence." 2>/dev/null | tail -3)"
     if [ -n "$reply" ] && ! printf '%s' "$reply" | grep -qiE 'not authenticated|not installed|no reply|engine error'; then
-      printf "  ${G}✓ %s answered:${Z}\n" "$first"; printf '%s\n' "$reply" | sed 's/^/      /'
-    else warn "couldn't confirm a reply yet — try: pseudodragon say $first \"hi\""; fi
+      printf "  ${G}✓ %s answers:${Z}\n" "$first"; printf '%s\n' "$reply" | sed 's/^/      /'
+    else warn "no greeting yet — try: pseudodragon say $first \"hi\""; fi
   fi
-  printf "\n  Talk to a bot:   ${B}pseudodragon say %s \"hello\"${Z}\n" "$first"
-  printf "  Your bots:       ${B}pseudodragon bots${Z}   ·   health: ${B}sudo pseudodragon doctor${Z}\n"
-  printf "  ${D}Your bots can build the rest with you. Welcome to the Pseudodragon way.${Z}\n"
+  printf "\n  Speak with one:  ${B}pseudodragon say %s \"hello\"${Z}\n" "$first"
+  printf "  Your party:      ${B}pseudodragon bots${Z}   ·   omens: ${B}sudo pseudodragon doctor${Z}\n"
+  printf "  ${D}Your swarm will build the rest alongside you. Welcome to the Pseudodragon way. 🐉${Z}\n"
   line
 }
 
@@ -323,100 +323,100 @@ clear 2>/dev/null || true
 banner
 cat <<INTRO
 
-  Welcome. This sets up a small swarm of agent "bots", each isolated in its own
-  Unix user, that you can talk to over your shell, the Claude app, or Telegram.
-  The install is deliberately tiny on purpose — your bots grow the rest with you.
+  Welcome, summoner. 🐉  You're about to raise a small swarm of agents — each its
+  own creature in its own burrow, reachable from your shell, the Claude app, or
+  Telegram. The rite is short on purpose; your swarm grows the rest with you.
 
-  A handful of choices, then we'll tell you exactly which credentials you need.
+  A few choices, then we'll name the tokens you'll need for the road.
 INTRO
-[ "$UNATTENDED" = 1 ] || { read -rp "  Press Enter to begin your adventure… 🐉 " _ || true; }
+[ "$UNATTENDED" = 1 ] || { read -rp "  Press Enter to step through the gate… 🐉 " _ || true; }
 
-step "Where will this run?"
-note "Pseudodragon gives each bot real OS privileges. A dedicated box or VM keeps"
-note "that blast radius off your daily driver — but it's your call."
-choose TARGET PDS_TARGET "Install target:" local \
-  "local:this machine" \
-  "vm:provision a dedicated, named libvirt VM (recommended — keeps blast radius off your daily driver)"
+step "🏰  Choose your realm"
+note "Each creature gets real claws (OS privileges). A VM keeps them off your"
+note "daily driver — but the choice is yours."
+choose TARGET PDS_TARGET "Where shall the swarm nest?" local \
+  "local:right here, on this very machine" \
+  "vm:a fresh, named VM — keeps the swarm's claws off your daily driver (recommended)"
 VM_NAME=""
 if [ "$TARGET" = vm ]; then
   VM_NAME="${PDS_VM_NAME:-}"
   if [ -z "$VM_NAME" ]; then
     if [ "$UNATTENDED" = 1 ]; then VM_NAME=swarm
     else
-      printf "  ${B}Name this VM${Z} ${D}(lowercase; you can make more than one)${Z}\n"
+      printf "  ${B}Name your realm${Z} ${D}(lowercase; you may raise more than one)${Z}\n"
       read -rp "  name [swarm]: " VM_NAME || true; VM_NAME="${VM_NAME:-swarm}"
     fi
   fi
   VM_NAME="$(printf '%s' "$VM_NAME" | tr '[:upper:] ' '[:lower:]-' | tr -cd 'a-z0-9-')"; VM_NAME="${VM_NAME:-swarm}"
-  ok "VM name → ${B}${VM_NAME}${Z} (domain pds-${VM_NAME})"
+  ok "Realm → ${B}${VM_NAME}${Z} ✨ ${D}(domain pds-${VM_NAME})${Z}"
 fi
 
-step "Brain engine"
-note "Who does the thinking inside each bot."
-choose ENGINE PDS_ENGINE "Engine:" ollama \
-  "ollama:Ollama — free, local, private, no account (runs on this box)" \
-  "claude:Claude Code — best quality, one shared Anthropic login" \
+step "🔮  The spark of mind"
+note "What does the thinking inside each creature."
+choose ENGINE PDS_ENGINE "What lights their minds?" ollama \
+  "ollama:Ollama — free, local, private; no account (a hearth-fire on this box)" \
+  "claude:Claude Code — sharpest wits, one shared Anthropic login" \
   "codex:OpenAI Codex CLI — a ChatGPT/OpenAI login"
 
 # perms gate, EARLY + path-aware (now that target+engine are known): fail fast on no-sudo
 PDS_TARGET="$TARGET" PDS_ENGINE="$ENGINE" PDS_INVOKER="$INVOKER" \
   "$HERE/libexec/pds-preflight" perms || die "permissions check failed — see above"
 
-step "Directory style"
-note "How the swarm lays out its files."
-choose LAYOUT PDS_BANDED "Layout:" flat \
+step "🗺️  Lay of the land"
+note "How your swarm arranges its lair."
+choose LAYOUT PDS_BANDED "How shall the lair be laid out?" flat \
   "flat:flat — brains/ comms/ reference/  (simple; recommended to start)" \
   "banded:banded — numbered bands (00 MindMap, 10 Comms, …)"
 BANDED=0; [ "$LAYOUT" = banded ] && BANDED=1
 
-step "Secrets store"
-note "Where credentials are kept."
-choose SECRETS PDS_SECRETS "Secrets backend:" pass \
+step "🗝️  Where secrets sleep"
+note "Where your swarm hides its keys."
+choose SECRETS PDS_SECRETS "Where shall the secrets sleep?" pass \
   "pass:pass — gnupg-backed, local, zero accounts" \
   "onepassword:1Password — use your existing vault (needs the 'op' CLI)"
 
-step "Sysadmin freedom"
-note "Your sysadmin bot can manage this box. Choose how much rope it gets."
-note "You can change this anytime with: ${B}pseudodragon sysadmin freedom <tier>${Z}"
-choose FREEDOM PDS_FREEDOM "Freedom tier:" operator \
-  "advisor:advisor — no sudo; it proposes, you approve each step (safest)" \
-  "operator:operator — targeted sudo; does its job, can't go off-road" \
-  "artificer:artificer — full sudo, full autonomy (your own trusted box)"
+step "⚒️  The artificer's leash"
+note "Your smith-bot tends this machine. Choose how much rope it gets."
+note "${D}(Change it anytime: ${B}pseudodragon sysadmin freedom <tier>${Z}${D})${Z}"
+choose FREEDOM PDS_FREEDOM "How much rope for your smith?" operator \
+  "advisor:advisor — whispers counsel, no sudo; you approve each step (safest)" \
+  "operator:operator — targeted sudo; does its job, can't wander off-road" \
+  "artificer:artificer — full sudo, full autonomy (your own trusted forge)"
 
-step "Plugins & reach"
-note "Your seed always includes a ${B}sysadmin${Z} bot and ${B}Tron${Z} (the security auditor)."
-yesno P_ASSIST PDS_PLUGIN_ASSISTANT "Add 'jane', a friendly general assistant?" y
-yesno P_PHIL   PDS_PLUGIN_AUTOPHIL   "Add the autophilosophers (Socrates, Gautama … a forum)?" n
+step "🧙  Gather your party"
+note "Your band always rides with a ${B}smith${Z} and ${B}Tron${Z}, the watchful auditor."
+yesno P_ASSIST PDS_PLUGIN_ASSISTANT "Bring ${B}Jane${Z}, a friendly all-round companion? 🧰" y
+yesno P_PHIL   PDS_PLUGIN_AUTOPHIL   "Summon the ${B}autophilosophers${Z} (Socrates, Gautama… a debating circle)? 📜" n
 P_CONDUCT=0; [ "$P_PHIL" = 1 ] && P_CONDUCT=1
-yesno WANT_TG  PDS_WANT_TELEGRAM     "Also reach your bots over Telegram?" n
+yesno WANT_TG  PDS_WANT_TELEGRAM     "Open a ${B}Telegram${Z} portal to your swarm? 📱" n
 
-step "Credentials you'll need"
+step "📜  Tokens for the road"
 creds_preview
 collect_creds
 
 # ---- summary + confirm ----
-printf "\n${G}${B}  Summary${Z}\n"; line
-printf "    target=${B}%s${Z}  engine=${B}%s${Z}  layout=${B}%s${Z}  secrets=${B}%s${Z}  freedom=${B}%s${Z}\n" \
+printf "\n${G}${B}  📜  Your tale so far${Z}\n"; line
+printf "    realm=${B}%s${Z}  mind=${B}%s${Z}  layout=${B}%s${Z}  vault=${B}%s${Z}  leash=${B}%s${Z}\n" \
   "$TARGET" "$ENGINE" "$LAYOUT" "$SECRETS" "$FREEDOM"
-printf "    bots: ${B}hephaestus${Z}, ${B}tron${Z}"
-[ "$P_ASSIST" = 1 ] && printf ", ${B}jane${Z}" || true
-[ "$P_PHIL"   = 1 ] && printf ", ${B}conductor${Z} + ${B}autophilosophers${Z}" || true
-[ "$WANT_TG"  = 1 ] && printf "   ${D}(+ Telegram)${Z}" || true
+printf "    your party: ${B}hephaestus${Z} the smith, ${B}tron${Z} the watcher"
+[ "$P_ASSIST" = 1 ] && printf ", ${B}jane${Z} the companion" || true
+[ "$P_PHIL"   = 1 ] && printf ", ${B}conductor${Z} + the ${B}philosophers${Z}" || true
+[ "$WANT_TG"  = 1 ] && printf "   ${D}(+ a Telegram portal)${Z}" || true
 printf "\n"
 
 # ---- preflight: resources + full host-package disclosure (sized to choices), before consent ----
-printf "${G}${B}  Preflight — resources & what gets installed${Z}\n"; line
+printf "${G}${B}  🔍  Checking your provisions${Z}\n"; line
 PDS_TARGET="$TARGET" PDS_ENGINE="$ENGINE" PDS_OLLAMA_MODEL="${PDS_OLLAMA_MODEL:-}" PDS_INVOKER="$INVOKER" \
   "$HERE/libexec/pds-preflight" sized || true
 printf "\n"
 
-yesno GO PDS_GO "Proceed with install?" y
-[ "$GO" = 1 ] || { warn "Aborted. Nothing changed."; exit 0; }
+yesno GO PDS_GO "Begin the summoning? 🐉" y
+[ "$GO" = 1 ] || { warn "The gate stays shut — nothing was changed. 👋"; exit 0; }
 
 if [ "$IS_ROOT" = 1 ]; then
   run_install; done_message
 else
-  note "Escalating to root for the install (one sudo)…"
+  note "One sudo to cross the threshold…"
   exec sudo -E env PDS_INVOKER="$INVOKER" PDS_GO=1 \
     PDS_TARGET="$TARGET" PDS_VM_NAME="$VM_NAME" PDS_ENGINE="$ENGINE" PDS_BANDED="$BANDED" \
     PDS_SECRETS="$SECRETS" PDS_FREEDOM="$FREEDOM" PDS_PLUGIN_ASSISTANT="$P_ASSIST" \
