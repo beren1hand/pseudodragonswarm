@@ -38,6 +38,12 @@ PDS_PKGMGR="";     eq "preview: no mgr -> guidance" "$(pkg_cmd_preview pds_nope_
 tt "detect: a real os-release yields an ID on Linux, or macos on Darwin" 'pds_detect_os; [ -n "$PDS_OS_ID" ]'
 
 # --- detection on THIS host actually finds a manager ---
+# --- virt-stack packages per manager ---
+PDS_PKGMGR=apt-get; case "$(pds_virt_pkgs)" in *qemu-kvm*libvirt-daemon-system*virtinst*) eq "virt: apt set"    1 1;; *) eq "virt: apt set"    0 1;; esac
+PDS_PKGMGR=dnf;     case "$(pds_virt_pkgs)" in *qemu-kvm*libvirt*virt-install*)           eq "virt: dnf set"    1 1;; *) eq "virt: dnf set"    0 1;; esac
+PDS_PKGMGR=pacman;  case "$(pds_virt_pkgs)" in *qemu-full*libvirt*)                       eq "virt: pacman set" 1 1;; *) eq "virt: pacman set" 0 1;; esac
+PDS_PKGMGR=brew;    eq "virt: brew empty (not a libvirt host)" "$(pds_virt_pkgs)" ""
+
 pds_detect_pkgmgr
 tt "detect: found a package manager on this host" '[ -n "$PDS_PKGMGR" ]'
 

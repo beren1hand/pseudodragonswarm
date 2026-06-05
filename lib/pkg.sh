@@ -45,6 +45,17 @@ pds_pkg_missing(){ local p out=""; for p in "$@"; do command -v "$(_pkg_bin "$p"
 
 _pkg_names(){ local p n out=""; for p in "$@"; do n="$(_pkg_name "$p")"; [ -n "$n" ] && out="$out $n"; done; echo "${out# }"; }
 
+# the libvirt/KVM stack packages for the VM path, per manager ("" = not a libvirt host)
+pds_virt_pkgs(){
+  case "${PDS_PKGMGR:-}" in
+    apt-get) echo "qemu-kvm libvirt-daemon-system libvirt-clients virtinst cloud-image-utils";;
+    dnf|yum) echo "qemu-kvm libvirt virt-install cloud-utils";;
+    pacman)  echo "qemu-full libvirt virt-install dnsmasq cloud-image-utils";;
+    zypper)  echo "qemu-kvm libvirt virt-install cloud-image-utils";;
+    *)       echo "";;
+  esac
+}
+
 # echoable preview of the install command for the MISSING prereqs (or guidance if no mgr)
 pkg_cmd_preview(){
   local miss; miss="$(pds_pkg_missing "$@")"
