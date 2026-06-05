@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# pds-vm-bake <engine> [--release noble] [--force] — bake a GOLDEN cloud image so per-VM
+# `vm create` becomes a fast clone+boot instead of a full apt+engine install.
+#
+# Method: boot a throwaway VM (real libvirt network — the reliable path), install the
+# prereqs + engine + framework over ssh, clean cloud-init, then promote the VM's disk to
+# golden-<engine>-<release>.qcow2 (a CoW overlay on the base image). Per-VM disks then
+# back off the golden. NEVER bakes credentials, a login, or bot state — only packages,
+# the engine binary, and the framework code.
+#
+# Run as root. Idempotent: refuses to clobber a golden image without --force.
+set -uo pipefail
+[ "$(id -u)" = 0 ] || { echo "pds-vm-bake: run as root" >&2; exit 1; }
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragon}"
+
+ENGINE="${1:-claude}"; shift || true
+RELEASE=noble; FORCE=0
+while [ $# -gt 0 ]; do case "$1" in --release) RELEASE="$2"; shift 2;; --force) FORCE=1; shift;; *) shift;; esac; done
+case "$ENGINE" in claude|ollama|codex) ;; *) echo "engine must be claude|ollama|codex" >&2; exit 2;; esac
+
+if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then G=$'\e[32m'; Rd=$'\e[31m'; D=$'\e[2m'; Z=$'\e[0m'; else G='' Rd='' D='' Z=''; fi
+ok(){ printf '  %s✓%s %s\n' "$G" "$Z" "$*" >&2; }
+say(){ printf '  %s·%s %s\n' "$D" "$Z" "$*" >&2; }
+die(){ printf '  %s✗ %s%s\n' "$Rd" "$*" "$Z" >&2; exit 1; }
+
+case "$(uname -m)" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; *) ARCH=amd64;; esac
+ROOT=/var/lib/pseudodragon/vm; IMG_DIR="$ROOT/images"
+GOLDEN="$IMG_DIR/golden-$ENGINE-$RELEASE.qcow2"
+MANIFEST="$IMG_DIR/golden-$ENGINE-$RELEASE.json"
+BASE="$IMG_DIR/$RELEASE-$ARCH.img"
+BV="bake-$ENGINE"; BV_DOM="pds-$BV"; BV_DIR="$ROOT/$BV"
+mkdir -p "$IMG_DIR"
+
+if [ -f "$GOLDEN" ] && [ "$FORCE" != 1 ]; then ok "golden image already present ($GOLDEN). Rebake with --force."; exit 0; fi
+
+cleanup(){ virsh destroy "$BV_DOM" >/dev/null 2>&1 || true; virsh undefine "$BV_DOM" --remove-all-storage >/dev/null 2>&1 || true; rm -rf "$BV_DIR" 2>/dev/null || true; }
+trap cleanup EXIT
+cleanup   # clear any prior bake VM with this name
+
+say "booting a throwaway bake VM (real network — the reliable path)…"
+PDS_NO_GOLDEN=1 "$PDS_PREFIX/libexec/pds-vm-provision" "$BV" --ram 4096 --vcpus 4 >/dev/null || die "bake VM provisioning failed"
+# extract ONLY the ssh key from vm.conf — don't source it (it defines ENGINE=/GOLDEN= empty,
+# which would clobber our own vars). IP comes from virsh.
+KEY="$(awk -F= '/^KEY=/{print $2; exit}' "$BV_DIR/vm.conf")"
+IP="$(virsh -q domifaddr "$BV_DOM" --source lease 2>/dev/null | grep -oE '192\.168\.122\.[0-9]+' | head -1)"
+{ [ -n "${KEY:-}" ] && [ -n "${IP:-}" ]; } || die "bake VM not reachable (no key/IP)"
+SSHK=(-i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10)
+bssh(){ ssh "${SSHK[@]}" "dev@$IP" "$@"; }
+
+say "installing prereqs + $ENGINE + framework in the bake VM (the one-time cost)…"
+tar czf - -C "$PDS_PREFIX" --exclude=.git --exclude='*.log' . \
+  | bssh 'sudo rm -rf /tmp/pds-src && sudo mkdir -p /tmp/pds-src && sudo tar xzf - -C /tmp/pds-src && sudo chmod 755 /tmp/pds-src' || die "copy-in failed"
+bssh "sudo bash -c 'cd /tmp/pds-src && PDS_ENGINE=$ENGINE bash ./install.sh --prereqs-only && mkdir -p /opt/pseudodragon && rsync -a --delete --no-o --no-g --exclude=.git /tmp/pds-src/ /opt/pseudodragon/ && chmod -R u=rwX,go=rX /opt/pseudodragon && ln -sf /opt/pseudodragon/bin/pseudodragon /usr/local/bin/pseudodragon'" \
+  || die "in-VM prereqs install failed (debug: ssh dev@$IP)"
+
+say "cleaning cloud-init + machine-id so each clone boots fresh…"
+bssh 'sudo cloud-init clean --logs --seed >/dev/null 2>&1; sudo truncate -s0 /etc/machine-id 2>/dev/null; sudo rm -rf /tmp/pds-src; sudo sync' || true
+bssh 'sudo shutdown -h now' >/dev/null 2>&1 || true
+
+say "waiting for the bake VM to power off…"
+for _ in $(seq 1 30); do virsh domstate "$BV_DOM" 2>/dev/null | grep -q 'shut off' && break; sleep 2; done
+virsh destroy "$BV_DOM" >/dev/null 2>&1 || true
+
+# promote the bake VM's disk (install delta over BASE) to the golden image
+[ -f "$BV_DIR/$BV.qcow2" ] || die "bake disk not found"
+[ -f "$GOLDEN" ] && mv "$GOLDEN" "$GOLDEN.replaced-$(date +%s)"
+mv "$BV_DIR/$BV.qcow2" "$GOLDEN" || die "could not promote bake disk to golden"
+virsh undefine "$BV_DOM" >/dev/null 2>&1 || true   # domain def only (disk already moved out)
+rm -rf "$BV_DIR" 2>/dev/null || true
+trap - EXIT
+
+cat > "$MANIFEST" <<EOF
+{ "engine": "$ENGINE", "release": "$RELEASE", "arch": "$ARCH",
+  "base_sha256": "$(sha256sum "$BASE" | awk '{print $1}')", "method": "boot-snapshot" }
+EOF
+ok "golden image baked: $GOLDEN"
+ok "now 'pseudodragon vm create --engine $ENGINE <name>' clones it — no reinstall."

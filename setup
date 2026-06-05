@@ -223,7 +223,7 @@ run_install_vm(){
   PD=/usr/local/bin/pseudodragon; ok "realm-keeper ready ${D}(pseudodragon vm …)${Z}"
 
   phase "🏰  Raising the realm '$VM_NAME'"
-  "$PD" vm create "$VM_NAME" >/dev/null || die "VM provisioning failed"
+  "$PD" vm create "$VM_NAME" --engine "$ENGINE" >/dev/null || die "VM provisioning failed"
 
   phase "🐉  Breathing life into '$VM_NAME'"
   note "Running the same rite inside, unattended…"

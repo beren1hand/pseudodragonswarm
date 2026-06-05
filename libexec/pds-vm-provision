@@ -14,10 +14,11 @@ NAME="${1:-}"; shift || true
 [ -n "$NAME" ] || { echo "usage: pds-vm-provision <name> [--ram MB] [--vcpus N] [--disk GB] [--release noble]" >&2; exit 2; }
 case "$NAME" in *[!a-z0-9-]*|-*|"") echo "vm name must be lowercase alnum/hyphen: '$NAME'" >&2; exit 2;; esac
 
-RAM=8192; VCPUS=4; DISK=30; RELEASE=noble
+RAM=8192; VCPUS=4; DISK=30; RELEASE=noble; ENGINE=""
 while [ $# -gt 0 ]; do case "$1" in
   --ram) RAM="$2"; shift 2;; --vcpus) VCPUS="$2"; shift 2;;
-  --disk) DISK="$2"; shift 2;; --release) RELEASE="$2"; shift 2;; *) shift;; esac; done
+  --disk) DISK="$2"; shift 2;; --release) RELEASE="$2"; shift 2;;
+  --engine) ENGINE="$2"; shift 2;; *) shift;; esac; done
 
 if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then G=$'\e[32m'; Rd=$'\e[31m'; D=$'\e[2m'; Z=$'\e[0m'; else G='' Rd='' D='' Z=''; fi
 LOG="${PDS_INSTALL_LOG:-$(mktemp /tmp/pds-vm.XXXXXX.log)}"
@@ -41,6 +42,12 @@ BASE="$IMG_DIR/$RELEASE-$ARCH.img"
 IMG_NAME="$RELEASE-server-cloudimg-$ARCH.img"
 IMG_URL="https://cloud-images.ubuntu.com/$RELEASE/current/$IMG_NAME"
 SUM_URL="https://cloud-images.ubuntu.com/$RELEASE/current/SHA256SUMS"
+# golden image (pre-baked packages + engine + framework) -> clone it, skipping the heavy
+# in-VM install. Falls back to the bare base image when there's no golden for this engine.
+GOLDEN=""
+if [ -n "$ENGINE" ] && [ "${PDS_NO_GOLDEN:-0}" != 1 ] && [ -f "$IMG_DIR/golden-$ENGINE-$RELEASE.qcow2" ]; then
+  GOLDEN="$IMG_DIR/golden-$ENGINE-$RELEASE.qcow2"
+fi
 
 virsh dominfo "$DOMAIN" >/dev/null 2>&1 && die "a VM named '$NAME' (domain $DOMAIN) already exists — pick another name or 'pseudodragon vm rm $NAME'"
 
@@ -112,9 +119,10 @@ write_files:
 EOF
 run "building cloud-init seed" cloud-localds "$VM_DIR/seed.img" "$VM_DIR/user-data" "$VM_DIR/meta-data"
 
-# 5) backing disk (copy-on-write over the shared base; grows to DISK on first boot)
+# 5) backing disk (copy-on-write over the base, or the golden image if one exists for this engine)
+BACK="$BASE"; [ -n "$GOLDEN" ] && { BACK="$GOLDEN"; ok "cloning golden image (pre-baked $ENGINE) — in-VM install will be quick"; }
 run "creating ${DISK}G backing disk" \
-  qemu-img create -f qcow2 -F qcow2 -b "$BASE" "$VM_DIR/$NAME.qcow2" "${DISK}G"
+  qemu-img create -f qcow2 -F qcow2 -b "$BACK" "$VM_DIR/$NAME.qcow2" "${DISK}G"
 
 # 6) define + boot (os-variant auto-detected from the image; never fail on an
 #    unknown codename — require=off proceeds without it on older libosinfo)
@@ -147,6 +155,8 @@ RELEASE=$RELEASE
 RAM=$RAM
 VCPUS=$VCPUS
 DISK=$DISK
+ENGINE=$ENGINE
+GOLDEN=${GOLDEN:+1}
 KEY=$VM_DIR/id_ed25519
 IP=$IP
 EOF
