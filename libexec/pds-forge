@@ -79,13 +79,15 @@ def forge_round(topic, laps, members, post):
 
 class Conn:
     def __init__(self, nick):
-        self.nick = nick; self.s = None; self.buf = b""; self.joined = False; self.connect()
+        self.nick = nick; self.s = None; self.buf = b""
+        self.sent_join = False; self.joined = False; self.pending = []  # queued until JOIN confirmed
+        self.connect()
 
     def connect(self):
         try:
             if self.s: self.s.close()
         except Exception: pass
-        self.buf = b""; self.joined = False
+        self.buf = b""; self.sent_join = False; self.joined = False
         self.s = socket.create_connection((HOST, PORT), timeout=10)
         self.s.setblocking(False)
         self._raw("NICK %s\r\nUSER %s 0 * :%s\r\n" % (self.nick, self.nick, self.nick))
@@ -95,14 +97,24 @@ class Conn:
         except Exception: pass
 
     def say(self, text):
+        # Queue, don't send-now: after a reconnect we may not be back in the channel
+        # yet, and ngircd silently drops a PRIVMSG to a channel you've been reaped from.
+        # _flush() sends only once JOIN is confirmed (RPL 366), so no turn is lost.
         for ln in text.split("\n"):
             ln = ln.strip()
             while ln:
-                self._raw("PRIVMSG %s :%s\r\n" % (CHAN, ln[:400])); ln = ln[400:]; time.sleep(0.25)
+                self.pending.append(ln[:400]); ln = ln[400:]
+        self._flush()
+
+    def _flush(self):
+        if not self.joined: return
+        while self.pending:
+            self._raw("PRIVMSG %s :%s\r\n" % (CHAN, self.pending.pop(0))); time.sleep(0.25)
 
     def feed(self):
         try: d = self.s.recv(4096)
-        except (BlockingIOError, socket.timeout): return []
+        except (BlockingIOError, socket.timeout):
+            self._flush(); return []
         except OSError: self._reconnect(); return []
         if not d: self._reconnect(); return []
         self.buf += d; out = []
@@ -110,7 +122,13 @@ class Conn:
             l, self.buf = self.buf.split(b"\r\n", 1)
             t = l.decode("utf-8", "replace"); out.append(t)
             if t.startswith("PING"): self._raw("PONG" + t[4:] + "\r\n")
-            if " 001 " in t and not self.joined: self._raw("JOIN %s\r\n" % CHAN); self.joined = True
+            if " 001 " in t and not self.sent_join:
+                self._raw("JOIN %s\r\n" % CHAN); self.sent_join = True
+            if " 366 " in t and CHAN.lower() in t.lower():   # RPL_ENDOFNAMES: we are really in
+                self.joined = True
+            if (" 432 " in t or " 433 " in t):               # erroneous / in-use nick: don't spin silently
+                print("[forge] nick error for %s: %s" % (self.nick, t.strip()), flush=True)
+        self._flush()
         return out
 
     def _reconnect(self):
