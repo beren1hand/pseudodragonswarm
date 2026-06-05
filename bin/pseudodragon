@@ -173,7 +173,7 @@ EOF
 # >=6.6); on older kernels we fall back without it and say so loudly.
 pds_mount_enclave(){
   local name="$1" user="$2" brain size uid gid
-  brain="$(pds_brain "$name")"; size="${PDS_ENCLAVE_SIZE:-256m}"
+  brain="$(pds_brain "$name")"; size="${PDS_ENCLAVE_SIZE:-512m}"   # RAM-backed; a busy bot fills 256m of session logs fast
   uid="$(id -u "$user")"; gid="$(getent group "$GROUP" | cut -d: -f3)"
   mkdir -p "$brain"
   mountpoint -q "$brain" && return 0                       # idempotent: already an enclave
