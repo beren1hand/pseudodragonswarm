@@ -309,10 +309,31 @@ auth_phase(){
   esac
 }
 
+# Final reassurance: run the host-side smoke battery (the gate) + a live bot reply if lit.
+verify_swarm(){
+  printf "  ${D}· checking the wards…${Z}\n"
+  local f; f="$(mktemp 2>/dev/null || echo /tmp/.pds-verify)"
+  if pseudodragon vm test "$VM_NAME" >"$f" 2>/dev/null; then
+    ok "the wards hold — ${B}$(grep -oE '[0-9]+/[0-9]+ checks passed' "$f" | head -1)${Z} ✨"
+  else
+    warn "a few checks need a look — run:  sudo pseudodragon vm test $VM_NAME"
+    grep '^not ok' "$f" 2>/dev/null | head -6 | sed 's/^not ok [0-9]* - /      ✗ /' || true
+  fi
+  if [ "${VM_SEEDED:-0}" = 1 ]; then          # engine already lit → prove it with a real reply
+    local r; r="$(pseudodragon vm ssh "$VM_NAME" 'sudo timeout 90 pseudodragon say hephaestus "Greet your summoner in one short sentence." 2>/dev/null' 2>/dev/null | tail -2 || true)"
+    if [ -n "$r" ] && ! printf '%s' "$r" | grep -qiE 'not authenticated|engine error|no reply|not installed'; then
+      printf "  ${G}✓ hephaestus speaks:${Z}\n"; printf '%s\n' "$r" | sed 's/^/      /'
+    fi
+  fi
+  rm -f "$f" 2>/dev/null || true
+}
+
 done_message(){
   printf "\n"; line
   if [ "$TARGET" = vm ]; then
     printf "  ${G}${B}🐉  Your swarm draws breath inside the realm '%s'.${Z}\n\n" "$VM_NAME"
+    verify_swarm
+    printf "\n"
     case "$ENGINE" in
       claude) if [ "$VM_SEEDED" = 1 ]; then printf "  Already lit from this machine's Claude login. ✨\n\n"
               else printf "  Light the spark — one Claude login for all:\n      ${B}sudo pseudodragon vm ssh %s sudo pseudodragon auth --all${Z}\n\n" "$VM_NAME"; fi;;

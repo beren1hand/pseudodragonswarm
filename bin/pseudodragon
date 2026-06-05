@@ -27,8 +27,15 @@ cmd_init(){
     mkdir -p "$SWARM_ROOT/$d"
   done
   chgrp -R "$GROUP" "$SWARM_ROOT"
-  chmod -R g+rwX "$SWARM_ROOT"
-  find "$SWARM_ROOT" -type d -exec chmod g+s {} +    # setgid: inherit group
+  # Shared collaboration dirs (comms/reference/state) are group-writable + setgid. The
+  # swarm root and the brains/ parent are group-TRAVERSABLE only and NOT chmod'd
+  # recursively — each brain hardens its OWN perms via new-bot, and init must never
+  # clobber that (a recursive g+rwX here silently re-opens every brain on a re-run).
+  for d in comms reference state; do
+    [ -d "$SWARM_ROOT/$d" ] || continue
+    chmod -R g+rwX "$SWARM_ROOT/$d"; find "$SWARM_ROOT/$d" -type d -exec chmod g+s {} +
+  done
+  chmod g+rXs "$SWARM_ROOT" "$SWARM_ROOT/brains" 2>/dev/null || true
 
   if [ ! -f "$PDS_CONF" ]; then
     echo ">> writing $PDS_CONF"
@@ -192,6 +199,10 @@ cmd_new_bot(){
   # idempotent: if this brain already exists, KEEP it (preserve user/bot edits to
   # soul.md/directions.md) — just (re)register + (re)start. PDS_FORCE=1 re-scaffolds.
   if [ -f "$brain/soul.md" ] && [ -z "${PDS_FORCE:-}" ]; then
+    # self-heal the security baseline (in case a re-run loosened it): brain not
+    # group-writable, only the inbox is, canon files locked.
+    chmod 2750 "$brain" 2>/dev/null || true; chmod 2770 "$brain/inbox" 2>/dev/null || true
+    chmod g-w "$brain/CLAUDE.md" "$brain/soul.md" "$brain/directions.md" "$brain/identity.md" 2>/dev/null || true
     pds_register_bot "$name" "$role" "$user" "$plugin" 2>/dev/null || true
     pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 || true
     echo ">> bot '$name' already present — kept its brain (PDS_FORCE=1 to re-scaffold)"
@@ -708,7 +719,7 @@ cmd_vm(){
   local sub="${1:-list}"; shift || true
   case "$sub" in
     create) pds_need_root "vm create"; exec "$PDS_PREFIX/libexec/pds-vm-provision" "$@";;
-    test)   pds_need_root "vm test"; exec "$PDS_PREFIX/tests/vm-smoke.sh" "$@";;
+    test)   pds_need_root "vm test"; exec bash "$PDS_PREFIX/tests/vm-smoke.sh" "$@";;
     list)   pds_need_root "vm list"
             printf '%-16s %-12s %-15s %s\n' NAME DOMAIN IP STATE
             local d; for d in /var/lib/pseudodragon/vm/*/vm.conf; do [ -f "$d" ] || continue
