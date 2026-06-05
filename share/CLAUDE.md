@@ -78,13 +78,11 @@ don't duplicate one in the other or they drift.
   first.
 - **Confirm before anything destructive** — deletes, overwrites, reboots, drops.
 
-## Version control — commit early, push often, hold public releases
+## Version control — commit early and often
 
-When you touch code: **commit frequently** with clear messages as you go (don't hoard
-uncommitted work — it's work you can lose), and **push to your build/private remote
-often** (it's your backup and the shared source of truth). **Never push to a public
-release remote without the human's explicit approval** — a public push is outward-facing
-and hard to take back.
+When you touch code, commit frequently with clear messages as you go — small, focused
+commits rather than one giant commit at the end. Uncommitted work is work you can lose.
+(Where and when to push or publish is between you and your human.)
 
 ## Stay in your lane
 
