@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""pds-forge — the router as an IRC orchestrator for RELIABLE bot-to-bot conversations.
+
+A single serial loop is the whole trick: only the orchestrator dispatches, ONE turn at a
+time, waiting for each reply; a $N-lap budget hard-stops it; {OVER} picks the next speaker
+(directed `{OVER: name}` or round-robin). No concurrency between bots, so no races and no
+runaway. OLD magic: IRC is the bus, the budget is the loop-breaker.
+
+  pds-forge                                          # IRC daemon: listen on #forge for `forge: <topic> $N`
+  pds-forge --members a,b,c --channel '#forge'       # configure the roster + channel
+  pds-forge --once "<topic>" --laps 3 [--members a,b,c] [--out FILE]   # run ONE round, render markdown (no IRC)
+
+`$N` = N complete laps of the room (one lap = every seated nick speaks once); it is a hard
+cap, not a billed cost. Each turn shells out to `pseudodragon say <bot> <prompt>`.
+"""
+import socket, select, subprocess, threading, time, re, queue, random, os, sys
+
+HOST = os.environ.get("PDS_IRC_HOST", "127.0.0.1")
+PORT = int(os.environ.get("PDS_IRC_PORT", "6667"))
+CHAN = os.environ.get("PDS_FORGE_CHANNEL", "#forge")
+CYCLOPES = ["arges", "brontes", "steropes"]          # default roster (the forge smiths)
+MEMBERS = [x.strip() for x in os.environ.get("PDS_FORGE_MEMBERS", "").split(",") if x.strip()] or CYCLOPES[:]
+SAY_TIMEOUT = 180
+PAUSE = 1.5
+OVER_RE = re.compile(r"\{OVER(?::\s*([a-z0-9_]+))?\}\s*$", re.I)
+TRIGGER_RE = re.compile(r"^\s*forge\b[:,]?\s*(.+)$", re.I)
+BUDGET_RE = re.compile(r"\$(\d+)")
+
+
+def say_bot(bot, prompt):
+    try:
+        r = subprocess.run(["pseudodragon", "say", bot, prompt],
+                           capture_output=True, text=True, timeout=SAY_TIMEOUT)
+        out = (r.stdout or "").strip()
+        lines = [ln for ln in out.splitlines() if not ln.startswith("...")]
+        out = "\n".join(lines)
+        if "---" in out:
+            out = out.split("---", 2)[-1].strip()
+        return out or "(silence)"
+    except Exception as e:
+        return "(forge: %s failed: %s)" % (bot, e)
+
+
+def parse_over(reply, members):
+    m = OVER_RE.search(reply)
+    nxt = (m.group(1) or "").lower() if m else None
+    content = OVER_RE.sub("", reply).strip()
+    return content, (nxt if nxt in members else None)
+
+
+def forge_round(topic, laps, members, post):
+    """The serial orchestration loop: `post(nick, text)` emits each utterance. The whole
+    reliability story — one dispatcher, one turn at a time, a hard `laps*len(members)` cap,
+    {OVER} chooses who's next. Returns the transcript (list of 'nick: content')."""
+    members = members[:]
+    random.shuffle(members)
+    transcript = ["(topic) " + topic]
+    post("router", "{forge: round-robin — %s — %d lap(s)}" % (" → ".join(members), laps))
+    idx = 0
+    for _ in range(laps * len(members)):
+        spk = members[idx % len(members)]
+        ctx = "\n".join(transcript)
+        prompt = (ctx + "\n\n(You are " + spk + ", in a round-robin forge conversation among "
+                  + ", ".join(members) + ". Reply to the discussion in 1-2 short sentences, in "
+                  "character, plain text. END your turn with {OVER} to yield the floor, or "
+                  "{OVER: <name>} to hand to a specific participant.)")
+        reply = say_bot(spk, prompt)
+        if reply.startswith("(forge:") or reply == "(silence)":
+            reply = say_bot(spk, prompt)            # one retry; never silently drop a turn
+        content, nxt = parse_over(reply, members)
+        print("[forge] turn: %s -> %dch, next=%s" % (spk, len(reply), nxt or "(round-robin)"), flush=True)
+        post(spk, reply)
+        transcript.append(spk + ": " + content)
+        time.sleep(PAUSE)
+        idx = members.index(nxt) if nxt else (idx + 1) % len(members)
+    post("router", "{forge: that is the round. {OVER}}")
+    return transcript
+
+
+class Conn:
+    def __init__(self, nick):
+        self.nick = nick; self.s = None; self.buf = b""; self.joined = False; self.connect()
+
+    def connect(self):
+        try:
+            if self.s: self.s.close()
+        except Exception: pass
+        self.buf = b""; self.joined = False
+        self.s = socket.create_connection((HOST, PORT), timeout=10)
+        self.s.setblocking(False)
+        self._raw("NICK %s\r\nUSER %s 0 * :%s\r\n" % (self.nick, self.nick, self.nick))
+
+    def _raw(self, s):
+        try: self.s.sendall(s.encode())
+        except Exception: pass
+
+    def say(self, text):
+        for ln in text.split("\n"):
+            ln = ln.strip()
+            while ln:
+                self._raw("PRIVMSG %s :%s\r\n" % (CHAN, ln[:400])); ln = ln[400:]; time.sleep(0.25)
+
+    def feed(self):
+        try: d = self.s.recv(4096)
+        except (BlockingIOError, socket.timeout): return []
+        except OSError: self._reconnect(); return []
+        if not d: self._reconnect(); return []
+        self.buf += d; out = []
+        while b"\r\n" in self.buf:
+            l, self.buf = self.buf.split(b"\r\n", 1)
+            t = l.decode("utf-8", "replace"); out.append(t)
+            if t.startswith("PING"): self._raw("PONG" + t[4:] + "\r\n")
+            if " 001 " in t and not self.joined: self._raw("JOIN %s\r\n" % CHAN); self.joined = True
+        return out
+
+    def _reconnect(self):
+        time.sleep(1.0)
+        try: self.connect(); print("[forge] reconnected %s" % self.nick, flush=True)
+        except Exception as e: print("[forge] reconnect %s failed: %s" % (self.nick, e), flush=True)
+
+
+class Forge:
+    def __init__(self):
+        self.conns = {b: Conn(b) for b in MEMBERS}
+        self.router = Conn("router"); self.conns["router"] = self.router
+        self.nicks = set(MEMBERS) | {"router"}
+        self.outq = queue.Queue(); self.lock = threading.Lock()
+
+    def post(self, who, text):
+        self.outq.put((who, text))
+
+    def run_convo(self, topic, laps):
+        if not self.lock.acquire(blocking=False):
+            self.post("router", "{forge: a round is already underway — wait for {OVER}.}"); return
+        try:
+            forge_round(topic, laps, MEMBERS, self.post)
+        finally:
+            self.lock.release()
+
+    def loop(self):
+        print("[forge] %s + router in %s on %s:%d" % (MEMBERS, CHAN, HOST, PORT), flush=True)
+        while True:
+            while not self.outq.empty():
+                who, text = self.outq.get(); self.conns[who].say(text)
+            socks = [c.s for c in self.conns.values() if c.s]
+            rl, _, _ = select.select(socks, [], [], 0.3)
+            for c in self.conns.values():
+                if c.s not in rl: continue
+                for line in c.feed():
+                    if c is self.router and ("PRIVMSG " + CHAN) in line:
+                        sender = line.split("!", 1)[0].lstrip(":")
+                        if sender in self.nicks: continue
+                        msg = line.split(" :", 1)[-1]
+                        m = TRIGGER_RE.match(msg)
+                        if m:
+                            body = m.group(1)
+                            bm = BUDGET_RE.search(body)
+                            laps = int(bm.group(1)) if bm else 1
+                            topic = BUDGET_RE.sub("", body).strip()
+                            print("[forge] %s starts a %d-lap round: %r" % (sender, laps, topic[:60]), flush=True)
+                            threading.Thread(target=self.run_convo, args=(topic, laps), daemon=True).start()
+
+
+def main():
+    global CHAN, MEMBERS
+    once = None; laps = 1; out = None
+    a = sys.argv[1:]; i = 0
+    while i < len(a):
+        if a[i] == "--once": once = a[i+1]; i += 2
+        elif a[i] == "--laps": laps = int(a[i+1]); i += 2
+        elif a[i] == "--members": MEMBERS = [x.strip() for x in a[i+1].split(",") if x.strip()]; i += 2
+        elif a[i] == "--channel": CHAN = a[i+1]; i += 2
+        elif a[i] == "--out": out = a[i+1]; i += 2
+        else: i += 1
+    if once is None:
+        Forge().loop(); return
+    # one-shot: run a single round over `pseudodragon say` and render markdown (no IRC server needed)
+    utter = []
+    def post(who, text):
+        if who == "router": return
+        utter.append((who, text)); print("  %s: %s" % (who, text), flush=True)
+    forge_round(once, laps, MEMBERS, post)
+    lines = ["# A Forge Round: %s" % once, "",
+             "*%s — %d lap(s) — {OVER} round-robin — pseudodragon forge.*" % (", ".join(MEMBERS), laps),
+             "", "> **Topic.** %s" % once, "", "---", ""]
+    for who, text in utter:
+        lines.append("**%s.**  %s" % (who, text)); lines.append("")
+    lines += ["---", "", "*— budget spent: %d lap(s) —*" % laps]
+    md = "\n".join(lines) + "\n"
+    if out:
+        open(out, "w").write(md); print(out)
+    else:
+        sys.stdout.write("\n" + md)
+
+
+if __name__ == "__main__":
+    main()

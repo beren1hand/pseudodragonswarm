@@ -702,6 +702,8 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   remote <bot>              talk to a bot live via the Claude app (remote-control; claude engine)
   council ["<question>"|<cmd>]  moderated dialogue + per-chat roster
                             (/seated /seat /unseat /only /clear /max /help; slash optional)
+  forge [--once "<topic>" --laps N --members a,b,c] | (no args = IRC daemon on #forge)
+                            reliable bot-to-bot round-robin over {OVER} + an \$N-lap budget
   freedom <advisor|operator|artificer> [bot]   set a sysadmin bot's OS power (root)
   audit [run]               show Tron's latest security sweep (run = force one, root)
   plugin add <dir> | plugin list
@@ -760,6 +762,7 @@ case "$cmd" in
   auth-status) cmd_auth_status;;
   telegram) cmd_telegram "$@";;
   council) cmd_council "$@";;
+  forge)   exec python3 "$PDS_PREFIX/libexec/pds-forge" "$@";;
   freedom) cmd_freedom "$@";;
   remote) cmd_remote "$@";;
   audit) cmd_audit "$@";;
