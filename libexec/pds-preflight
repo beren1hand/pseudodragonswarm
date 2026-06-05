@@ -85,10 +85,80 @@ cmd_disclose(){
   printf '    %sWrites to:%s %s\n' "$D" "$Z" "$paths" >&2
 }
 
+# --------------------------------------------------------------- ETA
+# Honest "how long" estimate. Probes the real install disk + network (a few seconds,
+# capped, graceful fallback), models the phases that will actually run (skip-logic
+# mirrors the installer's own caching), and prints a wide range skewed long. Numbers
+# are calibrated from a measured install; downloads (image, model) are the loud terms.
+cmd_eta(){
+  local REF_NET=10 REF_DISK=500 cores; cores=$(nproc 2>/dev/null || echo 1)
+  printf '    %s· gauging your forge (disk + ley-lines)…%s\n' "$D" "$Z" >&2
+  # disk: ~64MB fsync'd write to the install target's filesystem
+  local dmbps=$REF_DISK ddir tf t0 t1
+  if [ "$TARGET" = vm ]; then ddir=/var/lib; else ddir=/opt; fi
+  { [ -d "$ddir" ] && [ -w "$ddir" ]; } || ddir="${TMPDIR:-/tmp}"
+  tf="$(mktemp "$ddir/.pds-dp.XXXXXX" 2>/dev/null || true)"
+  if [ -n "$tf" ]; then
+    t0=$(date +%s.%N)
+    if dd if=/dev/zero of="$tf" bs=1M count=64 conv=fdatasync status=none 2>/dev/null; then
+      t1=$(date +%s.%N); dmbps=$(awk -v a="$t0" -v b="$t1" 'BEGIN{d=b-a; if(d<=0)d=0.01; printf "%d",64/d}')
+    fi; rm -f "$tf" 2>/dev/null || true
+  fi
+  # net: timed ~5MB download (hard 5s cap), MB/s
+  local nmbps=$REF_NET bs ts
+  if command -v curl >/dev/null 2>&1; then
+    read -r bs ts < <(curl -fsS --max-time 5 -o /dev/null -w '%{size_download} %{time_total}' "https://speed.cloudflare.com/__down?bytes=5000000" 2>/dev/null || true)
+    [ "${bs:-0}" -gt 200000 ] 2>/dev/null && nmbps=$(awk -v b="${bs:-0}" -v s="${ts:-9}" 'BEGIN{if(s<=0)s=0.01; printf "%d",(b/1048576)/s}')
+  fi
+  [ "${dmbps:-0}" -ge 1 ] 2>/dev/null || dmbps=$REF_DISK
+  [ "${nmbps:-0}" -ge 1 ] 2>/dev/null || nmbps=$REF_NET
+  # cache state (each present item zeroes its phase, exactly as the installer skips it)
+  local rel="${PDS_VM_RELEASE:-noble}" arch
+  case "$(uname -m)" in x86_64|amd64) arch=amd64;; aarch64|arm64) arch=arm64;; *) arch=amd64;; esac
+  local img=0 golden=0 pkgs=0 ebin=0 mdl=0 model="" mmb=0
+  [ -f "/var/lib/pseudodragon/vm/images/$rel-$arch.img" ] && img=1
+  [ -n "$ENGINE" ] && [ -f "/var/lib/pseudodragon/vm/images/golden-$ENGINE-$rel.qcow2" ] && golden=1
+  dpkg -s tmux >/dev/null 2>&1 && pkgs=1
+  command -v "$ENGINE" >/dev/null 2>&1 && ebin=1
+  if [ "$ENGINE" = ollama ]; then
+    model="${PDS_OLLAMA_MODEL:-$("$HERE/pds-recommend-model" 2>/dev/null | head -1)}"; model="${model:-llama3.2:1b}"
+    case "$model" in *:1b|*:0.6b) mmb=1300;; *:1.7b|*:2b|*:3b) mmb=2200;; *:4b|*:7b|*:8b) mmb=4900;; *:14b) mmb=9000;; *:32b|*:30b) mmb=20000;; *:70b) mmb=43000;; *) mmb=4900;; esac
+    ollama list 2>/dev/null | grep -q "${model%%:*}" && mdl=1
+  fi
+  # accumulate seconds. addn=fixed+download/net ; addf=fixed
+  local total=0 biggest="the rite"
+  addn(){ total=$(awk -v t="$total" -v b="$1" -v mb="$2" -v n="$nmbps" 'BEGIN{if(n<=0)n=1; printf "%.0f",t+b+mb/n}'); }
+  addf(){ total=$(awk -v t="$total" -v b="$1" 'BEGIN{printf "%.0f",t+b}'); }
+  if [ "$TARGET" = vm ] && [ "$golden" = 1 ]; then
+    addf 20; addf 15; biggest="cloning the golden image (no reinstall)"
+  elif [ "$TARGET" = vm ]; then
+    [ "$img" = 0 ] && { addn 10 600; biggest="fetching the realm image (one-time ~600MB)"; }
+    addf 20; addn 25 60
+    if [ "$ENGINE" = ollama ]; then [ "$ebin" = 0 ] && addn 15 40; [ "$mdl" = 0 ] && { addn 10 "$mmb"; biggest="conjuring the local mind ($model)"; }
+    else addn 70 40; [ "$img" = 1 ] && biggest="installing the engine ($ENGINE)"; fi
+    addf 15
+  else
+    [ "$pkgs" = 0 ] && addn 25 60
+    if [ "$ENGINE" = ollama ]; then [ "$ebin" = 0 ] && addn 15 40; [ "$mdl" = 0 ] && { addn 10 "$mmb"; biggest="conjuring the local mind ($model)"; }
+    else [ "$ebin" = 0 ] && { addn 70 40; biggest="installing the engine ($ENGINE)"; } fi
+    addf 15
+  fi
+  local lo hi
+  lo=$(awk -v t="$total" 'BEGIN{printf "%d",(t*0.8)/60+0.5}'); hi=$(awk -v t="$total" 'BEGIN{printf "%d",(t*1.5)/60+0.5}')
+  [ "${lo:-0}" -lt 1 ] 2>/dev/null && lo=1; [ "${hi:-0}" -le "${lo:-1}" ] 2>/dev/null && hi=$((lo+1))
+  printf '    %s⏳  The summoning will take about %s%s–%s minutes%s.%s\n' "$G" "$Z$G" "$lo" "$hi" "$Z" "" >&2
+  printf '        %s(your forge: ~%s MB/s disk · ~%s Mbit ley-line · %s vCPU)%s\n' "$D" "$dmbps" "$((nmbps*8))" "$cores" "$Z" >&2
+  printf '        %slongest stretch: %s%s\n' "$D" "$biggest" "$Z" >&2
+  { [ "$img" = 1 ] || [ "$golden" = 1 ] || [ "$pkgs" = 1 ]; } && printf '        %s✦ some reagents already lie in your stores — this casting is the quicker one.%s\n' "$D" "$Z" >&2
+  { [ "$ENGINE" = ollama ] && [ "$mdl" = 0 ]; } && printf '        %s✦ pulling a local mind is the long pour; grab a coffee. ☕%s\n' "$D" "$Z" >&2
+  return 0
+}
+
 case "${1:-}" in
   perms)     cmd_perms ;;
   resources) cmd_resources ;;
   disclose)  cmd_disclose ;;
-  sized)     cmd_resources; echo >&2; cmd_disclose ;;
-  *) echo "usage: pds-preflight {perms|resources|disclose|sized}" >&2; exit 2 ;;
+  eta)       cmd_eta ;;
+  sized)     cmd_resources; echo >&2; cmd_disclose; echo >&2; cmd_eta ;;
+  *) echo "usage: pds-preflight {perms|resources|disclose|eta|sized}" >&2; exit 2 ;;
 esac
