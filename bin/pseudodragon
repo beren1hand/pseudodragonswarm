@@ -171,6 +171,10 @@ cmd_new_bot(){
   esac; done
   local name="${pos[0]:-}" role="${pos[1]:-assistant}"
   [ -n "$name" ] || die "usage: new-bot <name> [role] [--engine claude|ollama|codex] [--model M]"
+  # validate at ingress: name/role flow into Unix usernames, file paths, sudoers
+  # drop-ins, and a tmux `sh -c` heredoc (cmd_remote) — reject shell/path metachars.
+  case "$name" in *[!a-z0-9_-]*|-*|"") die "bot name must be lowercase [a-z0-9_-], not leading '-': '$name'";; esac
+  case "$role" in *[!a-z0-9_-]*|-*|"") die "role must be lowercase [a-z0-9_-]: '$role'";; esac
   local roledir="$PDS_PREFIX/roles/$role"
   if [ ! -d "$roledir" ]; then
     for d in "$PDS_PREFIX"/plugins/*/roles/"$role"; do [ -d "$d" ] && roledir="$d" && break; done

@@ -8,6 +8,11 @@ set -uo pipefail
 : "${CLAUDE_CONFIG_DIR:=}"
 [ -n "$CLAUDE_CONFIG_DIR" ] && export CLAUDE_CONFIG_DIR
 
+# Pin cwd off any bot's brain so `claude -p` never auto-discovers $brain/CLAUDE.md
+# and its external @import of /usr/share — that could block on an approval prompt
+# in a headless (no-TTY) service. Persona is delivered via --append-system-prompt.
+cd / 2>/dev/null || true
+
 payload="$(cat)"
 system="$(printf '%s' "$payload" | python3 -c 'import json,sys;sys.stdout.write(json.load(sys.stdin).get("system",""))')"
 prompt="$(printf '%s' "$payload" | python3 -c 'import json,sys;sys.stdout.write(json.load(sys.stdin).get("prompt",""))')"
