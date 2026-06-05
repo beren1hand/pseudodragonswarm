@@ -37,31 +37,35 @@ Ground truth from inspection (read before starting):
       - needs Steve]**)
 - [ ] **A5. tests** — `tests/` tree is untracked. `git add tests/` + commit
       (see section C for the `make test` wiring). — **[READY to integrate now]**
-- [ ] **A6. installer** — `install.sh`/`setup` exist but have **no ngircd /
-      #forge** step yet; integrate the installer artifact + the new IRC bring-up
-      (see B3). — **[needs code consolidation]**
+- [ ] **A6. installer** — the IRC bring-up now exists as `pseudodragon forge
+      setup` (see B3) and is proven from a clean slate; the only remaining piece
+      is to invoke it from the `setup` wizard so a default install lights the
+      forge automatically. — **[1 wire-up away]**
 
 ## B. Consolidate this session's VM code into source (the real work)
 
-- [ ] **B1. Promote the IRC orchestrator.** Move `tests/fixtures/pds_forge_copy.py`
-      out of fixtures into shipping code as `libexec/pds-forge` (the repo's
-      convention is `libexec/`, not a `framework/` dir). Wire it as a
-      `pseudodragon forge` subcommand in `bin/pseudodragon` (or its own launcher).
-      Keep the fixture as the test's frozen copy, or repoint the test at the real
-      file. — **[needs code consolidation]**
+- [x] **B1. Promote the IRC orchestrator.** ✅ DONE (2026-06-05). `libexec/pds-forge`
+      is shipping code, wired as `pseudodragon forge`. The fixture
+      `tests/fixtures/pds_forge_copy.py` now *loads* the real file, so the 56
+      forge unit tests exercise shipping code, not a drifting copy.
 - [ ] **B2. Promote the keytab `auth --all` block.** Fold
       `tests/fixtures/auth_all_block.sh` into `bin/pseudodragon` beside the
       existing `cmd_auth` (`PDS_KEYTAB`, sealed per-bot 600 copies, the
       `_resolve_ccd` helper). Add `auth --all` to the usage/dispatch. Repoint or
       keep the fixture for `test_keytab.sh`. — **[needs code consolidation]**
-- [ ] **B3. ngircd + #forge into the installer.** Add to `install.sh`/`setup`:
-      install `ngircd`, drop a minimal local-only config (127.0.0.1:6667), ensure
-      `#forge` exists/is joinable, enable the service. No TLS/no external bind —
-      localhost only. — **[needs code consolidation]**
-- [ ] **B4. Reconcile orchestrator constants.** `pds_forge_copy.py` hardcodes
-      `CYCLOPES=["arges","brontes","steropes"]` and `#forge`. Make the roster +
-      channel config-driven (roles registry), not literals, before it ships as a
-      generic citizen-of-the-machine. — **[needs code consolidation]**
+- [~] **B3. ngircd + #forge into the installer.** ✅ MOSTLY DONE (2026-06-05).
+      The reusable bring-up exists and is proven: `pseudodragon forge setup
+      [--members …] [--service]` (`libexec/pds-forge-setup`) installs `ngircd` via
+      the `lib/pkg.sh` portable seam, drops `share/forge/ngircd.conf` (loopback
+      127.0.0.1:6667, `#forge` pre-created, `MaxNickLength=20` in `[Limits]`),
+      starts it, and optionally installs+enables `pseudodragon-forge.service`.
+      Verified from a clean slate in the VM. **Remaining:** call `forge setup`
+      from the main `setup` wizard (currently a standalone command).
+- [x] **B4. Reconcile orchestrator constants.** ✅ DONE (2026-06-05). Roster is
+      `PDS_FORGE_MEMBERS` / `--members` (falls back to the cyclopes default),
+      channel is `PDS_FORGE_CHANNEL` / `--channel`. No hardcoded literals on the
+      hot path; `forge setup --members` persists the roster to
+      `/etc/pseudodragon/forge.env`.
 
 ## C. Versioning + test wiring
 
@@ -82,11 +86,13 @@ Ground truth from inspection (read before starting):
       land the master credential under `PDS_KEYTAB` and fan out sealed per-bot
       600 copies on the real box (the VM proof used sealed `pds-sage` copies; this
       needs Steve at the keyboard). — **[PENDING - needs Steve]**
-- [ ] **G2. Real multi-bot forge test.** With ngircd live and ≥2 real bots
-      authed via the keytab, run a `#forge` conversation through `pds-forge`:
-      serial dispatch, `$N` budget hard-stop, `{OVER}` (bare round-robin +
-      `{OVER: name}` directed) all verified on the real machine, not the VM. —
-      **[PENDING - needs Steve]** (needs G1 first)
+- [ ] **G2. Real multi-bot forge test.** ✅ PROVEN IN THE VM (2026-06-05): ngircd
+      live, three real bots (hephaestus/tron/jane) authed via a seeded credential,
+      a `$2` round over real `#forge` through the systemd service-run daemon —
+      serial dispatch, budget hard-stop, `{OVER}` round-robin + `{OVER: name}`
+      directed handoffs, all delivered on-channel, reconnects: 0. Transcript in
+      `docs/forge.md`. **Still gated:** the same on Steve's real box after G1
+      (his OAuth login), not a seeded credential. — **[PENDING - needs Steve]**
 - [ ] **G3. refreshToken-rotation question for the keytab.** Confirmed: the real
       `~/.claude/.credentials.json` carries `accessToken` + `refreshToken` +
       `expiresAt`. Open question to answer BEFORE relying on the krenew timer:
