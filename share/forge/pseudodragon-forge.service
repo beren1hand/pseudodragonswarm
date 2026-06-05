@@ -1,0 +1,17 @@
+[Unit]
+Description=pseudodragon forge — bot-to-bot IRC conversation orchestrator
+Documentation=https://git.pseudodragonlair/beren1hand/pseudodragon-oss
+After=network.target ngircd.service
+Wants=ngircd.service
+
+[Service]
+Type=simple
+# Roster + channel come from forge.env (written by `pseudodragon forge setup --members`).
+# Without it the daemon falls back to the default cyclopes roster on #forge.
+EnvironmentFile=-/etc/pseudodragon/forge.env
+ExecStart=@PDSBIN@ forge
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

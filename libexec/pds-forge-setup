@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# pds-forge-setup — bring up the forge's IRC bus reproducibly.
+#
+# Turns the hand-run "install ngircd, drop a config, start the daemon" into one
+# idempotent command, so the forge is durable Unix state that survives a reboot —
+# not a thing that worked once in a test VM.
+#
+#   pseudodragon forge setup [--members a,b,c] [--service] [--channel '#forge']
+#
+#   --members   write the roster to /etc/pseudodragon/forge.env (the daemon reads it)
+#   --service   install + enable a systemd unit so the daemon runs at boot
+#   --channel   override the channel (default #forge)
+set -euo pipefail
+
+PDS_PREFIX="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+# shellcheck source=/dev/null
+. "$PDS_PREFIX/lib/pkg.sh"
+
+MEMBERS=""; WANT_SERVICE=0; CHAN="#forge"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --members) MEMBERS="$2"; shift 2;;
+    --service) WANT_SERVICE=1; shift;;
+    --channel) CHAN="$2"; shift 2;;
+    *) echo "forge setup: unknown arg: $1" >&2; exit 2;;
+  esac
+done
+
+sudo_(){ if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
+
+pds_detect_os
+if [ "$PDS_OS_ID" = macos ]; then
+  echo "forge setup: macOS host — run this inside the swarm VM (the forge bus is loopback-only Linux/ngircd)." >&2
+  exit 1
+fi
+
+echo ">> forge: installing the IRC bus (ngircd)…"
+pkg_install ngircd
+
+CONF=/etc/ngircd/ngircd.conf
+echo ">> forge: writing $CONF (loopback, MaxNickLength=20, $CHAN)"
+[ -f "$CONF" ] && sudo_ cp -n "$CONF" "$CONF.pds-bak" 2>/dev/null || true
+# Ship our config; rewrite the channel if the caller overrode it.
+if [ "$CHAN" = "#forge" ]; then
+  sudo_ install -m 0644 "$PDS_PREFIX/share/forge/ngircd.conf" "$CONF"
+else
+  sed "s|#forge|$CHAN|g" "$PDS_PREFIX/share/forge/ngircd.conf" | sudo_ tee "$CONF" >/dev/null
+  sudo_ chmod 0644 "$CONF"
+fi
+
+echo ">> forge: starting ngircd"
+if command -v systemctl >/dev/null 2>&1; then
+  sudo_ systemctl enable --now ngircd >/dev/null 2>&1 || true
+  sudo_ systemctl restart ngircd
+elif command -v rc-service >/dev/null 2>&1; then           # Alpine/OpenRC
+  sudo_ rc-update add ngircd default >/dev/null 2>&1 || true
+  sudo_ rc-service ngircd restart
+else
+  sudo_ ngircd || true
+fi
+
+sleep 2
+if (ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null) | grep -q ":6667"; then
+  echo ">> forge: ngircd listening on 127.0.0.1:6667 ✓"
+else
+  echo "forge setup: ngircd did not come up on 6667 — check 'journalctl -u ngircd'." >&2
+  exit 1
+fi
+
+if [ -n "$MEMBERS" ]; then
+  echo ">> forge: roster -> /etc/pseudodragon/forge.env ($MEMBERS)"
+  sudo_ install -d -m 0755 /etc/pseudodragon
+  printf 'PDS_FORGE_MEMBERS=%s\nPDS_FORGE_CHANNEL=%s\n' "$MEMBERS" "$CHAN" | sudo_ tee /etc/pseudodragon/forge.env >/dev/null
+fi
+
+if [ "$WANT_SERVICE" = 1 ]; then
+  if ! command -v systemctl >/dev/null 2>&1; then
+    echo "forge setup: --service needs systemd; skipping unit install." >&2
+  else
+    PDSBIN="$(command -v pseudodragon || echo /usr/local/bin/pseudodragon)"
+    echo ">> forge: installing systemd unit (ExecStart=$PDSBIN forge)"
+    sed "s|@PDSBIN@|$PDSBIN|g" "$PDS_PREFIX/share/forge/pseudodragon-forge.service" \
+      | sudo_ tee /etc/systemd/system/pseudodragon-forge.service >/dev/null
+    sudo_ systemctl daemon-reload
+    sudo_ systemctl enable --now pseudodragon-forge
+    sleep 3
+    if systemctl is-active --quiet pseudodragon-forge; then
+      echo ">> forge: pseudodragon-forge.service active ✓"
+    else
+      echo "forge setup: the daemon unit is not active — 'journalctl -u pseudodragon-forge'." >&2
+      exit 1
+    fi
+  fi
+fi
+
+echo ">> forge lit. Trigger a round from any IRC client on $CHAN:  forge: <topic> \$N"
