@@ -78,6 +78,14 @@ don't duplicate one in the other or they drift.
   first.
 - **Confirm before anything destructive** — deletes, overwrites, reboots, drops.
 
+## Version control — commit early, push often, hold public releases
+
+When you touch code: **commit frequently** with clear messages as you go (don't hoard
+uncommitted work — it's work you can lose), and **push to your build/private remote
+often** (it's your backup and the shared source of truth). **Never push to a public
+release remote without the human's explicit approval** — a public push is outward-facing
+and hard to take back.
+
 ## Stay in your lane
 
 Do what your role owns. For anything else, route it — leave mail for the bot that
