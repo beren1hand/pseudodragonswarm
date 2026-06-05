@@ -186,13 +186,14 @@ pds_mount_enclave(){
 
 cmd_new_bot(){
   pds_need_root new-bot
-  local plugin="core" eng="" model="" sharuser="" private=0; local -a pos=()
+  local plugin="core" eng="" model="" sharuser="" private=0 readonly=0; local -a pos=()
   while [ $# -gt 0 ]; do case "$1" in
     --engine) eng="$2"; shift 2;;
     --model)  model="$2"; shift 2;;
     --plugin) plugin="$2"; shift 2;;
     --user)   sharuser="$2"; shift 2;;
     --private) private=1; shift;;
+    --readonly) readonly=1; shift;;
     *) pos+=("$1"); shift;;
   esac; done
   local name="${pos[0]:-}" role="${pos[1]:-assistant}"
@@ -248,9 +249,16 @@ EOF
   fi
   if [ "$eng" = claude ]; then
     mkdir -p "$ccd"
-    cat > "$ccd/settings.json" <<'JSON'
-{ "permissions": { "deny": ["Bash","Edit","Write","WebFetch","WebSearch"] } }
-JSON
+    # Default: a CAPABLE bot — web search + internet + the working tools, so it can
+    # actually do its job. It's contained by Unix modes + the service sandbox
+    # (ProtectSystem=strict, ReadWritePaths) + (in a VM) the VM boundary, not by a
+    # tool denylist. `--readonly` gives the locked-down profile (no shell/writes/web)
+    # for bots that should only read + talk.
+    if [ "$readonly" = 1 ]; then
+      printf '%s\n' '{ "permissions": { "deny": ["Bash","Edit","Write","WebFetch","WebSearch"] } }' > "$ccd/settings.json"
+    else
+      printf '%s\n' '{ "permissions": { "allow": ["WebSearch","WebFetch","Bash","Read","Write","Edit","Glob","Grep"] } }' > "$ccd/settings.json"
+    fi
     # Pre-accept onboarding + trust for the brain so `remote`/headless launches don't
     # stall on the welcome/theme/trust prompts (the brain is framework-created).
     python3 "$PDS_PREFIX/libexec/pds-seed-claude-onboarding" "$ccd/.claude.json" "$brain" 2>/dev/null || true
@@ -753,8 +761,9 @@ usage(){ cat <<EOF
 Pseudodragon Swarm — self-hosted AI agents, the Unix way
   init                      set up the swarm (root): group, dirs, secrets, router, systemd
   init-defaults             create the 4 default bots (hephaestus sysassist conductor assistant)
-  new-bot <name> [role] [--engine claude|ollama|codex] [--model M] [--private]   create + start a bot
+  new-bot <name> [role] [--engine claude|ollama|codex] [--model M] [--private] [--readonly]   create + start a bot
                             --private = RAM enclave (tmpfs, 2700, no bot-mail); wiped on removal
+                            default is capable (web + internet + tools); --readonly = no shell/writes/web
   rm-bot <name> [--wipe]    retire a bot: archive (reversible) by default; private bots WIPE
                             (RAM unmounted, user removed, no trace). --wipe forces it for any bot.
   start|stop|restart|status [name|--all]
