@@ -23,21 +23,81 @@ else B='' D='' G='' C='' Y='' R='' M='' Z=''; fi
 UNATTENDED="${PDS_UNATTENDED:-0}"; [ -t 0 ] || UNATTENDED=1
 TOTAL=7; STEP=0
 line(){ printf "${D}  ────────────────────────────────────────────────────────────${Z}\n"; }
-step(){ STEP=$((STEP+1)); printf "\n${C}${B}  %s${Z}  ${D}(step %s/%s)${Z}\n" "$1" "$STEP" "$TOTAL"; line; }
-phase(){ printf "\n${C}${B}  %s${Z}\n" "$1"; line; }
+step(){ STEP=$((STEP+1)); printf "\n${G}${B}  %s${Z}  ${D}(step %s/%s)${Z}\n" "$1" "$STEP" "$TOTAL"; line; }
+phase(){ printf "\n${G}${B}  %s${Z}\n" "$1"; line; }
 note(){ printf "  %s\n" "$*"; }
 ok(){   printf "  ${G}✓${Z} %s\n" "$*"; }
 warn(){ printf "  ${Y}!${Z} %s\n" "$*"; }
 die(){  printf "  ${R}✗ %s${Z}\n" "$*" >&2; exit 1; }
 
-banner(){ printf '%s' "${M}${B}"; cat <<'ART'
+GUM=""   # set by ensure_gum(); "" → plain-bash prompts (graceful fallback everywhere)
+GUM_VER=0.17.0
+# gum gives the wizard its glamour. Fetched once, pinned + checksum-verified, into a
+# user cache; absent / offline / opted-out (PDS_NO_GUM=1) → we fall back to plain prompts.
+ensure_gum(){
+  if [ "${PDS_NO_GUM:-0}" = 1 ]; then return 0; fi
+  if command -v gum >/dev/null 2>&1; then GUM="$(command -v gum)"; return 0; fi
+  [ -t 1 ] || return 0
+  command -v curl >/dev/null 2>&1 || return 0
+  command -v sha256sum >/dev/null 2>&1 || return 0   # no verifier → don't run an unverified binary
+  local arch sha
+  case "$(uname -m)" in
+    x86_64|amd64)  arch=x86_64; sha=69ee169bd6387331928864e94d47ed01ef649fbfe875baed1bbf27b5377a6fdb;;
+    aarch64|arm64) arch=arm64;  sha=b0b9ed95cbf7c8b7073f17b9591811f5c001e33c7cfd066ca83ce8a07c576f9c;;
+    *) return 0;;
+  esac
+  local cache="${XDG_CACHE_HOME:-$HOME/.cache}/pseudodragon" bin
+  bin="${XDG_CACHE_HOME:-$HOME/.cache}/pseudodragon/gum-$GUM_VER-$arch"
+  if [ -x "$bin" ]; then GUM="$bin"; return 0; fi
+  mkdir -p "$cache" 2>/dev/null || return 0
+  local tgz="$cache/.gum.tgz"
+  printf "  ${D}· summoning gum %s for the pretty bits (one-time)…${Z}\n" "$GUM_VER"
+  if ! curl -fsSL "https://github.com/charmbracelet/gum/releases/download/v$GUM_VER/gum_${GUM_VER}_Linux_${arch}.tar.gz" -o "$tgz" 2>/dev/null; then
+    warn "couldn't fetch gum — plain prompts it is (perfectly fine)"; rm -f "$tgz" 2>/dev/null; return 0
+  fi
+  if [ "$(sha256sum "$tgz" | awk '{print $1}')" != "$sha" ]; then
+    warn "gum checksum mismatch — skipping it (plain prompts)"; rm -f "$tgz" 2>/dev/null; return 0
+  fi
+  local tmp="$cache/.gum-unpack"; rm -rf "$tmp" 2>/dev/null; mkdir -p "$tmp"
+  if tar xzf "$tgz" -C "$tmp" 2>/dev/null; then
+    local found; found="$(find "$tmp" -type f -name gum 2>/dev/null | head -1)"
+    [ -n "$found" ] && cp "$found" "$bin" 2>/dev/null && chmod 0755 "$bin" && GUM="$bin"
+  fi
+  rm -rf "$tmp" "$tgz" 2>/dev/null
+  [ -n "$GUM" ] || warn "gum unpack failed — using plain prompts (fine!)"
+  return 0
+}
 
-   ┌──────────────────────────────────────────────────┐
-   │   P S E U D O D R A G O N   S W A R M              │
-   │   a small swarm of agents — the Unix way           │
-   └──────────────────────────────────────────────────┘
-ART
-printf '%s' "${Z}"; }
+# A little emoji overworld, regenerated fresh each run — dragons are the point.
+# (Ported from the pseudodragonswarm.org hero mural: sky → ridge → forest → ground.
+# All cells are uniform-width emoji, so the rows self-align — no centering math.)
+mural(){
+  local cols w c rr out
+  cols=$(tput cols 2>/dev/null || echo 80); w=$(( (cols-4)/2 )); (( w<18 )) && w=18; (( w>52 )) && w=52
+  for rr in 1 2; do out=""                       # sky
+    for ((c=0;c<w;c++)); do case $((RANDOM%100)) in
+      [0-9]|1[0-5]) out+="🐉";; 1[6-9]|2[01]) out+="☁️";; 2[2-6]) out+="✨";; 27) out+="🌙";; *) out+="🟦";;
+    esac; done; printf '  %s\n' "$out"; done
+  out=""; for ((c=0;c<w;c++)); do case $((RANDOM%10)) in 0) out+="🌋";; *) out+="🗻";; esac; done; printf '  %s\n' "$out"
+  local sp=("💎" "🦉" "🍄" "🥚" "🦌" "🦣") s srow scol; s="${sp[$((RANDOM%${#sp[@]}))]}"; srow=$((1+RANDOM%2)); scol=$((RANDOM%w))
+  for rr in 1 2; do out=""                        # forest, with one rare easter egg
+    for ((c=0;c<w;c++)); do
+      if [ "$rr" = "$srow" ] && [ "$c" = "$scol" ]; then out+="$s"; continue; fi
+      case $((RANDOM%100)) in [0-9]|1[01]) out+="🏡";; 1[2-4]) out+="🪨";; *) case $((RANDOM%2)) in 0) out+="🌳";; *) out+="🌲";; esac;; esac
+    done; printf '  %s\n' "$out"; done
+  out=""; for ((c=0;c<w;c++)); do out+="🟩"; done; printf '  %s\n' "$out"   # ground
+}
+
+banner(){
+  mural
+  if [ -n "$GUM" ]; then
+    "$GUM" style --align center --width "$(tput cols 2>/dev/null || echo 80)" --foreground 2 --bold \
+      "🐉  P S E U D O D R A G O N   S W A R M  🐉" \
+      "a small swarm of agents · summoned the Unix way" 2>/dev/null || true
+  else
+    printf '%s\n  🐉  P S E U D O D R A G O N   S W A R M  🐉\n  a small swarm of agents · summoned the Unix way\n%s\n' "${G}${B}" "${Z}"
+  fi
+}
 
 # choose VAR ENVVAR "Prompt" default  key:label  key:label ...
 choose(){
@@ -45,13 +105,23 @@ choose(){
   local cur="${!__env:-}"; local -a keys=() labels=(); local kv
   for kv in "$@"; do keys+=("${kv%%:*}"); labels+=("${kv#*:}"); done
   if [ -n "$cur" ]; then printf -v "$__var" '%s' "$cur"; ok "${__prompt} → ${B}${cur}${Z} ${D}(env)${Z}"; return; fi
-  printf "  ${B}%s${Z}\n" "$__prompt"
+  if [ "$UNATTENDED" = 1 ]; then printf -v "$__var" '%s' "$__def"; note "${D}→ ${__def} (default)${Z}"; return; fi
   local i di=1
+  if [ -n "$GUM" ]; then                          # glamorous path: gum arrow-select
+    local sel; sel="$(printf '%s\n' "${labels[@]}" | "$GUM" choose \
+      --header "$__prompt  (Esc keeps the default)" --header.foreground 2 \
+      --cursor.foreground 2 --cursor "🐉 " 2>/dev/null)" || true
+    if [ -n "$sel" ]; then
+      for i in "${!labels[@]}"; do [ "${labels[$i]}" = "$sel" ] && { printf -v "$__var" '%s' "${keys[$i]}"; break; }; done
+    fi
+    [ -n "${!__var:-}" ] || printf -v "$__var" '%s' "$__def"
+    ok "→ ${B}${!__var}${Z}"; return
+  fi
+  printf "  ${B}%s${Z}\n" "$__prompt"             # plain path: numbered menu
   for i in "${!keys[@]}"; do
     local mark="   "; [ "${keys[$i]}" = "$__def" ] && { mark=" ${G}*${Z} "; di=$((i+1)); }
     printf "   %s%s) %s\n" "$mark" "$((i+1))" "${labels[$i]}"
   done
-  if [ "$UNATTENDED" = 1 ]; then printf -v "$__var" '%s' "$__def"; note "${D}→ ${__def} (default)${Z}"; return; fi
   local ans; read -rp "  choice [${di}]: " ans || true; ans="${ans:-$di}"
   case "$ans" in ''|*[!0-9]*) ans="$di";; esac
   local idx=$((ans-1)); { [ "$idx" -ge 0 ] && [ "$idx" -lt "${#keys[@]}" ]; } || idx=$((di-1))
@@ -64,6 +134,11 @@ yesno(){
   if [ -n "$cur" ]; then case "$cur" in 1|y|yes|true) printf -v "$__var" 1;; *) printf -v "$__var" 0;; esac
     ok "${__prompt} → ${cur} ${D}(env)${Z}"; return; fi
   if [ "$UNATTENDED" = 1 ]; then case "$__def" in y) printf -v "$__var" 1;; *) printf -v "$__var" 0;; esac; return; fi
+  if [ -n "$GUM" ]; then                          # gum confirm (its nonzero exit is caught by `if`)
+    local d=false; [ "$__def" = y ] && d=true
+    if "$GUM" confirm "$__prompt" --default="$d" 2>/dev/null; then printf -v "$__var" 1; else printf -v "$__var" 0; fi
+    return
+  fi
   local ans; read -rp "  ${__prompt} [${__def}]: " ans || true; ans="${ans:-$__def}"
   case "$ans" in y|Y|yes) printf -v "$__var" 1;; *) printf -v "$__var" 0;; esac
 }
@@ -243,6 +318,7 @@ if [ "${PDS_GO:-0}" = 1 ]; then
 fi
 
 # ------------------------------------------------------------------ flow ----
+ensure_gum                       # fetch gum (one-time) BEFORE the first paint; clear wipes the fetch line
 clear 2>/dev/null || true
 banner
 cat <<INTRO
@@ -253,7 +329,7 @@ cat <<INTRO
 
   A handful of choices, then we'll tell you exactly which credentials you need.
 INTRO
-[ "$UNATTENDED" = 1 ] || { read -rp "  Press Enter to begin… " _ || true; }
+[ "$UNATTENDED" = 1 ] || { read -rp "  Press Enter to begin your adventure… 🐉 " _ || true; }
 
 step "Where will this run?"
 note "Pseudodragon gives each bot real OS privileges. A dedicated box or VM keeps"
@@ -319,7 +395,7 @@ creds_preview
 collect_creds
 
 # ---- summary + confirm ----
-printf "\n${C}${B}  Summary${Z}\n"; line
+printf "\n${G}${B}  Summary${Z}\n"; line
 printf "    target=${B}%s${Z}  engine=${B}%s${Z}  layout=${B}%s${Z}  secrets=${B}%s${Z}  freedom=${B}%s${Z}\n" \
   "$TARGET" "$ENGINE" "$LAYOUT" "$SECRETS" "$FREEDOM"
 printf "    bots: ${B}hephaestus${Z}, ${B}tron${Z}"
@@ -329,7 +405,7 @@ printf "    bots: ${B}hephaestus${Z}, ${B}tron${Z}"
 printf "\n"
 
 # ---- preflight: resources + full host-package disclosure (sized to choices), before consent ----
-printf "${C}${B}  Preflight — resources & what gets installed${Z}\n"; line
+printf "${G}${B}  Preflight — resources & what gets installed${Z}\n"; line
 PDS_TARGET="$TARGET" PDS_ENGINE="$ENGINE" PDS_OLLAMA_MODEL="${PDS_OLLAMA_MODEL:-}" PDS_INVOKER="$INVOKER" \
   "$HERE/libexec/pds-preflight" sized || true
 printf "\n"
