@@ -52,16 +52,23 @@ fi
 # claude's npm fallback and codex both need node/npm
 NODE_PKGS=""; case "$ENGINE" in claude|codex) NODE_PKGS="nodejs npm";; esac
 
-# keep apt-daily / unattended-upgrades from racing us for the dpkg lock (non-blocking:
-# mask future starts + kill any in-flight run), then let apt WAIT for the lock if held.
-systemctl mask apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service >/dev/null 2>&1 || true
-systemctl kill --kill-who=all apt-daily.service apt-daily-upgrade.service unattended-upgrades.service >/dev/null 2>&1 || true
-APT_OPTS="-o DPkg::Lock::Timeout=180"
-# eatmydata: no-op fsync for THIS build phase only — a big win on slow disks, while
-# the running VM keeps normal durability. The bare apt-get here primes eatmydata itself.
-EMD=""; apt-get install -y -qq $APT_OPTS eatmydata >/dev/null 2>&1 && EMD=eatmydata
-run "system package index (apt update)" bash -c 'apt-get update -qq || true'
-run "base packages (${CORE_PKGS%% *}, …${NODE_PKGS:+ +node})" $EMD apt-get install -y -qq $APT_OPTS --no-install-recommends $CORE_PKGS $NODE_PKGS
+# host prerequisites: apt keeps the throwaway-VM tuning (eatmydata, lock-timeout,
+# no-recommends); any other manager goes through the portable pkg.sh seam (detect +
+# install only what's missing — so this doesn't assume apt on Fedora/Arch/etc.).
+. "$SRC/lib/pkg.sh" 2>/dev/null || true; pds_detect_os 2>/dev/null || true; pds_detect_pkgmgr 2>/dev/null || true
+if [ "${PDS_PKGMGR:-}" = apt-get ]; then
+  # keep apt-daily / unattended-upgrades from racing us for the dpkg lock (non-blocking),
+  # then let apt WAIT for the lock if held.
+  systemctl mask apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service >/dev/null 2>&1 || true
+  systemctl kill --kill-who=all apt-daily.service apt-daily-upgrade.service unattended-upgrades.service >/dev/null 2>&1 || true
+  APT_OPTS="-o DPkg::Lock::Timeout=180"
+  # eatmydata: no-op fsync for THIS build phase only — big win on slow disks; running VM keeps durability.
+  EMD=""; apt-get install -y -qq $APT_OPTS eatmydata >/dev/null 2>&1 && EMD=eatmydata
+  run "system package index (apt update)" bash -c 'apt-get update -qq || true'
+  run "base packages (${CORE_PKGS%% *}, …${NODE_PKGS:+ +node})" $EMD apt-get install -y -qq $APT_OPTS --no-install-recommends $CORE_PKGS $NODE_PKGS
+else
+  run "host prerequisites (${PDS_PKGMGR:-detected})" pkg_install $CORE_PKGS $NODE_PKGS
+fi
 for p in $CORE_PKGS; do command -v "${p%% *}" >/dev/null 2>&1 || true; done
 echo "  ${D}engine: $ENGINE${Z}"
 

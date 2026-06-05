@@ -77,6 +77,24 @@ pkg_cmd_preview(){
 # run a privileged command (root as-is, else sudo; brew is special-cased by caller)
 _pkg_sudo(){ if [ "$(id -u)" = 0 ]; then "$@"; elif command -v sudo >/dev/null 2>&1; then sudo "$@"; else echo "pkg: need root/sudo for: $*" >&2; return 1; fi; }
 
+# install REAL package names directly via the detected manager (no logical mapping) —
+# for sets like the virt stack that are already manager-specific (pds_virt_pkgs).
+pkg_install_raw(){
+  [ $# -gt 0 ] || return 0
+  [ -n "${PDS_PKGMGR+x}" ] || pds_detect_pkgmgr
+  [ -n "${PDS_PKGMGR:-}" ] || { echo "pkg: no supported package manager for: $*" >&2; return 1; }
+  case "$PDS_PKGMGR" in
+    apt-get) _pkg_sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
+             _pkg_sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@";;
+    dnf)     _pkg_sudo dnf install -y "$@";;
+    yum)     _pkg_sudo yum install -y "$@";;
+    pacman)  _pkg_sudo pacman -Sy --needed --noconfirm "$@";;
+    zypper)  _pkg_sudo zypper --non-interactive install "$@";;
+    apk)     _pkg_sudo apk add "$@";;
+    brew)    brew install "$@";;
+  esac
+}
+
 # install the MISSING logical prereqs via PDS_PKGMGR (idempotent). nonzero + guidance if it can't.
 pkg_install(){
   [ -n "${PDS_OS_ID:-}" ] || pds_detect_os; [ -n "${PDS_PKGMGR+x}" ] || pds_detect_pkgmgr

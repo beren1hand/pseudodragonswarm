@@ -51,11 +51,12 @@ fi
 
 virsh dominfo "$DOMAIN" >/dev/null 2>&1 && die "a VM named '$NAME' (domain $DOMAIN) already exists — pick another name or 'pseudodragon vm rm $NAME'"
 
-# 1) host virtualization deps (idempotent)
+# 1) host virtualization deps (idempotent, portable across package managers)
 if ! command -v virt-install >/dev/null 2>&1 || ! command -v cloud-localds >/dev/null 2>&1; then
-  export DEBIAN_FRONTEND=noninteractive
-  run "installing virtualization deps (qemu/libvirt/virtinst)" \
-    apt-get install -y -qq qemu-kvm libvirt-daemon-system libvirt-clients virtinst cloud-image-utils
+  . "$(dirname "$(readlink -f "$0")")/../lib/pkg.sh" 2>/dev/null || true; pds_detect_pkgmgr 2>/dev/null || true
+  _vp="$(pds_virt_pkgs 2>/dev/null)"
+  [ -n "$_vp" ] || die "no libvirt support for this host's package manager (${PDS_PKGMGR:-none}) — the VM target needs a supported Linux host (or macOS+Multipass)"
+  run "installing virtualization stack (${PDS_PKGMGR:-?})" pkg_install_raw $_vp
 fi
 run "starting libvirtd" systemctl enable --now libvirtd
 # ensure the default NAT network is up + autostarts

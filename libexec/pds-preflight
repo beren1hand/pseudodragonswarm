@@ -32,6 +32,11 @@ cmd_perms(){
     echo "      → ask an admin to run:  sudo usermod -aG sudo $INVOKER   (then log out/in)" >&2; hard=1
   fi
   if [ "$TARGET" = vm ]; then
+    if [ "$(uname -s)" = Darwin ]; then
+      warn "macOS host — the VM path uses Multipass, not KVM/libvirt:  brew install --cask multipass"
+      warn "(full macOS VM support is in progress; a macOS 'local' install works today)"
+      return $hard
+    fi
     if [ -e /dev/kvm ]; then ok "/dev/kvm present (hardware virtualization on)"
     else warn "/dev/kvm missing — enable VT-x/AMD-V in BIOS or the VM can't run (or runs slow)"; fi
     local grps; grps=" $(id -nG "$INVOKER" 2>/dev/null) "
