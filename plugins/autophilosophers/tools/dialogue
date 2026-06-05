@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# dialogue — generate a multi-round dialogue between autophilosopher personas and render
+# it as a pretty markdown file. LOCAL (uses `claude -p`, Opus by default); no swarm, no
+# Telegram. Reads each persona from an installed bot brain or this plugin's roles/.
+#
+#   dialogue --who socrates,gautama --topic "..." [--rounds 4] [--model opus] [--out FILE]
+#
+# Generalizes the symposium tool: any set of philosophers, any topic, real back-and-forth.
+set -uo pipefail
+SELF="$(readlink -f "$0")"; PLUGDIR="$(cd "$(dirname "$SELF")/.." && pwd)"
+SWARM_ROOT="${SWARM_ROOT:-/srv/pseudodragon}"
+
+WHO=""; TOPIC=""; ROUNDS=4; MODEL=opus; OUT=""
+while [ $# -gt 0 ]; do case "$1" in
+  --who)    WHO="$2"; shift 2;;
+  --topic)  TOPIC="$2"; shift 2;;
+  --rounds) ROUNDS="$2"; shift 2;;
+  --model)  MODEL="$2"; shift 2;;
+  --out)    OUT="$2"; shift 2;;
+  *) shift;;
+esac; done
+{ [ -n "$WHO" ] && [ -n "$TOPIC" ]; } || { echo 'usage: dialogue --who socrates,gautama --topic "..." [--rounds N] [--model M] [--out FILE]' >&2; exit 1; }
+
+find_claude(){ command -v claude 2>/dev/null && return 0; local d; for d in "$HOME/.local/bin" /usr/local/bin /root/.local/bin; do [ -x "$d/claude" ] && { echo "$d/claude"; return 0; }; done; return 1; }
+CLAUDE="$(find_claude)" || { echo "dialogue: the claude CLI is required" >&2; exit 1; }
+
+IFS=, read -ra PH <<<"$WHO"
+cap(){ printf '%s%s' "$(printf '%s' "${1:0:1}" | tr '[:lower:]' '[:upper:]')" "${1:1}"; }
+persona(){ local p="$1" f; for f in "$SWARM_ROOT/brains/$p/soul.md" "$PLUGDIR/roles/$p/soul.md"; do [ -f "$f" ] && { cat "$f"; return; }; done; echo "You are $(cap "$p"), a philosopher. Speak in character."; }
+
+names=""; for p in "${PH[@]}"; do names="$names, $(cap "$p")"; done; names="${names#, }"
+[ -n "$OUT" ] || OUT="dialogue-$(printf '%s' "$WHO" | tr ',' '-')-$(date +%Y%m%d-%H%M%S).md"
+
+{
+  echo "# A Dialogue on: $TOPIC"
+  echo
+  echo "*${names} in conversation. Generated $(date '+%Y-%m-%d') · model \`$MODEL\` · pseudodragon autophilosophers.*"
+  echo
+  echo "> **The question before them.** $TOPIC"
+  echo
+  echo "---"
+  echo
+} > "$OUT"
+
+echo "Generating a ${ROUNDS}-round dialogue — ${names} on \"$TOPIC\"…" >&2
+transcript="The question before us: $TOPIC"
+turn=0; total=$(( ROUNDS * ${#PH[@]} ))
+for ((r=1; r<=ROUNDS; r++)); do
+  for p in "${PH[@]}"; do
+    turn=$((turn+1)); P="$(cap "$p")"
+    others=""; for q in "${PH[@]}"; do [ "$q" != "$p" ] && others="$others $(cap "$q")"; done; others="${others# }"
+    sys="$(persona "$p")
+
+You are ${P}, in a recorded philosophical dialogue with ${others} on the question: \"${TOPIC}\". Speak ONLY as ${P}, in your own authentic voice, method, and convictions. Engage directly with what the others have just said — agree and deepen, sharpen, or object. Two to four sentences. No stage directions, no narrator, no surrounding quotation marks. Advance the inquiry; do not merely restate."
+    prompt="The dialogue so far:
+
+${transcript}
+
+${P}, your turn. Respond in character:"
+    printf '  · turn %d/%d — %s…\n' "$turn" "$total" "$P" >&2
+    reply="$(timeout 150 "$CLAUDE" -p --model "$MODEL" --append-system-prompt "$sys" "$prompt" 2>/dev/null)"
+    reply="$(printf '%s' "$reply" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    [ -n "$reply" ] || reply="*(no reply — engine error or rate limit)*"
+    { printf '**%s.**  %s\n\n' "$P" "$reply"; } >> "$OUT"
+    transcript="${transcript}
+
+${P}: ${reply}"
+  done
+done
+{ echo "---"; echo; echo "*— end of dialogue —*"; } >> "$OUT"
+echo "$OUT"
