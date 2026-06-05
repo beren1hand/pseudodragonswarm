@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Pre-accept Claude Code onboarding + workspace trust for a bot.
+
+A fresh `claude` session stalls on the welcome/theme picker and then the workspace
+"do you trust this folder?" dialog — fatal for a headless or `--remote-control`
+launch, which has no one to answer. A bot's brain is framework-created and inherently
+trusted, so we pre-accept both (Steve approved auto-trusting the brain, 2026-06-05).
+The trust flag is keyed to the folder Claude runs in (its cwd == the brain), which is
+the subtlety that bit us: trust set for the wrong path does nothing.
+
+usage: pds-seed-claude-onboarding <path-to-.claude.json> <brain-dir> [<brain-dir> ...]
+
+Merges into any existing config (keeps a user-chosen theme; never clobbers unrelated
+keys) and writes atomically.
+"""
+import json
+import os
+import sys
+
+PROJECT_TRUST_KEYS = (
+    "hasTrustDialogAccepted",
+    "hasCompletedProjectOnboarding",
+    "hasClaudeMdExternalIncludesApproved",      # the brain's CLAUDE.md @imports the shared scaffold
+    "hasClaudeMdExternalIncludesWarningShown",
+)
+
+
+def seed(config_path, brains):
+    try:
+        d = json.load(open(config_path)) if os.path.exists(config_path) else {}
+    except (ValueError, OSError):
+        d = {}
+    d.setdefault("hasCompletedOnboarding", True)
+    d.setdefault("theme", "dark")                # only if the user hasn't picked one
+    projects = d.setdefault("projects", {})
+    for brain in brains:
+        entry = projects.setdefault(brain, {})
+        for k in PROJECT_TRUST_KEYS:
+            entry[k] = True
+    parent = os.path.dirname(config_path) or "."
+    os.makedirs(parent, exist_ok=True)
+    tmp = config_path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f, indent=2)
+    os.replace(tmp, config_path)                 # atomic
+    return d
+
+
+def main(argv):
+    if len(argv) < 3:
+        sys.exit("usage: pds-seed-claude-onboarding <.claude.json> <brain-dir> [...]")
+    seed(argv[1], argv[2:])
+
+
+if __name__ == "__main__":
+    main(sys.argv)

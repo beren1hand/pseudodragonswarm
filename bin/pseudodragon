@@ -251,6 +251,9 @@ EOF
     cat > "$ccd/settings.json" <<'JSON'
 { "permissions": { "deny": ["Bash","Edit","Write","WebFetch","WebSearch"] } }
 JSON
+    # Pre-accept onboarding + trust for the brain so `remote`/headless launches don't
+    # stall on the welcome/theme/trust prompts (the brain is framework-created).
+    python3 "$PDS_PREFIX/libexec/pds-seed-claude-onboarding" "$ccd/.claude.json" "$brain" 2>/dev/null || true
   fi
   pds_stamp_claude_md "$brain" "$Name" "$role"      # native-embed shared scaffold + canon
   pds_scaffold_palace "$brain" "$Name"              # the bot's own walkable memory
@@ -728,6 +731,10 @@ cmd_remote(){
     chown "$user:$GROUP" "$brain/CLAUDE.md" 2>/dev/null || true
     chmod 0644 "$brain/CLAUDE.md" 2>/dev/null || true
   fi
+  # Idempotent: ensure onboarding + brain-trust are pre-accepted (covers bots scaffolded
+  # before this was the default), so the session doesn't stall on the welcome/trust dialog.
+  python3 "$PDS_PREFIX/libexec/pds-seed-claude-onboarding" "$ccd/.claude.json" "$brain" 2>/dev/null || true
+  chown "$user:$GROUP" "$ccd/.claude.json" 2>/dev/null || true
   echo ">> '$bot' is going live as a Claude remote-control session."
   echo "   • reach it in your Claude app (claude.ai/code), bot name: $bot"
   echo "   • detach & leave it running: Ctrl-b then d    • stop: type 'exit'"
