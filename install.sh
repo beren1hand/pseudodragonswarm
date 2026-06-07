@@ -134,17 +134,17 @@ run "installing framework → $DEST" bash -c '
   chmod -R u=rwX,go=rX "'"$DEST"'"
   chmod 0755 "'"$DEST"'"/bin/* "'"$DEST"'"/lib/engine/* "'"$DEST"'"/lib/secrets/* "'"$DEST"'"/plugins/*/tools/* 2>/dev/null || true
   find "'"$DEST"'"/libexec -type f -exec chmod 0755 {} + 2>/dev/null || true
-  ln -sf "'"$DEST"'"/bin/pseudodragon /usr/local/bin/pseudodragon'
-run "initializing swarm (pseudodragon init)" env \
+  ln -sf "'"$DEST"'"/bin/pds /usr/local/bin/pds; ln -sf "'"$DEST"'"/bin/pds /usr/local/bin/pseudodragon'
+run "initializing swarm (pds init)" env \
   ENGINE="$ENGINE" OLLAMA_MODEL="$OLLAMA_MODEL" CLAUDE_MODEL="$CLAUDE_MODEL" CODEX_MODEL="$CODEX_MODEL" \
-  SECRETS_BACKEND="${SECRETS_BACKEND:-pass}" BANDED="${BANDED:-0}" "$DEST/bin/pseudodragon" init
+  SECRETS_BACKEND="${SECRETS_BACKEND:-pass}" BANDED="${BANDED:-0}" "$DEST/bin/pds" init
 
 if [ "$WIZARD" != 1 ]; then
 cat <<EOF
 
 Done (engine: $ENGINE). Next:
-  sudo pseudodragon init-defaults     # hephaestus + the default roster
-  sudo pseudodragon doctor
-  pseudodragon say hephaestus "hello"
+  sudo pds init-defaults     # hephaestus + the default roster
+  sudo pds doctor
+  pds say hephaestus "hello"
 EOF
 fi

@@ -74,4 +74,4 @@ cat > "$MANIFEST" <<EOF
   "base_sha256": "$(sha256sum "$BASE" | awk '{print $1}')", "method": "boot-snapshot" }
 EOF
 ok "golden image baked: $GOLDEN"
-ok "now 'pseudodragon vm create --engine $ENGINE <name>' clones it — no reinstall."
+ok "now 'pds vm create --engine $ENGINE <name>' clones it — no reinstall."

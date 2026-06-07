@@ -49,7 +49,7 @@ if [ -n "$ENGINE" ] && [ "${PDS_NO_GOLDEN:-0}" != 1 ] && [ -f "$IMG_DIR/golden-$
   GOLDEN="$IMG_DIR/golden-$ENGINE-$RELEASE.qcow2"
 fi
 
-virsh dominfo "$DOMAIN" >/dev/null 2>&1 && die "a VM named '$NAME' (domain $DOMAIN) already exists — pick another name or 'pseudodragon vm rm $NAME'"
+virsh dominfo "$DOMAIN" >/dev/null 2>&1 && die "a VM named '$NAME' (domain $DOMAIN) already exists — pick another name or 'pds vm rm $NAME'"
 
 # 1) host virtualization deps (idempotent, portable across package managers)
 if ! command -v virt-install >/dev/null 2>&1 || ! command -v cloud-localds >/dev/null 2>&1; then
@@ -148,7 +148,7 @@ done
 [ -n "${PDS_TIMING:-}" ] && printf '%s\t%s\t%s\n' "$_tw0" "$(date +%s%3N)" "cloud-init first boot + ssh wait" >> "$PDS_TIMING" 2>/dev/null
 printf '\r  %s✓%s VM up at %s\033[K\n' "$G" "$Z" "$IP" >&2
 
-# 8) record state for the `pseudodragon vm` manager
+# 8) record state for the `pds vm` manager
 cat > "$VM_DIR/vm.conf" <<EOF
 NAME=$NAME
 DOMAIN=$DOMAIN
@@ -161,5 +161,5 @@ GOLDEN=${GOLDEN:+1}
 KEY=$VM_DIR/id_ed25519
 IP=$IP
 EOF
-ok "VM '$NAME' provisioned (domain $DOMAIN, $IP). reach it: pseudodragon vm ssh $NAME"
+ok "VM '$NAME' provisioned (domain $DOMAIN, $IP). reach it: pds vm ssh $NAME"
 echo "$IP"   # stdout: the IP, for callers that capture it

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pds-telegram — bridge Telegram <-> pseudodragon bots. Each enabled bot has its
+"""pds-telegram — bridge Telegram <-> pds bots. Each enabled bot has its
 own Telegram identity (its own BotFather token). stdlib only.
 
 Runs as root so it can read tokens from `pass` (no plaintext token on disk).
@@ -8,7 +8,7 @@ reply_to=cli:tg-B-C-ts. The bot replies via the normal responses/ mechanism;
 we pick that up and sendMessage it back to C. So the core bot loop is unchanged.
 
 Config: /etc/pseudodragon/telegram.conf = one enabled bot name per line.
-Token:  pass entry  telegram/<bot>  (set via `pseudodragon telegram add`).
+Token:  pass entry  telegram/<bot>  (set via `pds telegram add`).
 """
 import glob, json, os, secrets, subprocess, threading, time, urllib.parse, urllib.request
 

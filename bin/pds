@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pseudodragon — the swarm CLI. Self-locating; sources lib/pdlib.sh.
+# pds — the swarm CLI (alias: pseudodragon). Self-locating; sources lib/pdlib.sh.
 set -uo pipefail
 
 PDS_PREFIX="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
@@ -9,7 +9,7 @@ export PDS_PREFIX
 pds_load_config
 
 pds_systemctl(){ if pds_is_root; then systemctl "$@"; else sudo systemctl "$@"; fi; }
-die(){ echo "pseudodragon: $*" >&2; exit 1; }
+die(){ echo "pds: $*" >&2; exit 1; }
 cap(){ printf '%s%s' "$(printf '%s' "${1:0:1}" | tr '[:lower:]' '[:upper:]')" "${1:1}"; }
 
 # ---------------------------------------------------------------- init
@@ -83,7 +83,7 @@ GPG
   systemctl enable --now pds-nexus.service >/dev/null 2>&1 && echo "   nexus started"
 
   if [ "$ENGINE" = claude ]; then
-    echo ">> engine=claude (per-bot auth): after each bot is created, run  sudo pseudodragon auth <bot>"
+    echo ">> engine=claude (per-bot auth): after each bot is created, run  sudo pds auth <bot>"
   fi
   if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
     usermod -aG "$GROUP" "$SUDO_USER" && echo ">> added $SUDO_USER to group $GROUP (re-login to take effect)"
@@ -99,8 +99,8 @@ EOF
     install -m 0644 "$PDS_PREFIX/share/CLAUDE.md" /usr/share/pseudodragon/CLAUDE.md
     echo ">> shared scaffold -> /usr/share/pseudodragon/CLAUDE.md"
   fi
-  ln -sf "$PDS_PREFIX/bin/pseudodragon" /usr/local/bin/pseudodragon
-  echo ">> init complete. Next: pseudodragon new-bot <name> <role>  (or scaffold the defaults)"
+  ln -sf "$PDS_PREFIX/bin/pds" /usr/local/bin/pds; ln -sf "$PDS_PREFIX/bin/pds" /usr/local/bin/pseudodragon
+  echo ">> init complete. Next: pds new-bot <name> <role>  (or scaffold the defaults)"
 }
 
 # scaffold the four default bots
@@ -294,11 +294,11 @@ EOF
   pds_register_bot "$name" "$role" "$user" "$plugin"
   if [ "$private" = 1 ]; then                          # persistent marker so rm-bot always WIPES this one
     mkdir -p "$SWARM_ROOT/state/private"; : > "$SWARM_ROOT/state/private/$name"
-    echo ">> 🔒 private bot: RAM enclave (tmpfs), 2700, no bot-mail. Destroy with:  pseudodragon rm-bot $name"
+    echo ">> 🔒 private bot: RAM enclave (tmpfs), 2700, no bot-mail. Destroy with:  pds rm-bot $name"
   fi
   pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 \
     && echo ">> pds-bot@$name started" || echo ">> WARN: could not start pds-bot@$name"
-  [ "$eng" = claude ] && echo ">> claude bot — authenticate it:  sudo pseudodragon auth $name"
+  [ "$eng" = claude ] && echo ">> claude bot — authenticate it:  sudo pds auth $name"
   if [ "$role" = security ]; then                   # the watchman: hourly sweep + a narrow verdict grant
     # The sweep runs AS this bot (whatever its friendly name) — stamp its real user
     # into the unit + the verdict grant, so it works for any bare-named security bot.
@@ -367,7 +367,7 @@ cmd_svc(){
 # ---------------------------------------------------------------- say (send + await reply)
 cmd_say(){
   local bot="${1:?usage: say <bot> \"message\"}"; shift; local body="$*"
-  pds_bot_known "$bot" || die "unknown bot '$bot' (see: pseudodragon bots)"
+  pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
   local id; id="$(date +%s)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
   pds_msg_write cli "$bot" "" "cli:$id" "" "$body" >/dev/null
   local reply="$SWARM_ROOT/comms/responses/$id.reply" i=0
@@ -376,7 +376,7 @@ cmd_say(){
     if [ -f "$reply" ]; then echo; echo "--- $bot ---"; cat "$reply"; return 0; fi
     printf '.'; sleep 1; i=$((i+1))
   done
-  echo; die "timed out waiting for $bot (is its service running? pseudodragon logs $bot)"
+  echo; die "timed out waiting for $bot (is its service running? pds logs $bot)"
 }
 
 # ---------------------------------------------------------------- msg (bot-mail)
@@ -443,7 +443,7 @@ PY
 cmd_doctor(){
   local fail=0
   chk(){ if eval "$2" >/dev/null 2>&1; then printf '  [ ok ] %s\n' "$1"; else printf '  [FAIL] %s\n' "$1"; fail=1; fi; }
-  echo "pseudodragon doctor:"
+  echo "pds doctor:"
   chk "group $GROUP exists"            "getent group $GROUP"
   chk "swarm root $SWARM_ROOT"         "test -d $SWARM_ROOT/brains"
   chk "config $PDS_CONF"                "test -f $PDS_CONF"
@@ -472,7 +472,7 @@ cmd_logs(){ local bot="${1:?usage: logs <bot>}"; tail -n "${2:-40}" "$(pds_brain
 cmd_auth(){
   pds_need_root auth
   local bot="${1:?usage: auth <bot>}"
-  pds_bot_known "$bot" || die "unknown bot '$bot' (see: pseudodragon bots)"
+  pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
   local user brain home ccd eng
   user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"; user="${user:-$(pds_user "$bot")}"
   brain="$(pds_brain "$bot")"
@@ -486,7 +486,7 @@ cmd_auth(){
     echo ">> Codex device-auth as $user (CODEX_HOME: $cxh)."
     echo "   A short code + URL will appear — approve it on any device, then it finishes on its own."
     sudo -u "$user" env HOME="$home" CODEX_HOME="$cxh" codex login --device-auth || true
-    echo ">> Auth done. Apply it:  pseudodragon restart $bot"
+    echo ">> Auth done. Apply it:  pds restart $bot"
     return
   fi
   command -v claude >/dev/null 2>&1 || die "claude not installed (install Claude Code first)"
@@ -494,7 +494,7 @@ cmd_auth(){
   echo ">> Launching Claude Code as $user (config: $ccd). Run /login, finish OAuth, then exit (Ctrl-D)."
   [ "$user" != "$(pds_user "$bot")" ] && echo "   shared account '$user' — this one login covers ALL its bots."
   sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" claude || true
-  echo ">> Auth done. Apply it:  pseudodragon restart $bot"
+  echo ">> Auth done. Apply it:  pds restart $bot"
 }
 
 cmd_auth_status(){
@@ -548,7 +548,7 @@ _bot_engine(){
 
 _distribute_keytab(){   # fan the master cred out to every claude bot, sealed
   local cred="$PDS_KEYTAB/.credentials.json" n=0 b _r user _x
-  [ -f "$cred" ] || die "no master credential at $cred (run: pseudodragon auth --all)"
+  [ -f "$cred" ] || die "no master credential at $cred (run: pds auth --all)"
   while IFS=$'\t' read -r b _r user _x; do
     [ -n "$b" ] || continue
     [ "$(_bot_engine "$b")" = claude ] || continue
@@ -571,7 +571,7 @@ set -e
 KT="${PDS_KEYTAB:-/etc/pseudodragon/keytab}"
 HOME="$KT" CLAUDE_CONFIG_DIR="$KT/.claude" timeout 90 claude -p "ok" >/dev/null 2>&1 || true
 [ -f "$KT/.claude/.credentials.json" ] && install -m 600 "$KT/.claude/.credentials.json" "$KT/.credentials.json"
-exec pseudodragon auth --redistribute
+exec pds auth --redistribute
 RENEW
   chmod 755 /usr/local/bin/pds-keytab-renew
   cat > /etc/systemd/system/pds-keytab-renew.service <<EOF
@@ -638,7 +638,7 @@ cmd_auth_all(){
   chmod 600 "$cred"
   _distribute_keytab
   _install_keytab_renew
-  echo ">> one login, whole forge lit. status:  pseudodragon auth-status"
+  echo ">> one login, whole forge lit. status:  pds auth-status"
 }
 
 
@@ -651,7 +651,7 @@ cmd_telegram(){
     add)
       local bot="${1:-}" token="${2:-}"
       [ -n "$bot" ] && [ -n "$token" ] || die "usage: telegram add <bot> <botfather-token>"
-      [ "$bot" = council ] || pds_bot_known "$bot" || die "unknown bot '$bot' (see: pseudodragon bots)"
+      [ "$bot" = council ] || pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
       case "$bot" in *-*) die "telegram bot names must not contain '-' (use '_')";; esac
       secret_set "telegram/$bot" "$token" || die "could not store token in pass"
       touch "$TG_LIST"; grep -qx "$bot" "$TG_LIST" 2>/dev/null || echo "$bot" >> "$TG_LIST"
@@ -699,11 +699,11 @@ cmd_freedom(){
     case "$tier" in
       advisor) rm -f "$sf"; echo "   $b ($user): advisor — no sudo";;
       operator)
-        printf '# pseudodragon freedom=operator for %s\n%s ALL=(root) NOPASSWD: /usr/bin/systemctl, /usr/bin/journalctl, /usr/bin/apt-get, /usr/bin/apt, /usr/local/bin/pseudodragon\n' "$b" "$user" > "$sf.tmp"
+        printf '# pds freedom=operator for %s\n%s ALL=(root) NOPASSWD: /usr/bin/systemctl, /usr/bin/journalctl, /usr/bin/apt-get, /usr/bin/apt, /usr/local/bin/pds, /usr/local/bin/pseudodragon\n' "$b" "$user" > "$sf.tmp"
         chmod 0440 "$sf.tmp"
         visudo -cf "$sf.tmp" >/dev/null 2>&1 && { mv -f "$sf.tmp" "$sf"; echo "   $b ($user): operator — targeted sudo (systemctl/journalctl/apt/pseudodragon)"; } || { rm -f "$sf.tmp"; die "sudoers validation failed for $b"; };;
       artificer)
-        printf '# pseudodragon freedom=artificer for %s\n%s ALL=(ALL) NOPASSWD: ALL\n' "$b" "$user" > "$sf.tmp"
+        printf '# pds freedom=artificer for %s\n%s ALL=(ALL) NOPASSWD: ALL\n' "$b" "$user" > "$sf.tmp"
         chmod 0440 "$sf.tmp"
         visudo -cf "$sf.tmp" >/dev/null 2>&1 && { mv -f "$sf.tmp" "$sf"; echo "   $b ($user): artificer — full sudo"; } || { rm -f "$sf.tmp"; die "sudoers validation failed for $b"; };;
     esac
@@ -723,17 +723,17 @@ cmd_freedom(){
 
 # remote <bot> — launch a bot as a live `claude --remote-control` session in tmux,
 # reachable through the Claude app. The 3rd talk path (alongside say + telegram).
-# Needs the claude engine + a one-time shared login (pseudodragon auth <bot>).
+# Needs the claude engine + a one-time shared login (pds auth <bot>).
 cmd_remote(){
   pds_need_root remote
   local bot="${1:-}"; [ -n "$bot" ] || die "usage: remote <bot>   (live Claude session, reachable in the Claude app)"
-  pds_bot_known "$bot" || die "unknown bot '$bot' (see: pseudodragon bots)"
+  pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
   command -v claude >/dev/null 2>&1 || die "the remote-control channel needs the claude engine (claude is not installed)"
   local user brain home ccd
   user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"; user="${user:-$(pds_user "$bot")}"
   brain="$(pds_brain "$bot")"
   if [ "$user" = "$(pds_user "$bot")" ]; then home="$brain"; ccd="$brain/.claude"; else home="$SWARM_ROOT/.shared/$user"; ccd="$home/.claude"; fi
-  [ -d "$ccd" ] || die "bot '$bot' isn't authenticated yet — run:  sudo pseudodragon auth $bot"
+  [ -d "$ccd" ] || die "bot '$bot' isn't authenticated yet — run:  sudo pds auth $bot"
   # Persona loads natively from the bot's CLAUDE.md (shared scaffold @import + canon).
   # Ensure it exists for bots scaffolded before this became the default; never
   # overwrite an existing one (that would be a write into prompt-embedded state).
@@ -757,10 +757,10 @@ cmd_remote(){
 cmd_audit(){
   if [ "${1:-}" = run ]; then pds_need_root "audit run"; "$PDS_PREFIX/libexec/pds-security-sweep" --now; return $?; fi
   local rep="$SWARM_ROOT/state/audit/latest.txt"
-  [ -f "$rep" ] && cat "$rep" || echo "no security audit yet — the security bot runs hourly (force one: sudo pseudodragon audit run)"
+  [ -f "$rep" ] && cat "$rep" || echo "no security audit yet — the security bot runs hourly (force one: sudo pds audit run)"
 }
 
-usage(){ cat <<EOF
+usage(){ cat <<'EOF'
 Pseudodragon Swarm — self-hosted AI agents, the Unix way
   init                      set up the swarm (root): group, dirs, secrets, nexus, systemd
   init-defaults             create the 4 default bots (hephaestus sysassist conductor assistant)
@@ -784,7 +784,7 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
                             (/seated /seat /unseat /only /clear /max /help; slash optional)
   forge setup [--members a,b,c] [--service]    install the IRC bus (ngircd) + optional daemon unit
   forge [--once "<topic>" --laps N --members a,b,c] | (no args = IRC daemon on #forge)
-                            reliable bot-to-bot round-robin over {OVER} + an \$N-lap budget
+                            reliable bot-to-bot round-robin over {OVER} + an $N-lap budget
   freedom <advisor|operator|artificer> [bot]   set a sysadmin bot's OS power (root)
   audit [run]               show the latest security sweep (run = force one, root)
   plugin add <dir> | plugin list
@@ -797,7 +797,7 @@ EOF
 }
 
 # ---------------------------------------------------------------- vm (named libvirt VMs)
-_vm_conf(){ local f="/var/lib/pseudodragon/vm/$1/vm.conf"; [ -f "$f" ] || die "no VM named '$1' (see: pseudodragon vm list)"; . "$f"; }
+_vm_conf(){ local f="/var/lib/pseudodragon/vm/$1/vm.conf"; [ -f "$f" ] || die "no VM named '$1' (see: pds vm list)"; . "$f"; }
 _vm_ip(){ virsh -q domifaddr "$1" --source lease 2>/dev/null | grep -oE '192\.168\.122\.[0-9]+' | head -1; }
 cmd_vm(){
   local sub="${1:-list}"; shift || true
@@ -820,7 +820,7 @@ cmd_vm(){
             virsh destroy "$DOMAIN" 2>/dev/null || true; virsh undefine "$DOMAIN" --nvram 2>/dev/null || virsh undefine "$DOMAIN" 2>/dev/null || true
             mv "/var/lib/pseudodragon/vm/$n" "/var/lib/pseudodragon/vm/.removed-$n-$(date +%s)" 2>/dev/null || true
             echo ">> VM '$n' destroyed; its disk dir archived (move-don't-delete).";;
-    *) die "usage: pseudodragon vm {create <name> [--ram MB --vcpus N --disk GB]|list|ssh <name> [cmd]|ip <name>|start|stop|console|rm <name>}";;
+    *) die "usage: pds vm {create <name> [--ram MB --vcpus N --disk GB]|list|ssh <name> [cmd]|ip <name>|start|stop|console|rm <name>}";;
   esac
 }
 

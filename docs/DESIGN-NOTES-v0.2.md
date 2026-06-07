@@ -152,7 +152,7 @@ user.*
 ## (d) Auth
 
 **WAS** — Two unsatisfying shapes. For the Claude engine, v0 leaned toward a
-**per-bot login** (`pseudodragon auth <bot>` — "log a claude bot in, one-time
+**per-bot login** (`pds auth <bot>` — "log a claude bot in, one-time
 OAuth"), i.e. one OAuth dance per bot. Earlier household practice instead leaned
 on a **shared config dir** so multiple bots could share one credential by reading
 the same files. The first doesn't scale (N logins for N bots); the second leaks
@@ -173,7 +173,7 @@ the *per-bot isolation* of separate logins, and keeps both, by borrowing the
 oldest proven answer to "one credential, many principals": Kerberos's keytab,
 distributing sealed, per-identity copies rather than a shared blob. One human
 login; N sealed copies the kernel keeps separated; a timer that re-fans on
-renewal. *Proven in the VM this session: `pseudodragon auth --all` mechanically
+renewal. *Proven in the VM this session: `pds auth --all` mechanically
 verified, producing sealed `pds-sage:600` copies.*
 
 ---

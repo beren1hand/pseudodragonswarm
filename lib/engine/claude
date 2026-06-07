@@ -25,4 +25,4 @@ args=(-p)
 [ -n "$CLAUDE_MODEL" ] && args+=(--model "$CLAUDE_MODEL")
 [ -n "$system" ] && args+=(--append-system-prompt "$system")
 timeout 150 claude "${args[@]}" "$prompt" 2>/dev/null \
-  || echo "[claude engine: not authenticated yet — run 'sudo pseudodragon auth <thisbot>' then restart it]"
+  || echo "[claude engine: not authenticated yet — run 'sudo pds auth <thisbot>' then restart it]"

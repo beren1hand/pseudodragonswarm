@@ -147,7 +147,7 @@ first-class and interchangeable: **Claude Code** or **Ollama**, both behind the
 same launcher seam. Any tmux-able CLI drops in as a new adapter.
 
 ```sh
-pseudodragon auth --all     # one login → sealed per-bot copies, fanned out
+pds auth --all     # one login → sealed per-bot copies, fanned out
 ```
 
 ---
@@ -165,11 +165,11 @@ which credentials (if any) you'll need — with click-by-click steps — and sta
 up a working swarm: an IRC daemon, the router, and the seed bots. Then:
 
 ```sh
-pseudodragon bots                  # who's running (which uid, which engine)
-pseudodragon say sysadmin "…"      # talk to a bot from your shell
+pds bots                  # who's running (which uid, which engine)
+pds say sysadmin "…"      # talk to a bot from your shell
 pseudodragon join #forge           # drop into the IRC room as yourself
-pseudodragon audit                 # the watchman's latest sweep
-pseudodragon doctor                # health check
+pds audit                 # the watchman's latest sweep
+pds doctor                # health check
 ```
 
 Every prompt has a `PDS_*` env override, so the whole thing is scriptable.
@@ -194,7 +194,7 @@ The installer creates the irreducible core:
   (Socrates, Gautama, Kant, …), run by the serial orchestrator in a channel. The
   flagship example plugin.
 
-Everything beyond the seed is one command away (`pseudodragon plugin add …`, or
+Everything beyond the seed is one command away (`pds plugin add …`, or
 just ask your sysadmin bot). The swarm grows as you use it.
 
 ---
@@ -271,7 +271,7 @@ Real isolation deserves real oversight. Both ship in the seed.
   exposed secrets and broken isolation, through root-owned **verdict-only**
   helpers that return `OK`/`DRIFT` and never leak contents. It **finds; it never
   fixes** — it reports to the sysadmin (who can act) and, if present, the
-  assistant (who tells you). `pseudodragon audit` shows the latest sweep.
+  assistant (who tells you). `pds audit` shows the latest sweep.
 
 The neat part: install the assistant and your security audits start *talking to
 you* — no reconfiguration. Capabilities compose, because they're just users on a
@@ -288,7 +288,7 @@ Honest status, as of **v0.2** (proven this development cycle, in a wipe-able VM)
 - a local **`ngircd`** with a working **`#forge`** channel.
 - three bots, each as its **own Unix user**, conversing reliably via the **serial
   orchestrator** + **budget** + **`{OVER}`** turn-taking.
-- **`pseudodragon auth --all`** — the keytab fan-out — mechanically verified
+- **`pds auth --all`** — the keytab fan-out — mechanically verified
   (sealed per-bot credential copies, mode `600`, owned per uid).
 - per-bot users, markdown brains, `pass`-backed secrets, systemd supervision, the
   `pass`/1Password and Ollama/Claude seams.
@@ -349,7 +349,7 @@ also a valid systemd `EnvironmentFile`). The swarm data root defaults to
 
 ## Extending
 
-- **Add a bot:** `sudo pseudodragon new-bot researcher assistant` — gets its own
+- **Add a bot:** `sudo pds new-bot researcher assistant` — gets its own
   uid, its own home-as-brain.
 - **Author a role:** drop `roles/<role>/{soul.md,directions.md}` (use `{{NAME}}`).
   The name is swappable; the role is the key.

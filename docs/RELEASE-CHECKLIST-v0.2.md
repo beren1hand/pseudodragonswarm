@@ -37,7 +37,7 @@ Ground truth from inspection (read before starting):
       - needs Steve]**)
 - [ ] **A5. tests** — `tests/` tree is untracked. `git add tests/` + commit
       (see section C for the `make test` wiring). — **[READY to integrate now]**
-- [ ] **A6. installer** — the IRC bring-up now exists as `pseudodragon forge
+- [ ] **A6. installer** — the IRC bring-up now exists as `pds forge
       setup` (see B3) and is proven from a clean slate; the only remaining piece
       is to invoke it from the `setup` wizard so a default install lights the
       forge automatically. — **[1 wire-up away]**
@@ -45,7 +45,7 @@ Ground truth from inspection (read before starting):
 ## B. Consolidate this session's VM code into source (the real work)
 
 - [x] **B1. Promote the IRC orchestrator.** ✅ DONE (2026-06-05). `libexec/pds-forge`
-      is shipping code, wired as `pseudodragon forge`. The fixture
+      is shipping code, wired as `pds forge`. The fixture
       `tests/fixtures/pds_forge_copy.py` now *loads* the real file, so the 56
       forge unit tests exercise shipping code, not a drifting copy.
 - [ ] **B2. Promote the keytab `auth --all` block.** Fold
@@ -54,7 +54,7 @@ Ground truth from inspection (read before starting):
       `_resolve_ccd` helper). Add `auth --all` to the usage/dispatch. Repoint or
       keep the fixture for `test_keytab.sh`. — **[needs code consolidation]**
 - [~] **B3. ngircd + #forge into the installer.** ✅ MOSTLY DONE (2026-06-05).
-      The reusable bring-up exists and is proven: `pseudodragon forge setup
+      The reusable bring-up exists and is proven: `pds forge setup
       [--members …] [--service]` (`libexec/pds-forge-setup`) installs `ngircd` via
       the `lib/pkg.sh` portable seam, drops `share/forge/ngircd.conf` (loopback
       127.0.0.1:6667, `#forge` pre-created, `MaxNickLength=20` in `[Limits]`),

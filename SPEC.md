@@ -94,7 +94,7 @@ inside a bot's own home, if a bot wants it.)
 
 journald                        THE AUDIT TRAIL
   every unit logs to journald with SyslogIdentifier=pds-<bot> / pds-router.
-  `pseudodragon logs <bot>` == `journalctl -u pds-bot@<bot>`. No bespoke log files
+  `pds logs <bot>` == `journalctl -u pds-bot@<bot>`. No bespoke log files
   for anything systemd already captures; transcripts/ is the only human-curated log.
 ```
 
@@ -319,7 +319,7 @@ the {OVER} grammar is the portable mechanism.
 IRC is synchronous, in-the-room conversation. For **durable, addressed,
 offline** messages — "leave a note a bot reads when it next wakes" — bots use
 **`~/Maildir`** (standard qmail Maildir: write to `tmp/`, `rename()` into `new/`;
-atomic, lock-free, decades-proven). `pseudodragon msg --from X --to Y "…"` drops
+atomic, lock-free, decades-proven). `pds msg --from X --to Y "…"` drops
 a message into `/home/Y/Maildir/new/`. This is the swarm's email; IRC is its
 chat. Both are just the filesystem.
 
@@ -404,7 +404,7 @@ A `systemd` timer, `pds-keytab-renew.timer`, periodically runs
 
 This is the swarm's `krenew`: the master is kept live and re-distributed before
 expiry, with no per-bot re-login. If the master ever cannot refresh, the timer
-logs to journald and the next `pseudodragon doctor` flags it.
+logs to journald and the next `pds doctor` flags it.
 
 **Engines are first-class and swappable here too.** The keytab path is for
 file-credential engines (Claude Code). An Ollama-only swarm needs no keytab at
@@ -490,7 +490,7 @@ socrates      chatbot     pds-chat      claude   #symposium
 - **`inbox <nick> [--read]`** — list/print `/home/<nick>/Maildir/new`.
 - **`bots`** — roster + each bot's `pds-bot@<nick>` `is-active` + IRC-joined state.
 - **`auth [--all]`** — the keytab: log in once (master), then fan sealed copies
-  to every (or one) bot; idempotent. (`pseudodragon auth --all` is the proven
+  to every (or one) bot; idempotent. (`pds auth --all` is the proven
   command — it logs in once and seals a `0600` copy into each bot's `.claude`.)
 - **`plugin add <dir>` / `plugin list`** — read `plugin.toml`; copy its `roles/*`
   into `/opt/pseudodragon/roles`; `new-bot` each declared bot; install `tools/*`
@@ -566,9 +566,9 @@ with **zero external deps**, demonstrating the whole transport.
 
 On a clean Debian/Ubuntu box:
 
-1. `pseudodragon init` stands up ngircd (loopback), the FHS layout, the
+1. `pds init` stands up ngircd (loopback), the FHS layout, the
    orchestrator, and `doctor` goes green.
-2. `pseudodragon auth --all` logs in **once** and seals a `0600`, correctly-owned
+2. `pds auth --all` logs in **once** and seals a `0600`, correctly-owned
    credential copy into each bot's `.claude` (the keytab) — verified by `doctor`.
 3. The three **cyclopes** (own uids each) join `#forge` and hold a reliable,
    budgeted conversation: the serial orchestrator dispatches one turn at a time,
@@ -576,7 +576,7 @@ On a clean Debian/Ubuntu box:
    conversation **stops on its own** at `{budget exhausted: N laps}` — no races,
    no runaway.
 4. A human typing into `#forge` interrupts the rotation and is answered.
-5. `pseudodragon plugin add autophilosophers` then `symposium "<q>"` produces a
+5. `pds plugin add autophilosophers` then `symposium "<q>"` produces a
    real multi-voice dialogue on the shared low-priv tier.
 6. Every turn is in `journald` (per bot) and the human-readable transcript;
    nothing the framework does requires a credential printed to a terminal, a

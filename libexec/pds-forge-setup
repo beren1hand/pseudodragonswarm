@@ -5,7 +5,7 @@
 # idempotent command, so the forge is durable Unix state that survives a reboot —
 # not a thing that worked once in a test VM.
 #
-#   pseudodragon forge setup [--members a,b,c] [--service] [--channel '#forge']
+#   pds forge setup [--members a,b,c] [--service] [--channel '#forge']
 #
 #   --members   write the roster to /etc/pseudodragon/forge.env (the daemon reads it)
 #   --service   install + enable a systemd unit so the daemon runs at boot
@@ -77,7 +77,7 @@ if [ "$WANT_SERVICE" = 1 ]; then
   if ! command -v systemctl >/dev/null 2>&1; then
     echo "forge setup: --service needs systemd; skipping unit install." >&2
   else
-    PDSBIN="$(command -v pseudodragon || echo /usr/local/bin/pseudodragon)"
+    PDSBIN="$(command -v pds || echo /usr/local/bin/pds)"
     echo ">> forge: installing systemd unit (ExecStart=$PDSBIN forge)"
     sed "s|@PDSBIN@|$PDSBIN|g" "$PDS_PREFIX/share/forge/pseudodragon-forge.service" \
       | sudo_ tee /etc/systemd/system/pseudodragon-forge.service >/dev/null

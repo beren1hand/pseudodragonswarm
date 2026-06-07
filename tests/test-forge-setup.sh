@@ -15,8 +15,8 @@ echo "== forge setup artifacts =="
 
 # 1) setup script and dispatch parse as bash
 bash -n "$SETUP" 2>/dev/null && ok "pds-forge-setup is valid bash" || no "pds-forge-setup syntax"
-bash -n "$ROOT/bin/pseudodragon" 2>/dev/null && ok "bin/pseudodragon is valid bash" || no "bin/pseudodragon syntax"
-grep -q 'forge setup' "$ROOT/bin/pseudodragon" && ok "forge setup is dispatched" || no "forge setup not wired in dispatch"
+bash -n "$ROOT/bin/pds" 2>/dev/null && ok "bin/pds is valid bash" || no "bin/pds syntax"
+grep -q 'forge setup' "$ROOT/bin/pds" && ok "forge setup is dispatched" || no "forge setup not wired in dispatch"
 
 # 2) ngircd.conf: MaxNickLength must live under [Limits], be >= 11, loopback listen
 # match the ASSIGNMENT line only (not the explanatory comment, which also names the key)

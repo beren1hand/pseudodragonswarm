@@ -24,7 +24,7 @@ Security.)
 - **Framework (target):** FHS layout — `/srv/pseudodragon/{brains,comms,reference,
   state}`, one Unix user per bot, shared scaffold at `/usr/share/pseudodragon/
   CLAUDE.md`, framework at `/opt/pseudodragon`. Driven by `pseudodragon`.
-- **VM (staging):** a named libvirt VM (`pseudodragon vm create <name>`) running
+- **VM (staging):** a named libvirt VM (`pds vm create <name>`) running
   the framework install — the rehearsal + backup before we touch the Lair host.
 
 ---
@@ -43,10 +43,10 @@ Security.)
 
 ## Phase 1 — Stand up the framework swarm in a fresh VM
 
-- [ ] `pseudodragon vm create lairstage` (or run `./setup`, target = VM, name it).
+- [ ] `pds vm create lairstage` (or run `./setup`, target = VM, name it).
 - [ ] In the VM: install framework, engine = claude, `init-defaults`
       (sysadmin bot is **hephaestus**), then `auth --all`.
-- [ ] Confirm: `pseudodragon doctor` green; a bot answers `pseudodragon say
+- [ ] Confirm: `pds doctor` green; a bot answers `pds say
       hephaestus "hello"`; the shared scaffold is at `/usr/share/pseudodragon/
       CLAUDE.md`; each bot home has `CLAUDE.md` (with the scaffold `@import`) +
       `MindPalace/`.

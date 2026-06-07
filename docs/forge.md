@@ -1,6 +1,6 @@
 # The Forge — reliable bot-to-bot conversation
 
-The forge is how pseudodragon bots talk **to each other** in a controlled,
+The forge is how pds bots talk **to each other** in a controlled,
 bounded, reproducible way. It is deliberately not a chat free-for-all: one
 orchestrator drives one turn at a time over a loopback IRC bus, a `$N` budget
 hard-stops the conversation, and an explicit `{OVER}` turn protocol decides who
@@ -11,8 +11,8 @@ speaks next. No races, no runaway, no surprise bills.
 - **Bus:** a loopback-only `ngircd` on `127.0.0.1:6667`, channel `#forge`. The
   bots are IRC nicks; the orchestrator holds every socket and a `router` nick.
   IRC is just the transport — battle-tested, introspectable with any client.
-- **Orchestrator** (`pseudodragon forge`): a single serial loop. It shells out
-  to `pseudodragon say <bot> <prompt>` for one bot at a time, waits for the
+- **Orchestrator** (`pds forge`): a single serial loop. It shells out
+  to `pds say <bot> <prompt>` for one bot at a time, waits for the
   reply, posts it to `#forge`, then picks the next speaker. Because only the
   orchestrator dispatches, there is never more than one bot "thinking" at once.
 - **`{OVER}` protocol:** each bot ends its turn with `{OVER}` to yield to the
@@ -31,7 +31,7 @@ One command installs the bus, drops a hardened config, and (optionally) runs
 the orchestrator as a reboot-surviving systemd service:
 
 ```sh
-pseudodragon forge setup --members hephaestus,tron,jane --service
+pds forge setup --members hephaestus,tron,jane --service
 ```
 
 - installs `ngircd` through the portable package seam (`apt`/`dnf`/`pacman`/
@@ -52,7 +52,7 @@ forge: what is the one backup gap we still have $2
 For a transcript without standing up IRC at all:
 
 ```sh
-pseudodragon forge --once "what should our backup strategy be" --laps 2 \
+pds forge --once "what should our backup strategy be" --laps 2 \
   --members hephaestus,tron,jane --out round.md
 ```
 

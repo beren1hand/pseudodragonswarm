@@ -180,7 +180,7 @@ collect_creds(){
       read -rsp "    token: " TG_TOKEN || true; echo
     fi
     if [ -n "$TG_TOKEN" ]; then ok "Token captured — sealed in your vault. 🗝️"
-    else warn "No token yet — open the portal later: pseudodragon telegram add <bot> <token>"; fi
+    else warn "No token yet — open the portal later: pds telegram add <bot> <token>"; fi
   fi
 }
 
@@ -209,18 +209,18 @@ run_install(){
 }
 
 # Provision a named VM, then run THIS installer inside it (unattended, local mode).
-# The HOST gets only the framework CLI (so `pseudodragon vm …` works here); the
+# The HOST gets only the framework CLI (so `pds vm …` works here); the
 # SWARM itself lives in the VM.
 run_install_vm(){
-  local PD="$HERE/bin/pseudodragon"
+  local PD="$HERE/bin/pds"
   phase "🔨  Setting the realm-keeper on this host"
   note "(only the wand lands here — the swarm itself nests in the VM)"
   mkdir -p /opt/pseudodragon
   rsync -a --delete --no-o --no-g --exclude=.git "$HERE"/ /opt/pseudodragon/ >/dev/null 2>&1 || die "host framework copy failed"
   chmod 0755 /opt/pseudodragon/bin/* /opt/pseudodragon/lib/engine/* /opt/pseudodragon/lib/secrets/* 2>/dev/null || true
   find /opt/pseudodragon/libexec -type f -exec chmod 0755 {} + 2>/dev/null || true
-  ln -sf /opt/pseudodragon/bin/pseudodragon /usr/local/bin/pseudodragon
-  PD=/usr/local/bin/pseudodragon; ok "realm-keeper ready ${D}(pseudodragon vm …)${Z}"
+  ln -sf /opt/pseudodragon/bin/pds /usr/local/bin/pds; ln -sf /opt/pseudodragon/bin/pds /usr/local/bin/pseudodragon
+  PD=/usr/local/bin/pds; ok "realm-keeper ready ${D}(pds vm …)${Z}"
 
   phase "🏰  Raising the realm '$VM_NAME'"
   "$PD" vm create "$VM_NAME" --engine "$ENGINE" >/dev/null || die "VM provisioning failed"
@@ -233,7 +233,7 @@ run_install_vm(){
   # run the in-VM install under sudo bash -c so `cd` happens as root (a restrictively
   # permissioned clone dir would otherwise block the VM user from entering /tmp/pds-src).
   "$PD" vm ssh "$VM_NAME" "sudo bash -c 'cd /tmp/pds-src && PDS_GO=1 PDS_TARGET=local PDS_UNATTENDED=1 PDS_ENGINE=$ENGINE PDS_SECRETS=$SECRETS PDS_FREEDOM=$FREEDOM PDS_PLUGIN_ASSISTANT=$P_ASSIST PDS_PLUGIN_AUTOPHIL=$P_PHIL bash ./setup'" \
-    || die "in-VM install failed (debug: sudo pseudodragon vm ssh $VM_NAME)"
+    || die "in-VM install failed (debug: sudo pds vm ssh $VM_NAME)"
   ok "swarm nested inside '$VM_NAME' ✨"
 
   # If this machine has a Claude login, seed the VM from it — no browser inside the VM.
@@ -243,11 +243,11 @@ run_install_vm(){
       phase "🔥  Lighting the realm from this machine's login"
       if "$PD" vm ssh "$VM_NAME" 'sudo install -d -m 700 /run/pds-seed' >/dev/null 2>&1 \
          && "$PD" vm ssh "$VM_NAME" 'sudo tee /run/pds-seed/cred.json >/dev/null && sudo chmod 600 /run/pds-seed/cred.json' < "$hc" >/dev/null 2>&1 \
-         && "$PD" vm ssh "$VM_NAME" 'sudo pseudodragon auth --all --import /run/pds-seed/cred.json; rc=$?; sudo rm -rf /run/pds-seed; exit $rc' >/dev/null 2>&1; then
+         && "$PD" vm ssh "$VM_NAME" 'sudo pds auth --all --import /run/pds-seed/cred.json; rc=$?; sudo rm -rf /run/pds-seed; exit $rc' >/dev/null 2>&1; then
         VM_SEEDED=1; ok "every creature lit from your login — no browser needed ✨"
       else
         "$PD" vm ssh "$VM_NAME" 'sudo rm -rf /run/pds-seed' >/dev/null 2>&1 || true
-        warn "couldn't seed from host — log in inside the VM later:  sudo pseudodragon vm ssh $VM_NAME sudo pseudodragon auth --all"
+        warn "couldn't seed from host — log in inside the VM later:  sudo pds vm ssh $VM_NAME sudo pds auth --all"
       fi
     fi
   fi
@@ -258,20 +258,20 @@ create_bots(){
   local n r
   for spec in hephaestus:sysadmin tron:security; do
     n="${spec%%:*}"; r="${spec##*:}"
-    if pseudodragon new-bot "$n" "$r" --engine "$ENGINE" >/dev/null 2>&1; then CREATED_BOTS="$CREATED_BOTS $n"; ok "$n ($r)"
+    if pds new-bot "$n" "$r" --engine "$ENGINE" >/dev/null 2>&1; then CREATED_BOTS="$CREATED_BOTS $n"; ok "$n ($r)"
     else warn "could not create $n"; fi
   done
   pseudodragon freedom "$FREEDOM" >/dev/null 2>&1 || warn "freedom tier '$FREEDOM' not applied"
   if [ "$P_ASSIST" = 1 ]; then
-    pseudodragon new-bot jane assistant --engine "$ENGINE" >/dev/null 2>&1 && { CREATED_BOTS="$CREATED_BOTS jane"; ok "jane (assistant)"; } || warn "could not create jane"
+    pds new-bot jane assistant --engine "$ENGINE" >/dev/null 2>&1 && { CREATED_BOTS="$CREATED_BOTS jane"; ok "jane (assistant)"; } || warn "could not create jane"
   fi
   if [ "$P_PHIL" = 1 ]; then
-    pseudodragon new-bot conductor conductor --engine "$ENGINE" >/dev/null 2>&1 && { CREATED_BOTS="$CREATED_BOTS conductor"; ok "conductor"; } || true
-    [ -d "$HERE/plugins/autophilosophers" ] && pseudodragon plugin add "$HERE/plugins/autophilosophers" >/dev/null 2>&1 || true
+    pds new-bot conductor conductor --engine "$ENGINE" >/dev/null 2>&1 && { CREATED_BOTS="$CREATED_BOTS conductor"; ok "conductor"; } || true
+    [ -d "$HERE/plugins/autophilosophers" ] && pds plugin add "$HERE/plugins/autophilosophers" >/dev/null 2>&1 || true
   fi
   if [ "$WANT_TG" = 1 ] && [ -n "${TG_TOKEN:-}" ]; then
     local tgbot=jane; [ "$P_ASSIST" = 1 ] || tgbot=hephaestus
-    pseudodragon telegram add "$tgbot" "$TG_TOKEN" >/dev/null 2>&1 && ok "Telegram wired to $tgbot" || warn "telegram wiring failed"
+    pds telegram add "$tgbot" "$TG_TOKEN" >/dev/null 2>&1 && ok "Telegram wired to $tgbot" || warn "telegram wiring failed"
   fi
 }
 
@@ -284,27 +284,27 @@ auth_phase(){
     local hc; hc="$(host_claude_cred)"
     if [ -n "$hc" ]; then
       note "✨ Found a Claude login on this machine — lighting the swarm from it (no browser)."
-      if pseudodragon auth --all --from-host; then ok "every creature lit from your login ✨"; return 0
+      if pds auth --all --from-host; then ok "every creature lit from your login ✨"; return 0
       else warn "couldn't seed from it — falling back to a normal login."; fi
     fi
   fi
   local tty=0; { [ -t 0 ] && [ -t 1 ]; } && tty=1
   if [ "$tty" != 1 ]; then
     case "$ENGINE" in
-      claude) warn "No browser here — when you have one:  sudo pseudodragon auth --all   (one login → every claude creature)";;
-      codex)  warn "No browser here — per codex creature:  sudo pseudodragon auth <bot>   (device code, approve anywhere)";;
+      claude) warn "No browser here — when you have one:  sudo pds auth --all   (one login → every claude creature)";;
+      codex)  warn "No browser here — per codex creature:  sudo pds auth <bot>   (device code, approve anywhere)";;
     esac
     return 0
   fi
   case "$ENGINE" in
     claude) note "One Claude login, shared by all your claude-born creatures (no API key, nothing in plaintext)."
             local dl; yesno dl PDS_DO_LOGIN "Light the spark now? 🔥" y
-            if [ "$dl" = 1 ]; then pseudodragon auth --all || warn "login didn't finish — retry: sudo pseudodragon auth --all"
-            else note "Later:  sudo pseudodragon auth --all"; fi;;
+            if [ "$dl" = 1 ]; then pds auth --all || warn "login didn't finish — retry: sudo pds auth --all"
+            else note "Later:  sudo pds auth --all"; fi;;
     codex)  note "Each codex creature logs in once (a short device code — approve anywhere)."
             local b dl; for b in $CREATED_BOTS; do
               yesno dl PDS_DO_LOGIN "Light the spark for '$b' now? 🔥" y
-              if [ "$dl" = 1 ]; then pseudodragon auth "$b" || warn "auth $b didn't finish"; else note "Later: sudo pseudodragon auth $b"; fi
+              if [ "$dl" = 1 ]; then pds auth "$b" || warn "auth $b didn't finish"; else note "Later: sudo pds auth $b"; fi
             done;;
   esac
 }
@@ -313,14 +313,14 @@ auth_phase(){
 verify_swarm(){
   printf "  ${D}· checking the wards…${Z}\n"
   local f; f="$(mktemp 2>/dev/null || echo /tmp/.pds-verify)"
-  if pseudodragon vm test "$VM_NAME" >"$f" 2>/dev/null; then
+  if pds vm test "$VM_NAME" >"$f" 2>/dev/null; then
     ok "the wards hold — ${B}$(grep -oE '[0-9]+/[0-9]+ checks passed' "$f" | head -1)${Z} ✨"
   else
-    warn "a few checks need a look — run:  sudo pseudodragon vm test $VM_NAME"
+    warn "a few checks need a look — run:  sudo pds vm test $VM_NAME"
     grep '^not ok' "$f" 2>/dev/null | head -6 | sed 's/^not ok [0-9]* - /      ✗ /' || true
   fi
   if [ "${VM_SEEDED:-0}" = 1 ]; then          # engine already lit → prove it with a real reply
-    local r; r="$(pseudodragon vm ssh "$VM_NAME" 'sudo timeout 90 pseudodragon say hephaestus "Greet your summoner in one short sentence." 2>/dev/null' 2>/dev/null | tail -2 || true)"
+    local r; r="$(pds vm ssh "$VM_NAME" 'sudo timeout 90 pds say hephaestus "Greet your summoner in one short sentence." 2>/dev/null' 2>/dev/null | tail -2 || true)"
     if [ -n "$r" ] && ! printf '%s' "$r" | grep -qiE 'not authenticated|engine error|no reply|not installed'; then
       printf "  ${G}✓ hephaestus speaks:${Z}\n"; printf '%s\n' "$r" | sed 's/^/      /'
     fi
@@ -336,29 +336,29 @@ done_message(){
     printf "\n"
     case "$ENGINE" in
       claude) if [ "$VM_SEEDED" = 1 ]; then printf "  Already lit from this machine's Claude login. ✨\n\n"
-              else printf "  Light the spark — one Claude login for all:\n      ${B}sudo pseudodragon vm ssh %s sudo pseudodragon auth --all${Z}\n\n" "$VM_NAME"; fi;;
-      codex)  printf "  Light each codex creature (device code — approve anywhere):\n      ${B}sudo pseudodragon vm ssh %s sudo pseudodragon auth hephaestus${Z}\n\n" "$VM_NAME";;
+              else printf "  Light the spark — one Claude login for all:\n      ${B}sudo pds vm ssh %s sudo pds auth --all${Z}\n\n" "$VM_NAME"; fi;;
+      codex)  printf "  Light each codex creature (device code — approve anywhere):\n      ${B}sudo pds vm ssh %s sudo pds auth hephaestus${Z}\n\n" "$VM_NAME";;
       *)      printf "  No rite needed (ollama) — your creatures already dream.\n\n";;
     esac
-    printf "  Speak with one:  ${B}sudo pseudodragon vm ssh %s pseudodragon say hephaestus \"hello\"${Z}\n" "$VM_NAME"
-    printf "  Tend the realm:  ${B}sudo pseudodragon vm {list|ssh|stop|start|rm} %s${Z}\n" "$VM_NAME"
+    printf "  Speak with one:  ${B}sudo pds vm ssh %s pds say hephaestus \"hello\"${Z}\n" "$VM_NAME"
+    printf "  Tend the realm:  ${B}sudo pds vm {list|ssh|stop|start|rm} %s${Z}\n" "$VM_NAME"
     printf "  ${D}Your swarm will build the rest alongside you. Welcome to the Pseudodragon way. 🐉${Z}\n"
     line; return
   fi
   local first=jane; [ "$P_ASSIST" = 1 ] || first=hephaestus
   printf "  ${G}${B}🐉  Your swarm draws breath.${Z}\n"
-  sudo pseudodragon doctor >/dev/null 2>&1 && ok "the omens are good ${D}(doctor: all green)${Z} ✨" || warn "an omen to check — run: sudo pseudodragon doctor"
-  if [ "$ENGINE" != ollama ] && ! sudo pseudodragon auth-status 2>/dev/null | grep -q authed; then
+  sudo pds doctor >/dev/null 2>&1 && ok "the omens are good ${D}(doctor: all green)${Z} ✨" || warn "an omen to check — run: sudo pds doctor"
+  if [ "$ENGINE" != ollama ] && ! sudo pds auth-status 2>/dev/null | grep -q authed; then
     note "(${ENGINE} unlit for now — once you log in, your creatures wake.)"
   else
     printf "  Asking %s to greet you…\n" "$first"
-    local reply; reply="$(timeout 130 pseudodragon say "$first" "Say hello in one short sentence." 2>/dev/null | tail -3)"
+    local reply; reply="$(timeout 130 pds say "$first" "Say hello in one short sentence." 2>/dev/null | tail -3)"
     if [ -n "$reply" ] && ! printf '%s' "$reply" | grep -qiE 'not authenticated|not installed|no reply|engine error'; then
       printf "  ${G}✓ %s answers:${Z}\n" "$first"; printf '%s\n' "$reply" | sed 's/^/      /'
-    else warn "no greeting yet — try: pseudodragon say $first \"hi\""; fi
+    else warn "no greeting yet — try: pds say $first \"hi\""; fi
   fi
-  printf "\n  Speak with one:  ${B}pseudodragon say %s \"hello\"${Z}\n" "$first"
-  printf "  Your party:      ${B}pseudodragon bots${Z}   ·   omens: ${B}sudo pseudodragon doctor${Z}\n"
+  printf "\n  Speak with one:  ${B}pds say %s \"hello\"${Z}\n" "$first"
+  printf "  Your party:      ${B}pds bots${Z}   ·   omens: ${B}sudo pds doctor${Z}\n"
   printf "  ${D}Your swarm will build the rest alongside you. Welcome to the Pseudodragon way. 🐉${Z}\n"
   line
 }
@@ -436,7 +436,7 @@ choose SECRETS PDS_SECRETS "Where shall the secrets sleep?" pass \
 
 step "⚒️  The artificer's leash"
 note "Your smith-bot tends this machine. Choose how much rope it gets."
-note "${D}(Change it anytime: ${B}pseudodragon sysadmin freedom <tier>${Z}${D})${Z}"
+note "${D}(Change it anytime: ${B}pds sysadmin freedom <tier>${Z}${D})${Z}"
 choose FREEDOM PDS_FREEDOM "How much rope for your smith?" operator \
   "advisor:advisor — whispers counsel, no sudo; you approve each step (safest)" \
   "operator:operator — targeted sudo; does its job, can't wander off-road" \

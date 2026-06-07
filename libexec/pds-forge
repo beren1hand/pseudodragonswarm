@@ -11,7 +11,7 @@ runaway. OLD magic: IRC is the bus, the budget is the loop-breaker.
   pds-forge --once "<topic>" --laps 3 [--members a,b,c] [--out FILE]   # run ONE round, render markdown (no IRC)
 
 `$N` = N complete laps of the room (one lap = every seated nick speaks once); it is a hard
-cap, not a billed cost. Each turn shells out to `pseudodragon say <bot> <prompt>`.
+cap, not a billed cost. Each turn shells out to `pds say <bot> <prompt>`.
 """
 import socket, select, subprocess, threading, time, re, queue, random, os, sys
 
@@ -29,7 +29,7 @@ BUDGET_RE = re.compile(r"\$(\d+)")
 
 def say_bot(bot, prompt):
     try:
-        r = subprocess.run(["pseudodragon", "say", bot, prompt],
+        r = subprocess.run(["pds", "say", bot, prompt],
                            capture_output=True, text=True, timeout=SAY_TIMEOUT)
         out = (r.stdout or "").strip()
         lines = [ln for ln in out.splitlines() if not ln.startswith("...")]
@@ -192,14 +192,14 @@ def main():
         else: i += 1
     if once is None:
         Forge().loop(); return
-    # one-shot: run a single round over `pseudodragon say` and render markdown (no IRC server needed)
+    # one-shot: run a single round over `pds say` and render markdown (no IRC server needed)
     utter = []
     def post(who, text):
         if who == "nexus": return
         utter.append((who, text)); print("  %s: %s" % (who, text), flush=True)
     forge_round(once, laps, MEMBERS, post)
     lines = ["# A Forge Round: %s" % once, "",
-             "*%s — %d lap(s) — {OVER} round-robin — pseudodragon forge.*" % (", ".join(MEMBERS), laps),
+             "*%s — %d lap(s) — {OVER} round-robin — pds forge.*" % (", ".join(MEMBERS), laps),
              "", "> **Topic.** %s" % once, "", "---", ""]
     for who, text in utter:
         lines.append("**%s.**  %s" % (who, text)); lines.append("")
