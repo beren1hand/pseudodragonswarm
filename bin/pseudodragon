@@ -338,7 +338,7 @@ cmd_rm_bot(){
       rm -rf "$brain"
       echo ">> brain removed (NOTE: on-disk shred is best-effort — SSD/CoW may retain blocks)."
     fi
-    userdel -rf "pds-$name" 2>/dev/null || userdel "pds-$name" 2>/dev/null || true   # user + home gone
+    userdel -rf "$(pds_user "$name")" 2>/dev/null || true   # user + home gone (honors USER_PREFIX)
     rm -f "$SWARM_ROOT/state/private/$name"
     rm -rf "/etc/systemd/system/pds-bot@$name.service.d" 2>/dev/null || true
     pds_systemctl daemon-reload 2>/dev/null || true

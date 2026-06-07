@@ -3,7 +3,7 @@
 # privilege). Cheap, sleepy, hourly. Privileged checks go through root-owned
 # verdict-only wrappers. Writes a report; bmails the sysadmin (and an assistant,
 # if present) ONLY when a NEW drift appears — clean sweeps are silent.
-#   pds-tron-sweep [--now]   (--now also prints the report)
+#   pds-security-sweep [--now]   (--now also prints the report)
 set -uo pipefail
 PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragon}"
 . "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
