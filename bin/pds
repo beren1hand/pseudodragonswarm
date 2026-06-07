@@ -281,7 +281,7 @@ EOF
     # enclave. None of this is ever on disk — it's all in the tmpfs.
     chmod -R u=rwX,g=,o= "$brain"; chmod 2700 "$brain"
   fi
-  if [ -n "$sharuser" ]; then                                  # per-instance override: shared user + shared auth dir
+  if [ "$user" != "$name" ]; then                              # user != bot name (shared acct, or a USER_PREFIX): override the unit's User=%i
     local dd="/etc/systemd/system/pds-bot@$name.service.d"; mkdir -p "$dd"
     cat > "$dd/00-user.conf" <<EOF
 [Service]
@@ -346,7 +346,7 @@ cmd_rm_bot(){
   else
     local dst; dst="$SWARM_ROOT/history/removed-$name-$(date +%s)"
     mkdir -p "$SWARM_ROOT/history"
-    [ -d "$brain" ] && mv "$brain" "$dst" && echo ">> brain archived to $dst (user pds-$name kept)"
+    [ -d "$brain" ] && mv "$brain" "$dst" && echo ">> brain archived to $dst (user $(pds_user "$name") kept)"
   fi
   local reg tmp; reg="$(pds_registry)"; tmp="$(mktemp "$(dirname "$reg")/.bots.XXXXXX")"
   awk -F'\t' -v n="$name" '$1!=n' "$reg" > "$tmp" 2>/dev/null && { chmod 0644 "$tmp"; mv -f "$tmp" "$reg"; } || rm -f "$tmp"

@@ -7,7 +7,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-User=pds-%i
+User=%i
 Group=pseudodragon
 EnvironmentFile=/etc/pseudodragon/pseudodragon.conf
 # each bot's HOME is its own brain -> per-user ~/.claude auth, inside the RW sandbox

@@ -9,7 +9,7 @@ pds_load_config() {
   if [ -f "$PDS_CONF" ]; then set -a; . "$PDS_CONF"; set +a; fi
   : "${SWARM_ROOT:=/srv/pseudodragon}"
   : "${GROUP:=pseudodragon}"
-  : "${USER_PREFIX:=pds-}"
+  : "${USER_PREFIX:=}"
   : "${ENGINE:=ollama}"
   : "${OLLAMA_HOST:=http://127.0.0.1:11434}"
   : "${OLLAMA_MODEL:=llama3.2:1b}"
