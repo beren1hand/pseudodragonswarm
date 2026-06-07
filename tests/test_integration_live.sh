@@ -5,7 +5,7 @@
 #     PDS_TEST_LIVE=1 tests/test_integration_live.sh
 # It exercises the real deliver+capture path: `pseudodragon say <bot> "ping"` must
 # write a comms/responses/<id>.reply that we read back — the same loop pds-forge and
-# the CLI depend on. Also smoke-tests router classification of an undirected message.
+# the CLI depend on. Also smoke-tests nexus classification of an undirected message.
 set -uo pipefail
 SHTEST_NAME="integration-live"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -27,16 +27,16 @@ if [ -z "$BOT" ]; then skip "say round-trip" "no bots registered"; finish; exit;
 REPLY="$(pseudodragon say "$BOT" "reply with the single word: pong" 2>/dev/null)"
 assert_contains "say returned a non-empty reply from $BOT" "$REPLY" "---"
 
-# Undirected mail -> nexus should deliver it somewhere (router.log records a route).
+# Undirected mail -> nexus should deliver it somewhere (nexus.log records a route).
 SWARM_ROOT="$(awk -F= '/^SWARM_ROOT=/{print $2}' /etc/pseudodragon/pseudodragon.conf 2>/dev/null)"
 SWARM_ROOT="${SWARM_ROOT:-/srv/pseudodragon}"
 pseudodragon msg --from cli --to nexus --subject probe "who handles backups?" >/dev/null 2>&1 || true
 sleep 3
 if [ -f "$SWARM_ROOT/comms/transcripts/nexus.log" ]; then
   TAIL="$(tail -n 20 "$SWARM_ROOT/comms/transcripts/nexus.log")"
-  assert_contains "router logged a routing decision" "$TAIL" "routed"
+  assert_contains "nexus logged a routing decision" "$TAIL" "routed"
 else
-  skip "router classification" "no router.log at $SWARM_ROOT"
+  skip "nexus classification" "no nexus.log at $SWARM_ROOT"
 fi
 
 check "doctor exits green" pseudodragon doctor

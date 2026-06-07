@@ -61,15 +61,15 @@ class TestPingPong(unittest.TestCase):
 
 class TestWelcomeJoinGate(unittest.TestCase):
     def test_001_triggers_join(self):
-        self.assertTrue(is_welcome(":irc.local 001 router :Welcome to the network"))
+        self.assertTrue(is_welcome(":irc.local 001 nexus :Welcome to the network"))
 
     def test_other_numerics_do_not(self):
-        self.assertFalse(is_welcome(":irc.local 002 router :Your host is ..."))
-        self.assertFalse(is_welcome(":irc.local 433 * router :Nickname is already in use"))
+        self.assertFalse(is_welcome(":irc.local 002 nexus :Your host is ..."))
+        self.assertFalse(is_welcome(":irc.local 433 * nexus :Nickname is already in use"))
 
     def test_433_is_detectable_separately(self):
         # pds-forge checks " 433 " to notice a nick collision (currently a no-op pass).
-        self.assertIn(" 433 ", ":irc.local 433 * router :Nickname is already in use")
+        self.assertIn(" 433 ", ":irc.local 433 * nexus :Nickname is already in use")
 
 
 class TestPrivmsgExtraction(unittest.TestCase):
@@ -87,7 +87,7 @@ class TestPrivmsgExtraction(unittest.TestCase):
         self.assertEqual(privmsg_body(line), "forge: ratio is 3:1 right? $1")
 
     def test_bot_senders_are_ignored_by_loop(self):
-        # Forge.loop skips messages from its own nicks (router + cyclopes) to avoid loops.
+        # Forge.loop skips messages from its own nicks (nexus + cyclopes) to avoid loops.
         nicks = set(forge.CYCLOPES) | {"nexus"}
         for nick in ("nexus", "arges", "brontes", "steropes"):
             line = ":%s!u@h PRIVMSG #forge :forge: spurious $1" % nick

@@ -17,7 +17,7 @@ cmd_init(){
   pds_need_root init
   echo ">> creating group '$GROUP'";        groupadd -f "$GROUP"
   if ! id nexus >/dev/null 2>&1; then
-    echo ">> creating router user 'nexus'"
+    echo ">> creating nexus user 'nexus'"
     useradd -r -M -s /usr/sbin/nologin -g "$GROUP" nexus
   fi
   echo ">> swarm root $SWARM_ROOT"
@@ -400,7 +400,7 @@ cmd_bots(){
     [ -n "$b" ] || continue
     printf '%-14s %-12s %-14s %s\n' "$b" "$role" "$user" "$(pds_systemctl is-active "pds-bot@$b.service" 2>/dev/null || echo ?)"
   done < <(cat "$(pds_registry)" 2>/dev/null)
-  printf '%-14s %-12s %-14s %s\n' "(router)" "-" "nexus" "$(pds_systemctl is-active pds-nexus.service 2>/dev/null || echo ?)"
+  printf '%-14s %-12s %-14s %s\n' "(nexus)" "-" "nexus" "$(pds_systemctl is-active pds-nexus.service 2>/dev/null || echo ?)"
 }
 
 # ---------------------------------------------------------------- plugin
@@ -457,7 +457,7 @@ cmd_doctor(){
     secret_set __doctor__ "pong-$$" >/dev/null 2>&1
     chk "secrets round-trip ($SECRETS_BACKEND)" "[ \"\$(secret_get __doctor__)\" = pong-$$ ]"
   fi
-  chk "router active"                  "pds_systemctl is-active pds-nexus.service"
+  chk "nexus active"                  "pds_systemctl is-active pds-nexus.service"
   local b; for b in $(pds_bots); do chk "bot $b active" "pds_systemctl is-active pds-bot@$b.service"; done
   [ $fail -eq 0 ] && echo "ALL GREEN" || echo "SOME CHECKS FAILED"
   return $fail

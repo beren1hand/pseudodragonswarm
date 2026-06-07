@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The 6-verb adapter contract — a documented interface test.
 
-The router is the only custom software; its job is to make any AI CLI a citizen of
+The nexus is the only custom software; its job is to make any AI CLI a citizen of
 the Unix swarm by implementing a fixed task set. An adapter must provide six verbs:
 
     start_or_resume(session)   open/reattach a session for a bot

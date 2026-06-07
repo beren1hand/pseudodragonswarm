@@ -2,7 +2,7 @@
 """Unit tests for the [..]/{..} notation rules of the swarm wire protocol.
 
 The notation (from the locked vision, 2026-06-03):
-  [Channel:Sender]  = INVISIBLE router<->bot transport — stripped before the IRC wire.
+  [Channel:Sender]  = INVISIBLE nexus<->bot transport — stripped before the IRC wire.
   {...}             = VISIBLE control — {OVER} (the radio terminator) and {system}
                       notices stay on the channel as plain text.
 
@@ -39,7 +39,7 @@ class TestTransportBracketsStripped(unittest.TestCase):
                          "the weld holds")
 
     def test_envelope_with_surrounding_space(self):
-        self.assertEqual(strip_transport("  [#forge:router]   hello"), "hello")
+        self.assertEqual(strip_transport("  [#forge:nexus]   hello"), "hello")
 
     def test_only_leading_envelope_is_stripped(self):
         # A bracketed token later in the line is content, not transport.
