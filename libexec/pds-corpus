@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""pds-corpus — the corpus gateway: turn a "reading list" name into a search.
+
+A bot (or the CLI) names ONE reading list — an author, a taxonomy node, or an
+ensemble — and the gateway expands it (transitively, over the registry DAG) to
+the leaf corpora beneath it, embeds the query once (bge-m3 via Ollama), queries
+each leaf's Chroma index, and FUSES the hits. Groups are virtual: adding to a
+leaf updates every node/ensemble above it with no rebuild.
+
+Fusion = merge-by-distance. Every corpus is embedded with the same model + metric,
+so distances are directly comparable across leaves — merging by distance and
+taking the top-k reproduces exactly what a single merged collection would return,
+without materializing one.
+
+  pds corpus list                       # show the registry: authors, nodes, ensembles
+  pds corpus resolve <name>             # what leaf corpora does <name> expand to?
+  pds corpus query <name> "<question>" [--top-k N]   # resolve -> embed -> fan-out -> merge
+
+Registry: $PDS_CORPORA_DIR/registry.toml (default /srv/pseudodragon/corpora).
+Indexes:  $PDS_CORPORA_DIR/<index>/  (Chroma). Embedding: bge-m3 via $OLLAMA_HOST.
+chromadb is imported lazily so `list`/`resolve` work without it.
+"""
+import json
+import os
+import sys
+
+CORPORA_DIR = os.environ.get("PDS_CORPORA_DIR", "/srv/pseudodragon/corpora")
+OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
+EMBED_MODEL = os.environ.get("RAG_EMBED_MODEL", "bge-m3")
+
+
+def load_registry(path=None):
+    import tomllib
+    path = path or os.path.join(CORPORA_DIR, "registry.toml")
+    with open(path, "rb") as f:
+        d = tomllib.load(f)
+    return {"author": d.get("author", {}), "node": d.get("node", {}), "ensemble": d.get("ensemble", {})}
+
+
+def _ancestor_of(author, target, reg):
+    """True if `target` is `author` itself or any ancestor node in its parent DAG."""
+    if author == target:
+        return True
+    A, N = reg["author"], reg["node"]
+    stack = list(A.get(author, {}).get("parents", []))
+    seen = set()
+    while stack:
+        p = stack.pop()
+        if p == target:
+            return True
+        if p in seen:
+            continue
+        seen.add(p)
+        stack += N.get(p, {}).get("parents", [])
+    return False
+
+
+def resolve(name, reg):
+    """A reading-list name -> sorted list of leaf author names beneath it.
+    author -> itself; ensemble -> union of members (recursively); node -> every
+    author whose parent-chain reaches it."""
+    A, E = reg["author"], reg["ensemble"]
+    if name in A:
+        return [name]
+    if name in E:
+        out = set()
+        for m in E[name].get("members", []):
+            out.update(resolve(m, reg))
+        return sorted(out)
+    if name in reg["node"]:
+        return sorted(a for a in A if _ancestor_of(a, name, reg))
+    return []
+
+
+def fuse(per_leaf_hits, top_k):
+    """per_leaf_hits: list of (leaf, [ {distance, document, metadata} ]). Merge by
+    distance (comparable across same-model corpora) and take the global top_k."""
+    merged = []
+    for leaf, hits in per_leaf_hits:
+        for h in hits:
+            merged.append({**h, "corpus": leaf})
+    merged.sort(key=lambda h: h["distance"])
+    return merged[:top_k]
+
+
+def ollama_embed(text):
+    import urllib.request
+    body = json.dumps({"model": EMBED_MODEL, "input": [text]}).encode()
+    req = urllib.request.Request(OLLAMA_HOST.rstrip("/") + "/api/embed",
+                                 data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        return json.loads(r.read())["embeddings"][0]
+
+
+def query(name, qtext, top_k, reg):
+    import chromadb
+    leaves = resolve(name, reg)
+    if not leaves:
+        raise SystemExit(f"pds corpus: '{name}' resolves to no corpora (see: pds corpus list)")
+    vec = ollama_embed(qtext)
+    per_leaf = []
+    for leaf in leaves:
+        coll = reg["author"][leaf]["collection"]
+        idx = reg["author"][leaf].get("index", leaf)
+        path = os.path.join(CORPORA_DIR, idx)
+        try:
+            c = chromadb.PersistentClient(path=path)
+            r = c.get_collection(coll).query(query_embeddings=[vec], n_results=top_k,
+                                             include=["documents", "metadatas", "distances"])
+        except Exception as e:
+            print(f"  (warning: leaf '{leaf}' unavailable: {str(e)[:80]})", file=sys.stderr)
+            continue
+        hits = [{"distance": r["distances"][0][i], "document": r["documents"][0][i],
+                 "metadata": r["metadatas"][0][i] or {}} for i in range(len(r["ids"][0]))]
+        per_leaf.append((leaf, hits))
+    return leaves, fuse(per_leaf, top_k)
+
+
+# ----------------------------------------------------------------- CLI
+def cmd_list(reg):
+    A, N, E = reg["author"], reg["node"], reg["ensemble"]
+    print(f"corpora: {len(A)} authors, {len(N)} nodes, {len(E)} ensembles  ({CORPORA_DIR})\n")
+    # top-level traditions (nodes with no parents) and their leaf counts
+    tops = sorted(n for n, v in N.items() if not v.get("parents"))
+    for t in tops:
+        lv = resolve(t, reg)
+        print(f"  {t:22} {len(lv):>3} leaves")
+    print("\nensembles:")
+    for e in sorted(E):
+        print(f"  {e:22} -> {', '.join(E[e].get('members', []))}")
+
+
+def cmd_resolve(reg, name):
+    lv = resolve(name, reg)
+    if not lv:
+        print(f"'{name}' is not an author/node/ensemble (see: pds corpus list)"); return 1
+    print(f"{name} -> {len(lv)} leaf corpora:\n  " + ", ".join(lv))
+
+
+def cmd_query(reg, name, qtext, top_k):
+    leaves, hits = query(name, qtext, top_k, reg)
+    print(f"# {name} ({len(leaves)} corpora) — top {len(hits)} for: {qtext}\n")
+    for h in hits:
+        m = h["metadata"]
+        src = m.get("work") or m.get("source") or m.get("title") or ""
+        snip = " ".join(h["document"].split())[:280]
+        print(f"[{h['corpus']}{(' · '+str(src)) if src else ''}]  (d={h['distance']:.3f})")
+        print(f"  {snip}\n")
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__); return 0
+    sub = argv[0]; rest = argv[1:]
+    reg = load_registry()
+    if sub == "list":
+        return cmd_list(reg)
+    if sub == "resolve":
+        if not rest: raise SystemExit("usage: pds corpus resolve <name>")
+        return cmd_resolve(reg, rest[0])
+    if sub == "query":
+        top_k = 6
+        if "--top-k" in rest:
+            i = rest.index("--top-k"); top_k = int(rest[i + 1]); rest = rest[:i] + rest[i + 2:]
+        if len(rest) < 2: raise SystemExit('usage: pds corpus query <name> "<question>" [--top-k N]')
+        return cmd_query(reg, rest[0], rest[1], top_k)
+    raise SystemExit(f"pds corpus: unknown subcommand '{sub}' (list|resolve|query)")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]) or 0)

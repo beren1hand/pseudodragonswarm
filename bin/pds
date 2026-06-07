@@ -785,6 +785,7 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   forge setup [--members a,b,c] [--service]    install the IRC bus (ngircd) + optional daemon unit
   forge [--once "<topic>" --laps N --members a,b,c] | (no args = IRC daemon on #forge)
                             reliable bot-to-bot round-robin over {OVER} + an $N-lap budget
+  corpus list | resolve <name> | query <name> "<q>" [--top-k N]   RAG over reading-lists (author|node|ensemble)
   freedom <advisor|operator|artificer> [bot]   set a sysadmin bot's OS power (root)
   audit [run]               show the latest security sweep (run = force one, root)
   plugin add <dir> | plugin list
@@ -845,6 +846,7 @@ case "$cmd" in
   council) cmd_council "$@";;
   forge)   if [ "${1:-}" = setup ]; then shift; exec bash "$PDS_PREFIX/libexec/pds-forge-setup" "$@"; fi
            exec python3 "$PDS_PREFIX/libexec/pds-forge" "$@";;
+  corpus) exec python3 "$PDS_PREFIX/libexec/pds-corpus" "$@";;
   freedom) cmd_freedom "$@";;
   remote) cmd_remote "$@";;
   audit) cmd_audit "$@";;
