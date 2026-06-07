@@ -1,14 +1,14 @@
 [Unit]
-Description=pseudodragon router (classify + deliver undirected mail)
+Description=pseudodragon nexus (classify + deliver undirected mail)
 After=network.target
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-User=pds-router
+User=nexus
 Group=pseudodragon
 EnvironmentFile=/etc/pseudodragon/pseudodragon.conf
-ExecStart=/opt/pseudodragon/libexec/pds-router
+ExecStart=/opt/pseudodragon/libexec/pds-nexus
 Restart=always
 RestartSec=2
 NoNewPrivileges=true

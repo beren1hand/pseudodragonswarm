@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pds-forge — the router as an IRC orchestrator for RELIABLE bot-to-bot conversations.
+"""pds-forge — the nexus as an IRC orchestrator for RELIABLE bot-to-bot conversations.
 
 A single serial loop is the whole trick: only the orchestrator dispatches, ONE turn at a
 time, waiting for each reply; a $N-lap budget hard-stops it; {OVER} picks the next speaker
@@ -55,7 +55,7 @@ def forge_round(topic, laps, members, post):
     members = members[:]
     random.shuffle(members)
     transcript = ["(topic) " + topic]
-    post("router", "{forge: round-robin — %s — %d lap(s)}" % (" → ".join(members), laps))
+    post("nexus", "{forge: round-robin — %s — %d lap(s)}" % (" → ".join(members), laps))
     idx = 0
     for _ in range(laps * len(members)):
         spk = members[idx % len(members)]
@@ -73,7 +73,7 @@ def forge_round(topic, laps, members, post):
         transcript.append(spk + ": " + content)
         time.sleep(PAUSE)
         idx = members.index(nxt) if nxt else (idx + 1) % len(members)
-    post("router", "{forge: that is the round. {OVER}}")
+    post("nexus", "{forge: that is the round. {OVER}}")
     return transcript
 
 
@@ -140,8 +140,8 @@ class Conn:
 class Forge:
     def __init__(self):
         self.conns = {b: Conn(b) for b in MEMBERS}
-        self.router = Conn("router"); self.conns["router"] = self.router
-        self.nicks = set(MEMBERS) | {"router"}
+        self.nexus = Conn("nexus"); self.conns["nexus"] = self.nexus
+        self.nicks = set(MEMBERS) | {"nexus"}
         self.outq = queue.Queue(); self.lock = threading.Lock()
 
     def post(self, who, text):
@@ -149,14 +149,14 @@ class Forge:
 
     def run_convo(self, topic, laps):
         if not self.lock.acquire(blocking=False):
-            self.post("router", "{forge: a round is already underway — wait for {OVER}.}"); return
+            self.post("nexus", "{forge: a round is already underway — wait for {OVER}.}"); return
         try:
             forge_round(topic, laps, MEMBERS, self.post)
         finally:
             self.lock.release()
 
     def loop(self):
-        print("[forge] %s + router in %s on %s:%d" % (MEMBERS, CHAN, HOST, PORT), flush=True)
+        print("[forge] %s + nexus in %s on %s:%d" % (MEMBERS, CHAN, HOST, PORT), flush=True)
         while True:
             while not self.outq.empty():
                 who, text = self.outq.get(); self.conns[who].say(text)
@@ -165,7 +165,7 @@ class Forge:
             for c in self.conns.values():
                 if c.s not in rl: continue
                 for line in c.feed():
-                    if c is self.router and ("PRIVMSG " + CHAN) in line:
+                    if c is self.nexus and ("PRIVMSG " + CHAN) in line:
                         sender = line.split("!", 1)[0].lstrip(":")
                         if sender in self.nicks: continue
                         msg = line.split(" :", 1)[-1]
@@ -195,7 +195,7 @@ def main():
     # one-shot: run a single round over `pseudodragon say` and render markdown (no IRC server needed)
     utter = []
     def post(who, text):
-        if who == "router": return
+        if who == "nexus": return
         utter.append((who, text)); print("  %s: %s" % (who, text), flush=True)
     forge_round(once, laps, MEMBERS, post)
     lines = ["# A Forge Round: %s" % once, "",

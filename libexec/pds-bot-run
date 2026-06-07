@@ -95,8 +95,8 @@ def engine_reply(conf, system, prompt):
 
 
 def write_msg(swarm, frm, to, subject, reply_to, thread, body):
-    dest = (os.path.join(swarm, "comms", "router", "inbox")
-            if to in ("router", "swarm")
+    dest = (os.path.join(swarm, "comms", "nexus", "inbox")
+            if to in ("nexus", "swarm")
             else os.path.join(swarm, "brains", to, "inbox"))
     os.makedirs(dest, exist_ok=True)
     fn = "%d-%s__from-%s.msg" % (int(time.time()), secrets.token_hex(3), frm)

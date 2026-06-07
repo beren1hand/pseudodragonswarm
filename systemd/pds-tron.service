@@ -1,6 +1,6 @@
 [Unit]
 Description=pseudodragon — Tron security sweep (deterministic, no-LLM)
-After=pds-router.service
+After=pds-nexus.service
 
 [Service]
 Type=oneshot

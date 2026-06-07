@@ -16,13 +16,13 @@ cap(){ printf '%s%s' "$(printf '%s' "${1:0:1}" | tr '[:lower:]' '[:upper:]')" "$
 cmd_init(){
   pds_need_root init
   echo ">> creating group '$GROUP'";        groupadd -f "$GROUP"
-  if ! id pds-router >/dev/null 2>&1; then
-    echo ">> creating router user 'pds-router'"
-    useradd -r -M -s /usr/sbin/nologin -g "$GROUP" pds-router
+  if ! id nexus >/dev/null 2>&1; then
+    echo ">> creating router user 'nexus'"
+    useradd -r -M -s /usr/sbin/nologin -g "$GROUP" nexus
   fi
   echo ">> swarm root $SWARM_ROOT"
   local d
-  for d in brains comms comms/router/inbox comms/responses \
+  for d in brains comms comms/nexus/inbox comms/responses \
            comms/transcripts reference state; do
     mkdir -p "$SWARM_ROOT/$d"
   done
@@ -78,9 +78,9 @@ GPG
   fi
 
   echo ">> installing systemd units"
-  cp "$PDS_PREFIX/systemd/pds-bot@.service" "$PDS_PREFIX/systemd/pds-router.service" /etc/systemd/system/
+  cp "$PDS_PREFIX/systemd/pds-bot@.service" "$PDS_PREFIX/systemd/pds-nexus.service" /etc/systemd/system/
   systemctl daemon-reload
-  systemctl enable --now pds-router.service >/dev/null 2>&1 && echo "   pds-router started"
+  systemctl enable --now pds-nexus.service >/dev/null 2>&1 && echo "   nexus started"
 
   if [ "$ENGINE" = claude ]; then
     echo ">> engine=claude (per-bot auth): after each bot is created, run  sudo pseudodragon auth <bot>"
@@ -353,7 +353,7 @@ cmd_rm_bot(){
 cmd_svc(){
   local action="$1" target="${2:---all}"
   if [ "$target" = "--all" ]; then
-    pds_systemctl "$action" pds-router.service >/dev/null 2>&1 || true
+    pds_systemctl "$action" pds-nexus.service >/dev/null 2>&1 || true
     local b; for b in $(pds_bots); do pds_systemctl "$action" "pds-bot@$b.service" >/dev/null 2>&1 || true; done
     echo ">> $action --all done"; cmd_bots
   else
@@ -400,7 +400,7 @@ cmd_bots(){
     [ -n "$b" ] || continue
     printf '%-14s %-12s %-14s %s\n' "$b" "$role" "$user" "$(pds_systemctl is-active "pds-bot@$b.service" 2>/dev/null || echo ?)"
   done < <(cat "$(pds_registry)" 2>/dev/null)
-  printf '%-14s %-12s %-14s %s\n' "(router)" "-" "pds-router" "$(pds_systemctl is-active pds-router.service 2>/dev/null || echo ?)"
+  printf '%-14s %-12s %-14s %s\n' "(router)" "-" "nexus" "$(pds_systemctl is-active pds-nexus.service 2>/dev/null || echo ?)"
 }
 
 # ---------------------------------------------------------------- plugin
@@ -457,7 +457,7 @@ cmd_doctor(){
     secret_set __doctor__ "pong-$$" >/dev/null 2>&1
     chk "secrets round-trip ($SECRETS_BACKEND)" "[ \"\$(secret_get __doctor__)\" = pong-$$ ]"
   fi
-  chk "router active"                  "pds_systemctl is-active pds-router.service"
+  chk "router active"                  "pds_systemctl is-active pds-nexus.service"
   local b; for b in $(pds_bots); do chk "bot $b active" "pds_systemctl is-active pds-bot@$b.service"; done
   [ $fail -eq 0 ] && echo "ALL GREEN" || echo "SOME CHECKS FAILED"
   return $fail
@@ -759,7 +759,7 @@ cmd_audit(){
 
 usage(){ cat <<EOF
 Pseudodragon Swarm — self-hosted AI agents, the Unix way
-  init                      set up the swarm (root): group, dirs, secrets, router, systemd
+  init                      set up the swarm (root): group, dirs, secrets, nexus, systemd
   init-defaults             create the 4 default bots (hephaestus sysassist conductor assistant)
   new-bot <name> [role] [--engine claude|ollama|codex] [--model M] [--private] [--readonly]   create + start a bot
                             --private = RAM enclave (tmpfs, 2700, no bot-mail); wiped on removal

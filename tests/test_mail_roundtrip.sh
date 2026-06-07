@@ -29,7 +29,7 @@ assert_eq "pds_brain resolves under swarm root" "$SWARM_ROOT/brains/arges" "$(pd
 
 # --- the recipient must have an inbox before delivery -----------------------
 mkdir -p "$(pds_brain brontes)/inbox"
-mkdir -p "$SWARM_ROOT/comms/router/inbox"
+mkdir -p "$SWARM_ROOT/comms/nexus/inbox"
 
 # 1) deliver a bot->bot message and capture the path it reports
 OUT="$(pds_msg_write arges brontes "weld check" none thread-1 "is the fsync path clean?")"
@@ -53,11 +53,11 @@ assert_contains "body preserved" "$RAW" "is the fsync path clean?"
 LEFTOVERS="$(find "$(pds_brain brontes)/inbox" -maxdepth 1 -name '.tmp.*' | wc -l)"
 assert_eq "no .tmp leftovers (atomic mv)" "0" "$LEFTOVERS"
 
-# 4) to:router / to:swarm route to comms/router/inbox, not a brain
-OUTR="$(pds_msg_write arges router "" none "" "undirected: who handles backups?")"
-assert_contains "router-bound mail lands in comms/router/inbox" "$OUTR" "/comms/router/inbox/"
+# 4) to:nexus / to:swarm route to comms/nexus/inbox, not a brain
+OUTR="$(pds_msg_write arges nexus "" none "" "undirected: who handles backups?")"
+assert_contains "nexus-bound mail lands in comms/nexus/inbox" "$OUTR" "/comms/nexus/inbox/"
 OUTS="$(pds_msg_write arges swarm "" none "" "broadcast")"
-assert_contains "swarm-bound mail lands in comms/router/inbox" "$OUTS" "/comms/router/inbox/"
+assert_contains "swarm-bound mail lands in comms/nexus/inbox" "$OUTS" "/comms/nexus/inbox/"
 
 # 5) delivery to a recipient with NO inbox fails loudly (returns nonzero)
 not_check "delivery to unknown recipient (no inbox) fails" \

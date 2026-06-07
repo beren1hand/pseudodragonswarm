@@ -27,9 +27,9 @@ PDS_TEST_LIVE=1 tests/run            # include the live smoke
 | `test_notation.py` | `pds-forge.py` `OVER_RE`; `pds-council` `{braces}` rule | `[Channel:Sender]` transport stripped before the wire; `{OVER}`/`{system}` stay visible; council `{braces}` direct-line |
 | `test_adapter_contract.py` | `lib/engine/{claude,ollama}`, `pdlib.sh::engine_generate`, `pds-bot-run::engine_reply` | the 6-verb adapter interface (documented + a conforming reference adapter) and the real engine seam I/O shape + capture-never-empty degradation |
 | `test_codex_engine.sh` | `lib/engine/codex` (against a stub `codex`) | the Codex adapter: `{system,prompt}` JSON → reply via `codex exec --output-last-message`, persona folded into the prompt, `--model` passthrough, capture-never-empty on both codex-absent and codex-failed (auth) paths |
-| `test_mail_roundtrip.sh` | `lib/pdlib.sh` `pds_msg_write`, `pds_register_bot`, `pds_bots`, `pds_bot_role`, `pds_brain`, `pds_user` | bot→bot mail round-trip, `.msg` format (SPEC.md), atomic tmp+mv delivery, router/swarm routing, registry no-dup |
+| `test_mail_roundtrip.sh` | `lib/pdlib.sh` `pds_msg_write`, `pds_register_bot`, `pds_bots`, `pds_bot_role`, `pds_brain`, `pds_user` | bot→bot mail round-trip, `.msg` format (SPEC.md), atomic tmp+mv delivery, nexus/swarm routing, registry no-dup |
 | `test_keytab.sh` | `auth_all_block.sh` `_resolve_ccd`, `_bot_engine`, `_distribute_keytab`; `cmd_auth_status` find-expr | ccd resolution (dedicated vs shared account), engine.conf override, auth detection, sealed mode-600 + per-uid ownership, claude-only distribution, master-missing guard, **root tier**: live cross-uid peer-cannot-read |
-| `test_integration_live.sh` | the installed CLI | SKIP-BY-DEFAULT: `say` deliver+capture, router classification, `doctor` green |
+| `test_integration_live.sh` | the installed CLI | SKIP-BY-DEFAULT: `say` deliver+capture, nexus classification, `doctor` green |
 
 ## Fixtures / live services
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pds-router — classify + deliver undirected mail dropped in comms/router/inbox.
+"""nexus — classify + deliver undirected mail dropped in comms/nexus/inbox.
 
 Mechanism, not policy: honors an explicit `to:` bot, else matches an @mention or
 role keyword in the body, else falls back to the conductor (then assistant). The
@@ -83,8 +83,8 @@ def main():
     os.umask(0o002)                 # group-writable shared files
     conf = load_conf()
     swarm = conf["SWARM_ROOT"]
-    inbox = os.path.join(swarm, "comms", "router", "inbox")
-    logf = os.path.join(swarm, "comms", "transcripts", "router.log")
+    inbox = os.path.join(swarm, "comms", "nexus", "inbox")
+    logf = os.path.join(swarm, "comms", "transcripts", "nexus.log")
     os.makedirs(inbox, exist_ok=True)
     os.makedirs(os.path.dirname(logf), exist_ok=True)
 
@@ -94,7 +94,7 @@ def main():
         except Exception:
             pass
 
-    log("pds-router start swarm=%s" % swarm)
+    log("nexus start swarm=%s" % swarm)
     poll = float(conf.get("POLL_INTERVAL", "2"))
     while True:
         for path in sorted(glob.glob(os.path.join(inbox, "*.msg"))):

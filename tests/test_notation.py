@@ -9,7 +9,7 @@ The notation (from the locked vision, 2026-06-03):
 This codifies the rule as a small reference implementation (strip_transport) and
 tests it against the ACTUAL visible-control strings pds-forge emits:
   - the terminator {OVER} / {OVER: name}
-  - the system notices self.post("router", "{forge: ...}") in run_convo
+  - the system notices self.post("nexus", "{forge: ...}") in run_convo
 and the council's `{curly braces}` direct-line form. The transport-bracket cases
 encode the documented contract that [..] prefixes never reach the wire.
 """
@@ -74,7 +74,7 @@ class TestVisibleControlSurvives(unittest.TestCase):
         self.assertEqual(m.group(0), "{OVER: brontes}")
 
     def test_forge_system_notice_strings_are_curly(self):
-        # These are the literal notices run_convo posts as the "router" nick.
+        # These are the literal notices run_convo posts as the "nexus" nick.
         notices = [
             "{forge: a round is already underway - wait for {OVER}.}",
             "{forge: round-robin - arges -> brontes -> steropes - 2 lap(s)}",

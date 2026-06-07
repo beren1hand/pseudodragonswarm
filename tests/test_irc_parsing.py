@@ -88,8 +88,8 @@ class TestPrivmsgExtraction(unittest.TestCase):
 
     def test_bot_senders_are_ignored_by_loop(self):
         # Forge.loop skips messages from its own nicks (router + cyclopes) to avoid loops.
-        nicks = set(forge.CYCLOPES) | {"router"}
-        for nick in ("router", "arges", "brontes", "steropes"):
+        nicks = set(forge.CYCLOPES) | {"nexus"}
+        for nick in ("nexus", "arges", "brontes", "steropes"):
             line = ":%s!u@h PRIVMSG #forge :forge: spurious $1" % nick
             self.assertIn(privmsg_sender(line), nicks)
         self.assertNotIn(privmsg_sender(":steve!u@h PRIVMSG #forge :hi"), nicks)

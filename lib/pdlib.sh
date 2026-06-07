@@ -34,7 +34,7 @@ pds_now_iso(){ date -u +%Y-%m-%dT%H:%M:%SZ; }
 pds_msg_write(){
   local from="$1" to="$2" subj="$3" rto="${4:-none}" thread="${5:-}" body="$6" destdir
   case "$to" in
-    router|swarm) destdir="$SWARM_ROOT/comms/router/inbox" ;;
+    nexus|swarm) destdir="$SWARM_ROOT/comms/nexus/inbox" ;;
     *)            destdir="$(pds_brain "$to")/inbox" ;;
   esac
   [ -d "$destdir" ] || { echo "pds_msg_write: no inbox for '$to' ($destdir)" >&2; return 1; }
