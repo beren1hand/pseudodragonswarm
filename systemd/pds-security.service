@@ -1,0 +1,10 @@
+[Unit]
+Description=pseudodragon — security sweep (deterministic, no-LLM)
+After=pds-nexus.service
+
+[Service]
+Type=oneshot
+User=security
+Environment=PDS_PREFIX=/opt/pseudodragon
+ExecStart=/opt/pseudodragon/libexec/pds-security-sweep
+Nice=10

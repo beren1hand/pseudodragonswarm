@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pds-tron-sweep — the deterministic, no-LLM security sweep. Runs as pds-tron (zero
+# pds-security-sweep — the deterministic, no-LLM security sweep. Runs as the security bot (zero
 # privilege). Cheap, sleepy, hourly. Privileged checks go through root-owned
 # verdict-only wrappers. Writes a report; bmails the sysadmin (and an assistant,
 # if present) ONLY when a NEW drift appears — clean sweeps are silent.
@@ -16,7 +16,7 @@ findings=()
 add(){ findings+=("$1|$2|$3"); }
 
 # 1) privilege drift — via the root verdict wrapper (emits OK/DRIFT, never contents)
-if vw="$(sudo -n "$PDS_PREFIX/libexec/tron-checks/sudoers-verdict" 2>/dev/null)"; then
+if vw="$(sudo -n "$PDS_PREFIX/libexec/security-checks/sudoers-verdict" 2>/dev/null)"; then
   while IFS= read -r ln; do case "$ln" in DRIFT*) add DRIFT privilege "${ln#DRIFT }";; esac; done <<< "$vw"
 else
   add WARN privilege "could not run the sudoers verdict wrapper (grant missing?)"
@@ -28,7 +28,7 @@ if [ -d "$SWARM_ROOT/brains" ]; then
   [ "$g" = "$GROUP" ] || add DRIFT isolation "swarm root group is '$g', expected '$GROUP'"
 fi
 
-# 3) world-writable files in the swarm (what tron can see)
+# 3) world-writable files in the swarm (what the security bot can see)
 ww="$(find "$SWARM_ROOT" -xdev -type f -perm -0002 2>/dev/null | head -5)"
 [ -n "$ww" ] && add DRIFT isolation "world-writable: $(echo "$ww" | tr '\n' ' ')"
 
@@ -58,11 +58,11 @@ sig="$(printf '%s\n' "${findings[@]:-}" | grep '^DRIFT' | sort | md5sum 2>/dev/n
 prev="$(cat "$statef" 2>/dev/null || true)"
 printf '%s\n' "$sig" > "$statef" 2>/dev/null || true
 if [ "$drift" -gt 0 ] && [ "$sig" != "$prev" ]; then
-  body="Tron's security sweep found $drift drift finding(s) at $ts. See 'pseudodragon audit' for detail. The fixes are yours to make — I only watch."
+  body="The security sweep found $drift drift finding(s) at $ts. See 'pseudodragon audit' for detail. The fixes are yours to make — I only watch."
   sa="$(awk -F'\t' '$2=="sysadmin"{print $1; exit}' "$(pds_registry)" 2>/dev/null)"
   asst="$(awk -F'\t' '$2=="assistant"{print $1; exit}' "$(pds_registry)" 2>/dev/null)"
   for to in $sa $asst; do                       # resolve by ROLE (survives any rename, e.g. hephaestus)
-    pds_bot_known "$to" 2>/dev/null && pds_msg_write tron "$to" "security: $drift drift finding(s)" none "" "$body" >/dev/null 2>&1 || true
+    pds_bot_known "$to" 2>/dev/null && pds_msg_write security "$to" "security: $drift drift finding(s)" none "" "$body" >/dev/null 2>&1 || true
   done
 fi
 [ "$NOW" = --now ] && cat "$rep"

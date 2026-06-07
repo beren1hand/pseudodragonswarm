@@ -256,7 +256,7 @@ run_install_vm(){
 create_bots(){
   phase "🐉  Summoning your creatures"
   local n r
-  for spec in hephaestus:sysadmin tron:tron; do
+  for spec in hephaestus:sysadmin tron:security; do
     n="${spec%%:*}"; r="${spec##*:}"
     if pseudodragon new-bot "$n" "$r" --engine "$ENGINE" >/dev/null 2>&1; then CREATED_BOTS="$CREATED_BOTS $n"; ok "$n ($r)"
     else warn "could not create $n"; fi

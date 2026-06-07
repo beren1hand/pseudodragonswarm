@@ -299,15 +299,18 @@ EOF
   pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 \
     && echo ">> pds-bot@$name started" || echo ">> WARN: could not start pds-bot@$name"
   [ "$eng" = claude ] && echo ">> claude bot — authenticate it:  sudo pseudodragon auth $name"
-  if [ "$role" = tron ]; then                       # the watchman: hourly sweep + a narrow verdict grant
-    cp "$PDS_PREFIX/systemd/pds-tron.service" "$PDS_PREFIX/systemd/pds-tron.timer" /etc/systemd/system/ 2>/dev/null || true
-    printf 'pds-tron ALL=(root) NOPASSWD: %s/libexec/tron-checks/sudoers-verdict\n' "$PDS_PREFIX" > /etc/sudoers.d/pds-tron-checks
-    chmod 0440 /etc/sudoers.d/pds-tron-checks
-    visudo -cf /etc/sudoers.d/pds-tron-checks >/dev/null 2>&1 || { rm -f /etc/sudoers.d/pds-tron-checks; echo ">> WARN: tron verdict-grant rejected by visudo"; }
+  if [ "$role" = security ]; then                   # the watchman: hourly sweep + a narrow verdict grant
+    # The sweep runs AS this bot (whatever its friendly name) — stamp its real user
+    # into the unit + the verdict grant, so it works for any bare-named security bot.
+    sed "s/^User=.*/User=$user/" "$PDS_PREFIX/systemd/pds-security.service" > /etc/systemd/system/pds-security.service
+    cp "$PDS_PREFIX/systemd/pds-security.timer" /etc/systemd/system/ 2>/dev/null || true
+    printf '%s ALL=(root) NOPASSWD: %s/libexec/security-checks/sudoers-verdict\n' "$user" "$PDS_PREFIX" > /etc/sudoers.d/pds-security-checks
+    chmod 0440 /etc/sudoers.d/pds-security-checks
+    visudo -cf /etc/sudoers.d/pds-security-checks >/dev/null 2>&1 || { rm -f /etc/sudoers.d/pds-security-checks; echo ">> WARN: security verdict-grant rejected by visudo"; }
     mkdir -p "$SWARM_ROOT/state/audit"; chown "$user:$GROUP" "$SWARM_ROOT/state/audit"; chmod 2770 "$SWARM_ROOT/state/audit"
     pds_systemctl daemon-reload
-    pds_systemctl enable --now pds-tron.timer >/dev/null 2>&1 && echo ">> Tron's security sweep scheduled (hourly)"
-    "$PDS_PREFIX/libexec/pds-tron-sweep" >/dev/null 2>&1 || true   # one sweep now so 'audit' has something
+    pds_systemctl enable --now pds-security.timer >/dev/null 2>&1 && echo ">> security sweep scheduled (hourly)"
+    "$PDS_PREFIX/libexec/pds-security-sweep" >/dev/null 2>&1 || true   # one sweep now so 'audit' has something
   fi
   return 0
 }
@@ -750,11 +753,11 @@ cmd_remote(){
     tmux -L "pds-$bot" new-session -A -s "$bot" "cd '$brain' && exec claude --remote-control '$bot'"
 }
 
-# audit [run] — show Tron's latest security sweep (run = force one now, root)
+# audit [run] — show the latest security sweep (run = force one now, root)
 cmd_audit(){
-  if [ "${1:-}" = run ]; then pds_need_root "audit run"; "$PDS_PREFIX/libexec/pds-tron-sweep" --now; return $?; fi
+  if [ "${1:-}" = run ]; then pds_need_root "audit run"; "$PDS_PREFIX/libexec/pds-security-sweep" --now; return $?; fi
   local rep="$SWARM_ROOT/state/audit/latest.txt"
-  [ -f "$rep" ] && cat "$rep" || echo "no security audit yet — Tron runs hourly (force one: sudo pseudodragon audit run)"
+  [ -f "$rep" ] && cat "$rep" || echo "no security audit yet — the security bot runs hourly (force one: sudo pseudodragon audit run)"
 }
 
 usage(){ cat <<EOF
@@ -783,7 +786,7 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   forge [--once "<topic>" --laps N --members a,b,c] | (no args = IRC daemon on #forge)
                             reliable bot-to-bot round-robin over {OVER} + an \$N-lap budget
   freedom <advisor|operator|artificer> [bot]   set a sysadmin bot's OS power (root)
-  audit [run]               show Tron's latest security sweep (run = force one, root)
+  audit [run]               show the latest security sweep (run = force one, root)
   plugin add <dir> | plugin list
   doctor                    health check (exit nonzero on failure)
   logs <bot> [n]            tail a bot's log

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sudoers-verdict — runs as ROOT, via pds-tron's single narrow sudo grant.
+# sudoers-verdict — runs as ROOT, via the security bot's single narrow sudo grant.
 # Checks each sysadmin bot's sudoers against the configured SYSADMIN_FREEDOM tier
 # and prints ONLY a verdict per bot ("OK <bot>" / "DRIFT <bot>: <reason>").
 # It NEVER prints file contents — so Tron audits privilege without ever holding

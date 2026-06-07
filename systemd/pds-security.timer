@@ -1,5 +1,5 @@
 [Unit]
-Description=pseudodragon — run Tron's security sweep hourly
+Description=pseudodragon — run the security sweep hourly
 
 [Timer]
 OnBootSec=2min
