@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""pds-health — does reality match the swarm manifest?
+
+The manifest (swarm.toml) declares what SHOULD exist. This checks what DOES:
+the framework is laid down, the shared daemons run, and every declared bot has
+its user, brain (correctly permissioned), runtime, freedom grant, and reading
+list. It is the reconciliation check — `pds doctor`'s manifest-aware sibling —
+and Tron's security sweep runs it first (you can't certify "safe" without
+"matches declared state"), then adds drift detection on top.
+
+Output is a ✓/✗ checklist; exit status is nonzero if any check fails, so it's
+scriptable. Read-only: it inspects, never changes anything.
+
+  pds health [--manifest <swarm.toml>] [--bot <name>] [-q]
+"""
+import argparse
+import grp
+import os
+import pwd
+import subprocess
+import sys
+
+G = "\033[32m"; R = "\033[31m"; Y = "\033[33m"; D = "\033[2m"; Z = "\033[0m"
+if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
+    G = R = Y = D = Z = ""
+
+CONF = "/etc/pseudodragon/pseudodragon.conf"
+PASS = 0
+FAIL = 0
+QUIET = False
+
+
+def conf(key, default=""):
+    try:
+        for line in open(CONF):
+            line = line.strip()
+            if line.startswith(key + "="):
+                return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return default
+
+
+def sh(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    except Exception:
+        return None
+
+
+def active(unit):
+    r = sh("systemctl", "is-active", unit)
+    return bool(r and r.stdout.strip() == "active")
+
+
+def chk(label, ok, detail=""):
+    global PASS, FAIL
+    if ok:
+        PASS += 1
+        if not QUIET:
+            print(f"  {G}✓{Z} {label}")
+    else:
+        FAIL += 1
+        print(f"  {R}✗{Z} {label}" + (f"  {D}{detail}{Z}" if detail else ""))
+    return ok
+
+
+def in_group(user, group):
+    try:
+        g = grp.getgrnam(group)
+        if user in g.gr_mem:
+            return True
+        return pwd.getpwnam(user).pw_gid == g.gr_gid
+    except KeyError:
+        return False
+
+
+def load_manifest(path):
+    import tomllib
+    with open(path, "rb") as f:
+        d = tomllib.load(f)
+    return d.get("swarm", {}), d.get("bot", {})
+
+
+def check_framework(swarm):
+    print(f"{D}framework{Z}")
+    chk("/opt/pseudodragon deployed", os.path.isdir("/opt/pseudodragon"))
+    chk("pds on PATH", os.path.exists("/usr/local/bin/pds"))
+    chk("config /etc/pseudodragon/pseudodragon.conf", os.path.isfile(CONF))
+    chk("shared scaffold /usr/share/pseudodragon/CLAUDE.md", os.path.isfile("/usr/share/pseudodragon/CLAUDE.md"))
+    group = swarm.get("group", "pseudodragon")
+    try:
+        grp.getgrnam(group); ok = True
+    except KeyError:
+        ok = False
+    chk(f"group '{group}' exists", ok)
+    root = conf("SWARM_ROOT", "/srv/pseudodragon")
+    for d in ("brains", "comms", "reference", "state"):
+        chk(f"{root}/{d}", os.path.isdir(os.path.join(root, d)))
+    chk("nexus user", _user_exists("nexus"))
+    chk("nexus daemon active", active("pds-nexus.service"))
+    return root
+
+
+def _user_exists(name):
+    try:
+        pwd.getpwnam(name); return True
+    except KeyError:
+        return False
+
+
+def check_corpus(bots):
+    """Only relevant if any bot has a reading_list."""
+    if not any(b.get("reading_list") for b in bots.values()):
+        return
+    print(f"{D}corpus (know){Z}")
+    chk("corpora dir /srv/pseudodragon/corpora", os.path.isdir("/srv/pseudodragon/corpora"))
+    chk("corpus daemon active", active("pds-corpus.service"))
+
+
+def check_bot(name, b, root, group):
+    print(f"{D}bot {name}{Z}  ({b.get('role','?')} · {b.get('mind','?')})")
+    user = b.get("user", name)
+    shared = user.startswith("(") or "beren1hand" in user
+    declared_user = name if shared else user
+    if not shared:
+        ok = _user_exists(user)
+        chk(f"user '{user}' exists", ok)
+        if ok:
+            chk(f"user in group '{group}'", in_group(user, group))
+    # brain
+    brain = os.path.join(root, "brains", name)
+    has_brain = os.path.isdir(brain)
+    chk(f"brain {brain}", has_brain)
+    if has_brain:
+        st = os.stat(brain)
+        # brain must NOT be group-writable (injection guard) — see new-bot
+        chk("brain not group-writable", not (st.st_mode & 0o020), oct(st.st_mode & 0o777))
+        owner = pwd.getpwuid(st.st_uid).pw_name if not shared else None
+        if not shared:
+            chk(f"brain owned by {user}", owner == user, f"owned by {owner}")
+        chk("CLAUDE.md present", os.path.isfile(os.path.join(brain, "CLAUDE.md")))
+    # runtime
+    mind = b.get("mind", "continuous")
+    if mind == "continuous":
+        # continuous bots are remote-control sessions; the unit may run pds-bot OR a session
+        ok = active(f"pds-bot@{name}.service") or _remote_running(name)
+        chk("runtime up (pds-bot@ or remote-control session)", ok)
+    else:
+        chk("on-demand (no always-on unit expected)", True)
+    # freedom grant
+    freedom = b.get("freedom", "standard")
+    if freedom in ("operator", "artificer"):
+        sf = f"/etc/sudoers.d/pds-{declared_user}"
+        chk(f"freedom '{freedom}' sudoers drop-in", os.path.exists(sf), sf)
+    elif freedom == "verdict-only":
+        chk("security verdict sudoers", os.path.exists("/etc/sudoers.d/pds-security-checks"))
+    # reading list resolves
+    rl = b.get("reading_list")
+    if rl:
+        r = sh("/usr/local/bin/pds", "corpus", "resolve", rl) or sh("pds", "corpus", "resolve", rl)
+        ok = bool(r and r.returncode == 0 and "leaf corpora" in (r.stdout or ""))
+        chk(f"reading_list '{rl}' resolves", ok)
+
+
+def _remote_running(name):
+    r = sh("pgrep", "-af", f"remote-control {name}")
+    return bool(r and r.stdout.strip())
+
+
+def main(argv):
+    global QUIET
+    ap = argparse.ArgumentParser(prog="pds health", add_help=True)
+    default_manifest = os.path.join(os.path.dirname(CONF), "swarm.toml")
+    ap.add_argument("--manifest", default=default_manifest)
+    ap.add_argument("--bot", default="", help="check only this bot")
+    ap.add_argument("-q", action="store_true", help="only show failures")
+    args = ap.parse_args(argv)
+    QUIET = args.q
+    if not os.path.isfile(args.manifest):
+        sys.exit(f"pds health: no manifest at {args.manifest} (create one: pds discover ... -o {args.manifest})")
+    swarm, bots = load_manifest(args.manifest)
+    group = swarm.get("group", "pseudodragon")
+    print(f"{D}swarm manifest: {args.manifest} — {len(bots)} bots declared{Z}\n")
+    if args.bot:
+        root = conf("SWARM_ROOT", "/srv/pseudodragon")
+        if args.bot not in bots:
+            sys.exit(f"pds health: '{args.bot}' not in manifest")
+        check_bot(args.bot, bots[args.bot], root, group)
+    else:
+        root = check_framework(swarm)
+        check_corpus(bots)
+        for name in sorted(bots):
+            check_bot(name, bots[name], root, group)
+    total = PASS + FAIL
+    color = G if FAIL == 0 else R
+    print(f"\n  {color}{PASS}/{total} checks passed{Z}" + (f"  ({FAIL} failed)" if FAIL else " — swarm healthy ✨"))
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -765,6 +765,7 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   init                      set up the swarm (root): group, dirs, secrets, nexus, systemd
   init-defaults             create the 4 default bots (hephaestus sysassist conductor assistant)
   discover --from <tree>    bootstrap a swarm.toml manifest from an existing swarm (read-only)
+  health [--manifest f]     check reality against the manifest (exists/running/permissioned; nonzero on fail)
   new-bot <name> [role] [--engine claude|ollama|codex] [--model M] [--private] [--readonly]   create + start a bot
                             --private = RAM enclave (tmpfs, 2700, no bot-mail); wiped on removal
                             default is capable (web + internet + tools); --readonly = no shell/writes/web
@@ -853,6 +854,7 @@ case "$cmd" in
     if [ "${1:-}" = serve ]; then shift; exec "${PDS_CORPUS_PYTHON:-python3}" "$PDS_PREFIX/libexec/pds-corpus-serve" "$@"; fi
     exec "${PDS_CORPUS_PYTHON:-python3}" "$PDS_PREFIX/libexec/pds-corpus" "$@";;
   discover) exec python3 "$PDS_PREFIX/libexec/pds-discover" "$@";;
+  health) exec python3 "$PDS_PREFIX/libexec/pds-health" "$@";;
   freedom) cmd_freedom "$@";;
   remote) cmd_remote "$@";;
   audit) cmd_audit "$@";;
