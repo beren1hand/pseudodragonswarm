@@ -381,6 +381,19 @@ if [ "${PDS_GO:-0}" = 1 ]; then
   exit 0
 fi
 
+# --preview / PDS_PREVIEW=1: render the wizard's chrome (banner + a few screens) and
+# exit — for tuning the fixed-width layout without installing anything. Touches nothing.
+# On slow links, prepend PDS_NO_GUM=1 to skip the one-time gum download.
+case "${1:-}" in --preview|preview) PDS_PREVIEW=1;; esac
+if [ "${PDS_PREVIEW:-0}" = 1 ]; then
+  ensure_gum >/dev/null 2>&1; clear 2>/dev/null || true; banner
+  step "🏰  Choose your realm"; note "the header, the mural, and this rule are all ${W} cols wide (fixed)."; ok "Realm → vm"
+  step "🔮  The spark of mind"; note "what lights each creature's mind."; ok "Mind → claude"
+  phase "🔨  Forging the core";  note "(this is where the real install would begin)"
+  printf "\n  ${G}✓${Z} preview only — nothing was changed.\n"
+  exit 0
+fi
+
 # ------------------------------------------------------------------ flow ----
 ensure_gum                       # fetch gum (one-time) BEFORE the first paint; clear wipes the fetch line
 clear 2>/dev/null || true
