@@ -29,9 +29,17 @@ RULE="$(printf '─%.0s' $(seq 1 "$W"))"
 line(){ printf "${D}  %s${Z}\n" "$RULE"; }
 step(){ STEP=$((STEP+1)); printf "\n${G}${B}  %s${Z}  ${D}(step %s/%s)${Z}\n" "$1" "$STEP" "$TOTAL"; line; }
 phase(){ printf "\n${G}${B}  %s${Z}\n" "$1"; line; }
-note(){ printf "  %s\n" "$*"; }
-ok(){   printf "  ${G}✓${Z} %s\n" "$*"; }
-warn(){ printf "  ${Y}!${Z} %s\n" "$*"; }
+# ANSI-aware word-wrap to a display width (color codes don't count toward width),
+# so body text never runs past the W-wide rule.
+_wrap(){ awk -v W="$1" '{
+  n=split($0,a," "); line=""; vis=0
+  for(i=1;i<=n;i++){ s=a[i]; t=s; gsub(/\033\[[0-9;]*m/,"",t); L=length(t)
+    if(vis>0 && vis+1+L>W){ print line; line=s; vis=L }
+    else if(vis>0){ line=line " " s; vis=vis+1+L } else { line=s; vis=L } }
+  print line }'; }
+note(){ printf '%s\n' "$*" | _wrap "$W"      | sed 's/^/  /'; }
+ok(){   printf '%s\n' "$*" | _wrap "$((W-2))" | { IFS= read -r l; printf "  ${G}✓${Z} %s\n" "$l"; while IFS= read -r l; do printf "    %s\n" "$l"; done; }; }
+warn(){ printf '%s\n' "$*" | _wrap "$((W-2))" | { IFS= read -r l; printf "  ${Y}!${Z} %s\n" "$l"; while IFS= read -r l; do printf "    %s\n" "$l"; done; }; }
 die(){  printf "  ${R}✗ %s${Z}\n" "$*" >&2; exit 1; }
 
 GUM=""   # set by ensure_gum(); "" → plain-bash prompts (graceful fallback everywhere)
@@ -76,15 +84,15 @@ ensure_gum(){
 # (Ported from the pseudodragonswarm.org hero mural: sky → ridge → forest → ground.
 # All cells are uniform-width emoji, so the rows self-align — no centering math.)
 mural(){
-  local w c rr out
+  local w c rr out sky=4 forest=3            # taller scene (like the website): 4 sky + ridge + 3 forest + ground
   w=$(( W / 2 ))   # each emoji is 2 columns wide, so W/2 emoji == W columns — matches the body rule
-  for rr in 1 2; do out=""                       # sky
+  for ((rr=0;rr<sky;rr++)); do out=""            # sky — dragons, clouds, stars, a rare moon
     for ((c=0;c<w;c++)); do case $((RANDOM%100)) in
       [0-9]|1[0-5]) out+="🐉";; 1[6-9]|2[01]) out+="☁️";; 2[2-6]) out+="✨";; 27) out+="🌙";; *) out+="🟦";;
     esac; done; printf '  %s\n' "$out"; done
-  out=""; for ((c=0;c<w;c++)); do case $((RANDOM%10)) in 0) out+="🌋";; *) out+="🗻";; esac; done; printf '  %s\n' "$out"
-  local sp=("💎" "🦉" "🍄" "🥚" "🦌" "🦣") s srow scol; s="${sp[$((RANDOM%${#sp[@]}))]}"; srow=$((1+RANDOM%2)); scol=$((RANDOM%w))
-  for rr in 1 2; do out=""                        # forest, with one rare easter egg
+  out=""; for ((c=0;c<w;c++)); do case $((RANDOM%10)) in 0) out+="🌋";; *) out+="🗻";; esac; done; printf '  %s\n' "$out"   # ridge
+  local sp=("💎" "🦉" "🍄" "🥚" "🦌" "🦣") s srow scol; s="${sp[$((RANDOM%${#sp[@]}))]}"; srow=$((RANDOM%forest)); scol=$((RANDOM%w))
+  for ((rr=0;rr<forest;rr++)); do out=""          # forest, with one rare easter egg
     for ((c=0;c<w;c++)); do
       if [ "$rr" = "$srow" ] && [ "$c" = "$scol" ]; then out+="$s"; continue; fi
       case $((RANDOM%100)) in [0-9]|1[01]) out+="🏡";; 1[2-4]) out+="🪨";; *) case $((RANDOM%2)) in 0) out+="🌳";; *) out+="🌲";; esac;; esac
@@ -398,14 +406,10 @@ fi
 ensure_gum                       # fetch gum (one-time) BEFORE the first paint; clear wipes the fetch line
 clear 2>/dev/null || true
 banner
-cat <<INTRO
-
-  Welcome, summoner. 🐉  You're about to raise a small swarm of agents — each its
-  own creature in its own burrow, reachable from your shell, the Claude app, or
-  Telegram. The rite is short on purpose; your swarm grows the rest with you.
-
-  A few choices, then we'll name the tokens you'll need for the road.
-INTRO
+printf '\n'
+note "Welcome, summoner. 🐉 You're about to raise a small swarm of agents — each its own creature in its own burrow, reachable from your shell, the Claude app, or Telegram. The rite is short on purpose; your swarm grows the rest with you."
+printf '\n'
+note "A few choices, then we'll name the tokens you'll need for the road."
 [ "$UNATTENDED" = 1 ] || { read -rp "  Press Enter to step through the gate… 🐉 " _ || true; }
 
 step "🏰  Choose your realm"
