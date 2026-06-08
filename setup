@@ -86,9 +86,9 @@ ensure_gum(){
 mural(){
   local w c rr out sky=4 forest=3            # taller scene (like the website): 4 sky + ridge + 3 forest + ground
   w=$(( W / 2 ))   # each emoji is 2 columns wide, so W/2 emoji == W columns — matches the body rule
-  for ((rr=0;rr<sky;rr++)); do out=""            # sky — dragons, clouds, stars, a rare moon
+  for ((rr=0;rr<sky;rr++)); do out=""            # sky — blue, dragons, sparkles, clouds (widely supported only)
     for ((c=0;c<w;c++)); do case $((RANDOM%100)) in
-      [0-9]|1[0-5]) out+="🐉";; 1[6-9]|2[01]) out+="☁️";; 2[2-6]) out+="✨";; 27) out+="🌙";; *) out+="🟦";;
+      [0-9]|1[0-5]) out+="🐉";; 1[6-9]|2[01]) out+="☁️";; 2[2-6]) out+="✨";; *) out+="🟦";;
     esac; done; printf '  %s\n' "$out"; done
   out=""; for ((c=0;c<w;c++)); do case $((RANDOM%10)) in 0) out+="🌋";; *) out+="🗻";; esac; done; printf '  %s\n' "$out"   # ridge
   local sp=("💎" "🦉" "🍄" "🥚" "🦌" "🦣") s srow scol; s="${sp[$((RANDOM%${#sp[@]}))]}"; srow=$((RANDOM%forest)); scol=$((RANDOM%w))
