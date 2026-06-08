@@ -186,7 +186,7 @@ pds_mount_enclave(){
 
 cmd_new_bot(){
   pds_need_root new-bot
-  local plugin="core" eng="" model="" sharuser="" private=0 readonly=0; local -a pos=()
+  local plugin="core" eng="" model="" sharuser="" private=0 readonly=0 nostart=0 importdir="" readinglist=""; local -a pos=()
   while [ $# -gt 0 ]; do case "$1" in
     --engine) eng="$2"; shift 2;;
     --model)  model="$2"; shift 2;;
@@ -194,6 +194,9 @@ cmd_new_bot(){
     --user)   sharuser="$2"; shift 2;;
     --private) private=1; shift;;
     --readonly) readonly=1; shift;;
+    --no-start) nostart=1; shift;;
+    --import) importdir="$2"; shift 2;;
+    --reading-list) readinglist="$2"; shift 2;;
     *) pos+=("$1"); shift;;
   esac; done
   local name="${pos[0]:-}" role="${pos[1]:-assistant}"
@@ -228,7 +231,7 @@ cmd_new_bot(){
     chmod 2750 "$brain" 2>/dev/null || true; chmod 2770 "$brain/inbox" 2>/dev/null || true
     chmod g-w "$brain/CLAUDE.md" "$brain/soul.md" "$brain/directions.md" "$brain/identity.md" 2>/dev/null || true
     pds_register_bot "$name" "$role" "$user" "$plugin" 2>/dev/null || true
-    pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 || true
+    [ "$nostart" = 1 ] || pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 || true
     echo ">> bot '$name' already present — kept its brain (PDS_FORCE=1 to re-scaffold)"
     return 0
   fi
@@ -254,17 +257,29 @@ EOF
     # (ProtectSystem=strict, ReadWritePaths) + (in a VM) the VM boundary, not by a
     # tool denylist. `--readonly` gives the locked-down profile (no shell/writes/web)
     # for bots that should only read + talk.
+    local mcpflag=""; [ -n "$readinglist" ] && mcpflag='"enableAllProjectMcpServers": true, '
     if [ "$readonly" = 1 ]; then
-      printf '%s\n' '{ "permissions": { "deny": ["Bash","Edit","Write","WebFetch","WebSearch"] } }' > "$ccd/settings.json"
+      printf '%s\n' "{ ${mcpflag}\"permissions\": { \"deny\": [\"Bash\",\"Edit\",\"Write\",\"WebFetch\",\"WebSearch\"] } }" > "$ccd/settings.json"
     else
-      printf '%s\n' '{ "permissions": { "allow": ["WebSearch","WebFetch","Bash","Read","Write","Edit","Glob","Grep"] } }' > "$ccd/settings.json"
+      printf '%s\n' "{ ${mcpflag}\"permissions\": { \"allow\": [\"WebSearch\",\"WebFetch\",\"Bash\",\"Read\",\"Write\",\"Edit\",\"Glob\",\"Grep\"] } }" > "$ccd/settings.json"
     fi
     # Pre-accept onboarding + trust for the brain so `remote`/headless launches don't
     # stall on the welcome/theme/trust prompts (the brain is framework-created).
     python3 "$PDS_PREFIX/libexec/pds-seed-claude-onboarding" "$ccd/.claude.json" "$brain" 2>/dev/null || true
   fi
-  pds_stamp_claude_md "$brain" "$Name" "$role"      # native-embed shared scaffold + canon
+  if [ -n "$importdir" ] && [ -d "$importdir" ]; then   # migration: overlay the bot's REAL identity over the generic role scaffold
+    echo ">> importing brain content from $importdir"
+    rsync -a --exclude='CLAUDE.md' --exclude='.claude' --exclude='.git' \
+          --exclude='inbox' --exclude='outbox' --exclude='archive' "$importdir"/ "$brain"/ 2>/dev/null || true
+  fi
+  pds_stamp_claude_md "$brain" "$Name" "$role"      # native-embed shared scaffold + canon (the now-real soul/directions)
   pds_scaffold_palace "$brain" "$Name"              # the bot's own walkable memory
+  if [ -n "$readinglist" ]; then                    # wire this bot's corpus reading-list (the "know" faculty)
+    cat > "$brain/.mcp.json" <<EOF
+{ "mcpServers": { "corpus": { "command": "${PDS_CORPUS_PYTHON:-/opt/pseudodragon/venv/corpus/bin/python}", "args": ["$PDS_PREFIX/libexec/pds-corpus-mcp"], "env": { "PDS_CORPUS_READING_LIST": "$readinglist", "PDS_CORPUS_SOCK": "/run/pseudodragon/corpus.sock" } } } }
+EOF
+    echo ">> reading-list '$readinglist' wired (corpus MCP)"
+  fi
   chown -R "$user:$GROUP" "$brain"
   # Least privilege: the brain is NOT group-writable, so no other group member can
   # replace this bot's prompt-embedded files (CLAUDE.md + canon) — that would be
@@ -296,8 +311,9 @@ EOF
     mkdir -p "$SWARM_ROOT/state/private"; : > "$SWARM_ROOT/state/private/$name"
     echo ">> 🔒 private bot: RAM enclave (tmpfs), 2700, no bot-mail. Destroy with:  pds rm-bot $name"
   fi
-  pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 \
-    && echo ">> pds-bot@$name started" || echo ">> WARN: could not start pds-bot@$name"
+  if [ "$nostart" = 1 ]; then echo ">> pds-bot@$name created (not started — --no-start; cutover will start it)"
+  else pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 \
+    && echo ">> pds-bot@$name started" || echo ">> WARN: could not start pds-bot@$name"; fi
   [ "$eng" = claude ] && echo ">> claude bot — authenticate it:  sudo pds auth $name"
   if [ "$role" = security ]; then                   # the watchman: hourly sweep + a narrow verdict grant
     # The sweep runs AS this bot (whatever its friendly name) — stamp its real user
@@ -309,8 +325,10 @@ EOF
     visudo -cf /etc/sudoers.d/pds-security-checks >/dev/null 2>&1 || { rm -f /etc/sudoers.d/pds-security-checks; echo ">> WARN: security verdict-grant rejected by visudo"; }
     mkdir -p "$SWARM_ROOT/state/audit"; chown "$user:$GROUP" "$SWARM_ROOT/state/audit"; chmod 2770 "$SWARM_ROOT/state/audit"
     pds_systemctl daemon-reload
-    pds_systemctl enable --now pds-security.timer >/dev/null 2>&1 && echo ">> security sweep scheduled (hourly)"
-    "$PDS_PREFIX/libexec/pds-security-sweep" >/dev/null 2>&1 || true   # one sweep now so 'audit' has something
+    if [ "$nostart" != 1 ]; then
+      pds_systemctl enable --now pds-security.timer >/dev/null 2>&1 && echo ">> security sweep scheduled (hourly)"
+      "$PDS_PREFIX/libexec/pds-security-sweep" >/dev/null 2>&1 || true   # one sweep now so 'audit' has something
+    fi
   fi
   return 0
 }
@@ -766,6 +784,7 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   init-defaults             create the 4 default bots (hephaestus sysassist conductor assistant)
   discover --from <tree>    bootstrap a swarm.toml manifest from an existing swarm (read-only)
   health [--manifest f]     check reality against the manifest (exists/running/permissioned; nonzero on fail)
+  migrate [--manifest f]    reconcile an existing swarm into v0.2 from the manifest (stages; doesn't start)
   new-bot <name> [role] [--engine claude|ollama|codex] [--model M] [--private] [--readonly]   create + start a bot
                             --private = RAM enclave (tmpfs, 2700, no bot-mail); wiped on removal
                             default is capable (web + internet + tools); --readonly = no shell/writes/web
@@ -855,6 +874,7 @@ case "$cmd" in
     exec "${PDS_CORPUS_PYTHON:-python3}" "$PDS_PREFIX/libexec/pds-corpus" "$@";;
   discover) exec python3 "$PDS_PREFIX/libexec/pds-discover" "$@";;
   health) exec python3 "$PDS_PREFIX/libexec/pds-health" "$@";;
+  migrate) exec bash "$PDS_PREFIX/libexec/pds-migrate" "$@";;
   freedom) cmd_freedom "$@";;
   remote) cmd_remote "$@";;
   audit) cmd_audit "$@";;

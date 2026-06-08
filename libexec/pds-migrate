@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# pds-migrate — reconcile an existing swarm INTO v0.2, driven by the manifest.
+#
+# Reads swarm.toml (from `pds discover`) and, for each bot, scaffolds it the v0.2
+# way by REUSING new-bot (user, brain perms, CLAUDE.md stamp + injection guard,
+# memory palace, freedom grant, systemd unit) while IMPORTING the bot's real
+# identity (soul/directions/mindmap) from its discovered brain_src and wiring its
+# corpus reading-list. It does NOT start anything: staging is reversible, and the
+# cutover (`pds start <bot>`, after stopping the legacy twin) flips bots live one
+# at a time. The old tree is only ever READ — copy, never move.
+#
+#   pds migrate [--manifest f] [--bot X] [--dry-run]
+set -uo pipefail
+PDS_PREFIX="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"; export PDS_PREFIX
+# shellcheck source=/dev/null
+. "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
+[ "$(id -u)" = 0 ] || { echo "pds migrate: run as root (sudo pds migrate)"; exit 1; }
+
+MANIFEST="$(dirname "$PDS_CONF")/swarm.toml"; ONLY=""; DRY=0
+while [ $# -gt 0 ]; do case "$1" in
+  --manifest) MANIFEST="$2"; shift 2;;
+  --bot) ONLY="$2"; shift 2;;
+  --dry-run) DRY=1; shift;;
+  *) echo "pds migrate: unknown arg '$1' (usage: pds migrate [--manifest f] [--bot X] [--dry-run])"; exit 1;;
+esac; done
+[ -f "$MANIFEST" ] || { echo "pds migrate: no manifest at $MANIFEST (run: pds discover --from <tree> -o $MANIFEST)"; exit 1; }
+
+role_template_exists(){
+  [ -d "$PDS_PREFIX/roles/$1" ] && return 0
+  local d; for d in "$PDS_PREFIX"/plugins/*/roles/"$1"; do [ -d "$d" ] && return 0; done
+  return 1
+}
+
+# one '|'-delimited line per bot: name|role|engine|model|reading_list|freedom|brain_src
+mapfile -t ROWS < <(python3 - "$MANIFEST" "$ONLY" <<'PY'
+import sys, tomllib
+d = tomllib.load(open(sys.argv[1], "rb")); only = sys.argv[2]
+for name, b in (d.get("bot") or {}).items():
+    if only and name != only:
+        continue
+    g = lambda k: str(b.get(k, "")).replace("|", " ").strip()
+    print("|".join([name, g("role") or "assistant", g("engine") or "claude",
+                    g("model"), g("reading_list"), g("freedom"), g("brain_src")]))
+PY
+)
+[ "${#ROWS[@]}" -gt 0 ] || { echo "pds migrate: no bots in $MANIFEST"; exit 1; }
+
+echo ">> migrating ${#ROWS[@]} bot(s) from $MANIFEST  (staging only — nothing is started)"
+ok=0; fail=0
+for row in "${ROWS[@]}"; do
+  IFS='|' read -r name role engine model rl freedom src <<<"$row"
+  if ! role_template_exists "$role"; then
+    echo "   ($name: no '$role' role template — using 'assistant' base; identity comes from --import)"
+    role=assistant
+  fi
+  echo "── $name  (role=$role engine=$engine${rl:+ reading_list=$rl} freedom=${freedom:-standard})"
+  if [ "$DRY" = 1 ]; then
+    echo "   would: new-bot $name $role --engine $engine ${model:+--model $model} ${src:+--import $src} ${rl:+--reading-list $rl} --no-start"
+    ok=$((ok + 1)); continue
+  fi
+  args=("$name" "$role" --engine "$engine" --no-start)
+  [ -n "$model" ] && args+=(--model "$model")
+  [ -n "$src" ] && [ -d "$src" ] && args+=(--import "$src")
+  [ -n "$rl" ] && args+=(--reading-list "$rl")
+  if "$PDS_PREFIX/bin/pds" new-bot "${args[@]}"; then
+    case "$freedom" in operator|artificer) "$PDS_PREFIX/bin/pds" freedom "$freedom" "$name" >/dev/null 2>&1 || true;; esac
+    ok=$((ok + 1))
+  else
+    echo "   ✗ migrate failed for $name"; fail=$((fail + 1))
+  fi
+done
+echo
+echo ">> migrated $ok bot(s)$([ "$fail" -gt 0 ] && echo ", $fail failed"). verify:  pds health --manifest $MANIFEST"
+echo ">> nothing started — cut over one at a time:  pds start <bot>   (after stopping its legacy twin)"
+[ "$fail" = 0 ]
