@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""pds-corpus-serve — the corpus gateway DAEMON (the bot-facing half of the gateway).
+
+WHY a daemon: chromadb opens its sqlite store READ-WRITE even to *query* (WAL/lock),
+so a bot that only has group-read on a corpus gets "attempt to write a readonly
+database". A read-only bot therefore cannot open an index at all. This daemon is the
+single owner that holds the corpora RW and answers queries over a unix socket; bots
+reach it through the thin `pds-corpus-mcp` client and never touch the index files.
+That keeps the corpora un-poisonable (bots have no write path) while still queryable.
+
+Protocol — one request per connection, newline-delimited JSON:
+  ->  {"reading_list": "kant", "query": "what is the categorical imperative?", "top_k": 6}
+  <-  {"ok": true, "reading_list": "kant", "leaves": ["kant"], "hits": [ {distance, document, metadata, corpus}, ... ]}
+  <-  {"ok": false, "error": "..."}
+
+Socket: $PDS_CORPUS_SOCK (default /run/pseudodragon/corpus.sock), mode 0660 so members
+of the pseudodragon group can connect; nobody else. Reuses pds-corpus (same dir) for
+resolve / embed / fan-out / fuse, so the CLI and the daemon can never diverge.
+"""
+import json
+import os
+import socket
+import sys
+from importlib.machinery import SourceFileLoader
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+pc = SourceFileLoader("pds_corpus", os.path.join(HERE, "pds-corpus")).load_module()
+
+SOCK = os.environ.get("PDS_CORPUS_SOCK", "/run/pseudodragon/corpus.sock")
+DEFAULT_TOP_K = int(os.environ.get("PDS_CORPUS_TOP_K", "6"))
+MAX_REQ = 1_000_000  # 1 MB request cap
+
+
+class Registry:
+    """The registry, reloaded automatically when registry.toml changes on disk — so
+    `pds corpus add` (ingest) is picked up without a daemon restart."""
+    def __init__(self):
+        self.path = os.path.join(pc.CORPORA_DIR, "registry.toml")
+        self._mtime = None
+        self._reg = None
+        self.reload()
+
+    def reload(self):
+        self._reg = pc.load_registry()
+        try:
+            self._mtime = os.path.getmtime(self.path)
+        except OSError:
+            self._mtime = None
+
+    def get(self):
+        try:
+            m = os.path.getmtime(self.path)
+        except OSError:
+            m = None
+        if m != self._mtime:
+            self.reload()
+        return self._reg
+
+
+def handle(registry, req):
+    name = (req.get("reading_list") or req.get("name") or "").strip()
+    qtext = (req.get("query") or "").strip()
+    try:
+        top_k = int(req.get("top_k") or DEFAULT_TOP_K)
+    except (TypeError, ValueError):
+        top_k = DEFAULT_TOP_K
+    if not name or not qtext:
+        return {"ok": False, "error": "request needs both 'reading_list' and 'query'"}
+    reg = registry.get()
+    if req.get("op") == "resolve":  # cheap introspection: what does this name expand to?
+        return {"ok": True, "reading_list": name, "leaves": pc.resolve(name, reg)}
+    try:
+        leaves, hits = pc.query(name, qtext, top_k, reg)
+        return {"ok": True, "reading_list": name, "leaves": leaves, "hits": hits}
+    except SystemExit as e:           # pc.query raises SystemExit when a name resolves to nothing
+        return {"ok": False, "error": str(e)}
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
+def recv_request(conn):
+    buf = b""
+    while b"\n" not in buf and len(buf) < MAX_REQ:
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        buf += chunk
+    return buf.split(b"\n", 1)[0]
+
+
+def serve():
+    registry = Registry()
+    d = os.path.dirname(SOCK)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    if os.path.exists(SOCK):
+        os.unlink(SOCK)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(SOCK)
+    os.chmod(SOCK, 0o660)  # group (pseudodragon) read/write; world none
+    s.listen(64)
+    reg = registry.get()
+    print(f"pds-corpus-serve: listening on {SOCK} "
+          f"({len(reg['author'])} authors, {len(reg['node'])} nodes, "
+          f"{len(reg['ensemble'])} ensembles)", file=sys.stderr, flush=True)
+    while True:
+        try:
+            conn, _ = s.accept()
+        except KeyboardInterrupt:
+            break
+        try:
+            raw = recv_request(conn)
+            if raw.strip():
+                resp = handle(registry, json.loads(raw.decode("utf-8", "replace")))
+            else:
+                resp = {"ok": False, "error": "empty request"}
+        except Exception as e:
+            resp = {"ok": False, "error": f"bad request: {type(e).__name__}: {e}"}
+        try:
+            conn.sendall((json.dumps(resp) + "\n").encode())
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+
+if __name__ == "__main__":
+    serve()

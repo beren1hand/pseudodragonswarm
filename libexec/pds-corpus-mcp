@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""pds-corpus-mcp — the thin bot-side corpus client (a FastMCP server).
+
+A bot runs THIS as an MCP server. It exposes one tool — search_corpus(query, top_k) —
+pinned to the bot's reading list via $PDS_CORPUS_READING_LIST. It holds NO chromadb and
+never touches an index file: it sends a JSON request to pds-corpus-serve over the unix
+socket and formats the fused passages. So a "Kant bot" and a "Sangha bot" differ only by
+that one env var — persona + reading-list, exactly the swarm's bot model.
+
+  PDS_CORPUS_READING_LIST   the reading list this bot may search (author / node / ensemble)
+  PDS_CORPUS_SOCK           the gateway socket (default /run/pseudodragon/corpus.sock)
+  PDS_CORPUS_TOP_K          default number of passages (default 6)
+"""
+import json
+import os
+import socket
+import sys
+
+try:
+    from mcp.server.fastmcp import FastMCP
+except ImportError:
+    sys.stderr.write("pds-corpus-mcp: the 'mcp' package is required (the corpus venv provides it)\n")
+    raise
+
+READING_LIST = os.environ.get("PDS_CORPUS_READING_LIST", "").strip()
+SOCK = os.environ.get("PDS_CORPUS_SOCK", "/run/pseudodragon/corpus.sock")
+DEFAULT_TOP_K = int(os.environ.get("PDS_CORPUS_TOP_K", "6"))
+
+mcp = FastMCP("pds-corpus")
+
+
+def _ask(payload, timeout=130):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect(SOCK)
+    except OSError as e:
+        return {"ok": False, "error": f"corpus gateway unreachable at {SOCK}: {e}"}
+    try:
+        s.sendall((json.dumps(payload) + "\n").encode())
+        buf = b""
+        while b"\n" not in buf:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+        return json.loads(buf.split(b"\n", 1)[0].decode("utf-8", "replace"))
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    finally:
+        s.close()
+
+
+@mcp.tool()
+def search_corpus(query: str, top_k: int = DEFAULT_TOP_K) -> str:
+    """Search this bot's own corpus (its reading list) for passages relevant to `query`,
+    and return the most relevant ones with their source and similarity distance. Use it to
+    ground answers in the primary texts instead of relying on memory."""
+    if not READING_LIST:
+        return "No reading list is configured for this bot (PDS_CORPUS_READING_LIST is unset)."
+    resp = _ask({"reading_list": READING_LIST, "query": query, "top_k": int(top_k)})
+    if not resp.get("ok"):
+        return f"corpus search failed: {resp.get('error', 'unknown error')}"
+    hits = resp.get("hits", [])
+    if not hits:
+        return f"No passages found in '{READING_LIST}' for: {query}"
+    leaves = resp.get("leaves", [])
+    out = [f"# {len(hits)} passages from '{READING_LIST}' "
+           f"({len(leaves)} corpora: {', '.join(leaves)}) for: {query}\n"]
+    for h in hits:
+        m = h.get("metadata") or {}
+        src = m.get("work") or m.get("source") or m.get("title") or h.get("corpus", "")
+        snippet = " ".join((h.get("document") or "").split())
+        out.append(f"[{h.get('corpus', '')}{(' · ' + str(src)) if src else ''}] "
+                   f"(d={h.get('distance', 0):.3f})\n{snippet}\n")
+    return "\n".join(out)
+
+
+if __name__ == "__main__":
+    mcp.run()

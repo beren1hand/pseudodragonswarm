@@ -14,11 +14,13 @@ without materializing one.
 
   pds corpus list                       # show the registry: authors, nodes, ensembles
   pds corpus resolve <name>             # what leaf corpora does <name> expand to?
-  pds corpus query <name> "<question>" [--top-k N]   # resolve -> embed -> fan-out -> merge
+  pds corpus query <name> "<question>" [--top-k N]   # DIRECT: open chroma here (admin; needs RW)
+  pds corpus ask   <name> "<question>" [--top-k N]   # via the running daemon (the path bots use)
+  pds corpus serve                      # (run the daemon — dispatched to pds-corpus-serve)
 
 Registry: $PDS_CORPORA_DIR/registry.toml (default /srv/pseudodragon/corpora).
 Indexes:  $PDS_CORPORA_DIR/<index>/  (Chroma). Embedding: bge-m3 via $OLLAMA_HOST.
-chromadb is imported lazily so `list`/`resolve` work without it.
+chromadb is imported lazily so `list`/`resolve`/`ask` work without it.
 """
 import json
 import os
@@ -27,6 +29,7 @@ import sys
 CORPORA_DIR = os.environ.get("PDS_CORPORA_DIR", "/srv/pseudodragon/corpora")
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
 EMBED_MODEL = os.environ.get("RAG_EMBED_MODEL", "bge-m3")
+SOCK = os.environ.get("PDS_CORPUS_SOCK", "/run/pseudodragon/corpus.sock")
 
 
 def load_registry(path=None):
@@ -116,11 +119,35 @@ def query(name, qtext, top_k, reg):
     return leaves, fuse(per_leaf, top_k)
 
 
+def corpus_ask(name, qtext, top_k):
+    """Query the running gateway daemon over the unix socket — the same path bots use,
+    so it works with NO chromadb here and NO write access to the corpora."""
+    import socket
+    payload = json.dumps({"reading_list": name, "query": qtext, "top_k": top_k}).encode()
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(130)
+    try:
+        s.connect(SOCK)
+    except OSError as e:
+        raise SystemExit(f"pds corpus: gateway not reachable at {SOCK} ({e}).\n"
+                         f"  start it:  sudo systemctl start pds-corpus.service   (or: sudo pds corpus serve)")
+    try:
+        s.sendall(payload + b"\n")
+        buf = b""
+        while b"\n" not in buf:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    finally:
+        s.close()
+    return json.loads(buf.split(b"\n", 1)[0].decode("utf-8", "replace"))
+
+
 # ----------------------------------------------------------------- CLI
 def cmd_list(reg):
     A, N, E = reg["author"], reg["node"], reg["ensemble"]
     print(f"corpora: {len(A)} authors, {len(N)} nodes, {len(E)} ensembles  ({CORPORA_DIR})\n")
-    # top-level traditions (nodes with no parents) and their leaf counts
     tops = sorted(n for n, v in N.items() if not v.get("parents"))
     for t in tops:
         lv = resolve(t, reg)
@@ -137,21 +164,42 @@ def cmd_resolve(reg, name):
     print(f"{name} -> {len(lv)} leaf corpora:\n  " + ", ".join(lv))
 
 
+def _print_hits(title, leaves, hits):
+    print(f"# {title} ({len(leaves)} corpora) — top {len(hits)} hits\n")
+    for h in hits:
+        m = h.get("metadata") or {}
+        src = m.get("work") or m.get("source") or m.get("title") or ""
+        snip = " ".join((h.get("document") or "").split())[:280]
+        print(f"[{h.get('corpus', '')}{(' · ' + str(src)) if src else ''}]  (d={h.get('distance', 0):.3f})")
+        print(f"  {snip}\n")
+
+
 def cmd_query(reg, name, qtext, top_k):
     leaves, hits = query(name, qtext, top_k, reg)
-    print(f"# {name} ({len(leaves)} corpora) — top {len(hits)} for: {qtext}\n")
-    for h in hits:
-        m = h["metadata"]
-        src = m.get("work") or m.get("source") or m.get("title") or ""
-        snip = " ".join(h["document"].split())[:280]
-        print(f"[{h['corpus']}{(' · '+str(src)) if src else ''}]  (d={h['distance']:.3f})")
-        print(f"  {snip}\n")
+    _print_hits(f"{name} (direct) for: {qtext}", leaves, hits)
+
+
+def cmd_ask(name, qtext, top_k):
+    resp = corpus_ask(name, qtext, top_k)
+    if not resp.get("ok"):
+        raise SystemExit(f"pds corpus: {resp.get('error', 'query failed')}")
+    _print_hits(f"{name} (via daemon) for: {qtext}", resp.get("leaves", []), resp.get("hits", []))
+
+
+def _pop_top_k(rest, default=6):
+    if "--top-k" in rest:
+        i = rest.index("--top-k"); k = int(rest[i + 1]); return k, rest[:i] + rest[i + 2:]
+    return default, rest
 
 
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__); return 0
     sub = argv[0]; rest = argv[1:]
+    if sub == "ask":                       # daemon path: no registry/chromadb needed here
+        top_k, rest = _pop_top_k(rest)
+        if len(rest) < 2: raise SystemExit('usage: pds corpus ask <name> "<question>" [--top-k N]')
+        return cmd_ask(rest[0], rest[1], top_k)
     reg = load_registry()
     if sub == "list":
         return cmd_list(reg)
@@ -159,12 +207,10 @@ def main(argv):
         if not rest: raise SystemExit("usage: pds corpus resolve <name>")
         return cmd_resolve(reg, rest[0])
     if sub == "query":
-        top_k = 6
-        if "--top-k" in rest:
-            i = rest.index("--top-k"); top_k = int(rest[i + 1]); rest = rest[:i] + rest[i + 2:]
+        top_k, rest = _pop_top_k(rest)
         if len(rest) < 2: raise SystemExit('usage: pds corpus query <name> "<question>" [--top-k N]')
         return cmd_query(reg, rest[0], rest[1], top_k)
-    raise SystemExit(f"pds corpus: unknown subcommand '{sub}' (list|resolve|query)")
+    raise SystemExit(f"pds corpus: unknown subcommand '{sub}' (list|resolve|query|ask|serve)")
 
 
 if __name__ == "__main__":

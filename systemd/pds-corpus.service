@@ -1,0 +1,31 @@
+[Unit]
+Description=pseudodragon corpus gateway (RAG over reading-lists; the swarm's "know" faculty)
+Documentation=man:pds-corpus-serve
+After=network.target ollama.service
+Wants=ollama.service
+
+[Service]
+Type=simple
+# the corpus user is the SOLE principal that holds the corpora read-write — bots have
+# only group-read, so they cannot open a chroma index directly (it needs RW even to query)
+# and must come through this daemon's socket. That's what keeps the corpora un-poisonable.
+User=corpus
+Group=pseudodragon
+EnvironmentFile=-/etc/pseudodragon/pseudodragon.conf
+Environment=PDS_CORPUS_SOCK=/run/pseudodragon/corpus.sock
+# socket dir, created + group-owned by systemd each boot (rwxr-s--- so group bots can traverse)
+RuntimeDirectory=pseudodragon
+RuntimeDirectoryMode=2750
+# the corpus venv (chromadb) is laid down by install.sh; system python3 lacks chromadb
+ExecStart=/opt/pseudodragon/venv/corpus/bin/python /opt/pseudodragon/libexec/pds-corpus-serve
+Restart=always
+RestartSec=2
+# hardening: the gateway may write ONLY the corpora (chroma WAL) and its runtime socket dir
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/pseudodragon/corpora
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
