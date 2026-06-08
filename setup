@@ -22,7 +22,11 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
 else B='' D='' G='' C='' Y='' R='' M='' Z=''; fi
 UNATTENDED="${PDS_UNATTENDED:-0}"; [ -t 0 ] || UNATTENDED=1
 TOTAL=7; STEP=0
-line(){ printf "${D}  ────────────────────────────────────────────────────────────${Z}\n"; }
+# One canonical content width. The body rule, the header, and the emoji mural all
+# match it, and it does NOT scale with the terminal — a fixed, deliberate layout.
+W=60
+RULE="$(printf '─%.0s' $(seq 1 "$W"))"
+line(){ printf "${D}  %s${Z}\n" "$RULE"; }
 step(){ STEP=$((STEP+1)); printf "\n${G}${B}  %s${Z}  ${D}(step %s/%s)${Z}\n" "$1" "$STEP" "$TOTAL"; line; }
 phase(){ printf "\n${G}${B}  %s${Z}\n" "$1"; line; }
 note(){ printf "  %s\n" "$*"; }
@@ -72,8 +76,8 @@ ensure_gum(){
 # (Ported from the pseudodragonswarm.org hero mural: sky → ridge → forest → ground.
 # All cells are uniform-width emoji, so the rows self-align — no centering math.)
 mural(){
-  local cols w c rr out
-  cols=$(tput cols 2>/dev/null || echo 80); w=$(( (cols-4)/2 )); (( w<18 )) && w=18; (( w>52 )) && w=52
+  local w c rr out
+  w=$(( W / 2 ))   # each emoji is 2 columns wide, so W/2 emoji == W columns — matches the body rule
   for rr in 1 2; do out=""                       # sky
     for ((c=0;c<w;c++)); do case $((RANDOM%100)) in
       [0-9]|1[0-5]) out+="🐉";; 1[6-9]|2[01]) out+="☁️";; 2[2-6]) out+="✨";; 27) out+="🌙";; *) out+="🟦";;
@@ -91,11 +95,12 @@ mural(){
 banner(){
   mural
   if [ -n "$GUM" ]; then
-    "$GUM" style --align center --width "$(tput cols 2>/dev/null || echo 80)" --foreground 2 --bold \
+    "$GUM" style --align center --width "$W" --margin "0 0 0 2" --foreground 2 --bold \
       "🐉  P S E U D O D R A G O N   S W A R M  🐉" \
       "a small swarm of agents · summoned the Unix way" 2>/dev/null || true
   else
-    printf '%s\n  🐉  P S E U D O D R A G O N   S W A R M  🐉\n  a small swarm of agents · summoned the Unix way\n%s\n' "${G}${B}" "${Z}"
+    # no gum: hand-center within W to match the gum path (leads assume the fixed title widths)
+    printf '%s\n          🐉  P S E U D O D R A G O N   S W A R M  🐉\n        a small swarm of agents · summoned the Unix way\n%s\n' "${G}${B}" "${Z}"
   fi
 }
 
