@@ -101,6 +101,7 @@ mural(){
 }
 
 banner(){
+  printf '\n'        # breathing room above the graphic
   mural
   if [ -n "$GUM" ]; then
     "$GUM" style --align center --width "$W" --margin "0 0 0 2" --foreground 2 --bold \
