@@ -86,11 +86,12 @@ ensure_gum(){
 mural(){
   local w c rr out sky=4 forest=3            # taller scene (like the website): 4 sky + ridge + 3 forest + ground
   w=$(( W / 2 ))   # each emoji is 2 columns wide, so W/2 emoji == W columns — matches the body rule
-  for ((rr=0;rr<sky;rr++)); do out=""            # sky — blue, dragons, sparkles, rainclouds, a rare moon
-    # 🌧 (U+1F327, single codepoint) not ☁️ (U+2601 U+FE0F): the variation selector
-    # desyncs cell-width counting in tmux/mosh and leaves a stray blank cell.
+  for ((rr=0;rr<sky;rr++)); do out=""            # sky — blue, dragons, sparkles, clouds, a rare moon
+    # ☁️ renders half-width here, so emit it DOUBLED to fill one full cell — the loop
+    # still places `w` cells, so the row stays W wide. (Doubling is what fixes the
+    # original "blank square": the cloud was filling only half its cell.)
     for ((c=0;c<w;c++)); do case $((RANDOM%100)) in
-      [0-9]|1[0-5]) out+="🐉";; 1[6-9]|2[01]) out+="🌧";; 2[2-6]) out+="✨";; 27) out+="🌙";; *) out+="🟦";;
+      [0-9]|1[0-5]) out+="🐉";; 1[6-9]|2[01]) out+="☁️☁️";; 2[2-6]) out+="✨";; 27) out+="🌙";; *) out+="🟦";;
     esac; done; printf '  %s\n' "$out"; done
   out=""; for ((c=0;c<w;c++)); do case $((RANDOM%10)) in 0) out+="🌋";; *) out+="🗻";; esac; done; printf '  %s\n' "$out"   # ridge
   local sp=("💎" "🦉" "🍄" "🥚" "🦌" "🦣") s srow scol; s="${sp[$((RANDOM%${#sp[@]}))]}"; srow=$((RANDOM%forest)); scol=$((RANDOM%w))
