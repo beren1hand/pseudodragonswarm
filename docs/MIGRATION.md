@@ -104,6 +104,68 @@ rsync, preserving content; **map paths, don't dump the old tree in raw:**
 
 ---
 
+## Per-bot live cutover (the additive path we actually used)
+
+The phased plan above moves the *whole* swarm at once. In practice we migrated
+bots **one at a time, additively** — the v2 layout lives alongside the running
+v1 swarm, and each bot cuts over without disturbing the others. Lower-risk, and
+the path proven on the cyclopses (brontes/steropes/arges) and Jane, 2026-06-13.
+
+**Runbook (one bot):**
+1. `/compact` the bot's live session **first**, then stop its v1 service/tmux.
+   (A long transcript can overflow Opus 4.8's 200K window on a fresh
+   `--continue`, and you can't `/compact` out of a wedged over-limit resume.)
+2. `pds new-bot <name> <role> --import <old-brain> --model claude-opus-4-8
+   --no-start`. The `--model` is **not** optional — without a pin the bot falls
+   back to the account default, which may be a **gated/unavailable** model (e.g.
+   Fable 5). `--import` overlays the bot's real soul/directions/mind over the
+   role scaffold but **excludes `.claude/`**, so the freshly-seeded permission
+   profile (the allow-list) survives.
+3. Re-home the transcript: **copy** the old session `*.jsonl` into the new
+   encoded-cwd dir
+   (`…/brains/<name>/.claude/projects/-var-lib-pseudodragonswarm-brains-<name>/`).
+   `claude --continue` then resumes the exact session. Copy, never move — the old
+   brain is the rollback.
+4. Join the keytab (`pds auth --all`), then
+   `systemctl enable --now pds-remote@<name>.service`.
+
+**Gotchas (most already baked into the code; listed so they aren't re-learned):**
+- **Model pin** — see step 2. Code: `pds-remote-run` passes `--model
+  $CLAUDE_MODEL`; set `CLAUDE_MODEL` in `pds.conf`.
+- **nologin + tmux** — bot users have `nologin`; the service sets
+  `SHELL=/bin/bash` so tmux can launch their command (`pds-remote@.service`).
+- **claude on PATH** — `install.sh` relocates the CLI to `/usr/local/bin` so
+  every bot uid can exec it.
+- **bypass consent** — `pds-seed-claude-onboarding` pre-accepts the one-time
+  prompts so headless launch doesn't stall.
+- **Don't hand-copy the old `settings.json`.** To preserve a bot's
+  model/statusLine, **merge** those keys into the *seeded* settings.json — do not
+  overwrite it, or you drop the allow-list. A non-sysadmin bot runs in **default**
+  permission mode (only sysadmins get `--dangerously-skip-permissions`); with no
+  allow-list, every tool call pops a TUI prompt that **nobody can answer
+  headlessly (voice/Telegram)** → silent stall. This is what bit Jane: her v1
+  allow-list lived in `settings.local.json`, which the import dropped.
+- **claude.ai connectors are account-side.** Gmail/Calendar/Todoist follow the
+  *account* (same `accountUuid`), not local `.mcp.json` — they resolve
+  automatically once the bot is on the keytab. But the allow-list must still name
+  them (`mcp__claude_ai_Gmail`, … — server-level grants work; a `deny` entry
+  overrides for irreversible ops like `delete_event`/`delete-object`).
+
+**Port-pending (the router/voice stack is not in OSS yet).** When it lands, two
+live-swarm lessons must come with it:
+- Repointing a voiced bot = registry `tmux_socket` + `project_dir`, restart the
+  router, and reset its `<bot>-jsonl-pos` to **EOF** of the new jsonl (the
+  router's `load_jsonl_pos` keys on the byte offset, not the filename, so a stale
+  offset replays old output as if fresh).
+- The scoped jsonl reader (`pds-tail-session`) must accept the bot's **brain**
+  path (`…/brains/<me>/.claude/projects/*/*.jsonl`), **not** a hardcoded
+  `/home/<me>`. v2 bots run with `HOME` pointed at the brain while their passwd
+  home may still be `/home/<me>` (e.g. a shared uid like jane+poppins, where you
+  can't `usermod -d` until the sharer moves off). Key the match on `$me` and
+  allow both roots.
+
+---
+
 ## Risks / watch-items
 
 - **PATH shadow on the Lair:** the framework drops `/usr/local/bin/pseudodragonswarm`,
