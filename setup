@@ -125,9 +125,15 @@ choose(){
   if [ "$UNATTENDED" = 1 ]; then printf -v "$__var" '%s' "$__def"; note "${D}→ ${__def} (default)${Z}"; return; fi
   local i di=1
   if [ -n "$GUM" ]; then                          # glamorous path: gum arrow-select
-    local sel; sel="$(printf '%s\n' "${labels[@]}" | "$GUM" choose \
-      --header "$__prompt  (Esc keeps the default)" --header.foreground 2 \
-      --cursor.foreground 2 --cursor "🐉 ")" || true
+    # Our own header — gum's is outdented; this keeps the 2-space body margin,
+    # a blank line above it, and a dim how-to hint.
+    printf '\n  %s%s%s  %s(↑/↓ · Enter · Esc keeps default)%s\n' "$B" "$__prompt" "$Z" "$D" "$Z"
+    # Bullet every option so they read as a list; the 🐉 cursor marks the choice.
+    # Leading spaces in the cursor indent the whole list to the body margin.
+    local -a blabels=(); for i in "${!labels[@]}"; do blabels+=("• ${labels[$i]}"); done
+    local sel; sel="$(printf '%s\n' "${blabels[@]}" | "$GUM" choose \
+      --cursor.foreground 2 --cursor "  🐉 ")" || true
+    sel="${sel#• }"                               # strip the bullet we added back off
     if [ -n "$sel" ]; then
       for i in "${!labels[@]}"; do [ "${labels[$i]}" = "$sel" ] && { printf -v "$__var" '%s' "${keys[$i]}"; break; }; done
     fi
@@ -418,11 +424,10 @@ printf '\n'
 [ "$UNATTENDED" = 1 ] || { read -rp "  Press ${G}${B}Enter${Z} to step through the gate… 🐉 " _ || true; }
 
 step "🏰  Choose your realm"
-note "Each creature gets real claws (OS privileges). A VM keeps them off your"
-note "daily driver — but the choice is yours."
+note "Each creature gets real claws (OS privileges). A VM keeps them off your daily driver — but it's your call."
 choose TARGET PDS_TARGET "Where shall the swarm nest?" local \
   "local:right here, on this very machine" \
-  "vm:a fresh, named VM — keeps the swarm's claws off your daily driver (recommended)"
+  "vm:a fresh, named VM — off your daily driver (recommended)"
 VM_NAME=""
 if [ "$TARGET" = vm ]; then
   VM_NAME="${PDS_VM_NAME:-}"
@@ -440,8 +445,8 @@ fi
 step "🔮  The spark of mind"
 note "What does the thinking inside each creature."
 choose ENGINE PDS_ENGINE "What lights their minds?" ollama \
-  "ollama:Ollama — free, local, private; no account (a hearth-fire on this box)" \
-  "claude:Claude Code — sharpest wits, one shared Anthropic login" \
+  "ollama:Ollama — free, local, private; no account" \
+  "claude:Claude Code — sharpest wits, one shared login" \
   "codex:OpenAI Codex CLI — a ChatGPT/OpenAI login"
 
 # perms gate, EARLY + path-aware (now that target+engine are known): fail fast on no-sudo
@@ -451,23 +456,23 @@ PDS_TARGET="$TARGET" PDS_ENGINE="$ENGINE" PDS_INVOKER="$INVOKER" \
 step "🗺️  Lay of the land"
 note "How your swarm arranges its lair."
 choose LAYOUT PDS_BANDED "How shall the lair be laid out?" flat \
-  "flat:flat — brains/ comms/ reference/  (simple; recommended to start)" \
-  "banded:banded — numbered bands (00 MindMap, 10 Comms, …)"
+  "flat:flat — brains/ comms/ reference/ (recommended)" \
+  "banded:banded — numbered bands (00 MindMap, 10 Comms…)"
 BANDED=0; [ "$LAYOUT" = banded ] && BANDED=1
 
 step "🗝️  Where secrets sleep"
 note "Where your swarm hides its keys."
 choose SECRETS PDS_SECRETS "Where shall the secrets sleep?" pass \
   "pass:pass — gnupg-backed, local, zero accounts" \
-  "onepassword:1Password — use your existing vault (needs the 'op' CLI)"
+  "onepassword:1Password — your existing vault (needs 'op')"
 
 step "⚒️  The artificer's leash"
 note "Your smith-bot tends this machine. Choose how much rope it gets."
 note "${D}(Change it anytime: ${B}pds sysadmin freedom <tier>${Z}${D})${Z}"
 choose FREEDOM PDS_FREEDOM "How much rope for your smith?" operator \
-  "advisor:advisor — whispers counsel, no sudo; you approve each step (safest)" \
-  "operator:operator — targeted sudo; does its job, can't wander off-road" \
-  "artificer:artificer — full sudo, full autonomy (your own trusted forge)"
+  "advisor:advisor — no sudo; you approve each step (safest)" \
+  "operator:operator — targeted sudo; stays on-road" \
+  "artificer:artificer — full sudo, full autonomy"
 
 step "🧙  Gather your party"
 note "Your band always rides with a ${B}smith${Z} and ${B}Tron${Z}, the watchful auditor."
