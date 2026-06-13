@@ -31,6 +31,9 @@ def seed(config_path, brains):
     except (ValueError, OSError):
         d = {}
     d.setdefault("hasCompletedOnboarding", True)
+    # full-power bots launch with --dangerously-skip-permissions; pre-accept the one-time
+    # bypass-mode consent so the headless/remote-control session doesn't stall on the dialog.
+    d.setdefault("bypassPermissionsModeAccepted", True)
     d.setdefault("theme", "dark")                # only if the user hasn't picked one
     projects = d.setdefault("projects", {})
     for brain in brains:

@@ -1,0 +1,21 @@
+[Unit]
+Description=pseudodragon remote-control session: %i
+Documentation=man:pds-remote-run
+After=network.target
+# self-healing: never permanently give up after a transient crash
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=%i
+Group=pseudodragonswarm
+# nologin bot users need a real shell for tmux to launch their command
+Environment=SHELL=/bin/bash
+ExecStart=/opt/pseudodragonswarm/libexec/pds-remote-run %i
+ExecStop=/opt/pseudodragonswarm/libexec/pds-remote-run %i --stop
+Restart=always
+RestartSec=5
+# NOT PrivateTmp: the tmux socket lives in the real /tmp so you can attach to debug.
+
+[Install]
+WantedBy=multi-user.target

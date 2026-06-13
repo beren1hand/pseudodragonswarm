@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# pds-remote-run <bot> [--stop] — keep a bot's remote-control Claude session alive.
+#
+# The v2 supervisor for continuous / remote-control bots (the ones you reach in the
+# Claude app, not the mail-poller runtime). Runs AS the bot user via pds-remote@<bot>.
+# service (User=%i). It holds a detached tmux session running
+#   claude --continue --remote-control <bot>
+# and restarts it if it dies. tmux gives claude the pty it needs and lets you attach
+# to debug (tmux -L pds-<bot> attach -t <bot>); the service owns the lifecycle.
+#
+# Notes that bit us on the first migration, encoded here so they don't again:
+#  - bot users are nologin, so tmux needs SHELL=/bin/bash to launch their command.
+#  - claude must be on PATH (install.sh relocates it to /usr/local/bin).
+#  - the one-time bypass-permissions consent is pre-accepted by the onboarding seed.
+set -u
+PDS_PREFIX="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"; export PDS_PREFIX
+# shellcheck source=/dev/null
+. "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
+
+bot="${1:?usage: pds-remote-run <bot> [--stop]}"
+brain="$(pds_brain "$bot")"
+sock="pds-$bot"
+
+if [ "${2:-}" = --stop ]; then
+  tmux -L "$sock" kill-session -t "$bot" 2>/dev/null || true
+  exit 0
+fi
+
+export HOME="$brain" CLAUDE_CONFIG_DIR="$brain/.claude" SHELL=/bin/bash
+# a sysadmin bot carries the op token for vault access (same as the old inner.sh)
+[ -r "$HOME/.config/op/token" ] && export OP_SERVICE_ACCOUNT_TOKEN="$(cat "$HOME/.config/op/token")"
+
+# full-power tiers run with bypass-permissions (their Unix user IS the sandbox); the
+# consent is pre-seeded. Other roles rely on their settings.json allow/deny profile.
+skip=""
+case "$(pds_bot_role "$bot")" in sysadmin) skip="--dangerously-skip-permissions";; esac
+
+inner="cd '$brain' && exec claude --continue $skip --remote-control '$bot'"
+while :; do
+  if ! tmux -L "$sock" has-session -t "$bot" 2>/dev/null; then
+    tmux -L "$sock" new-session -d -s "$bot" "$inner"
+  fi
+  sleep 30
+done

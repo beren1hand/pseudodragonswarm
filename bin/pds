@@ -221,6 +221,8 @@ cmd_new_bot(){
   esac; done
   local name="${pos[0]:-}" role="${pos[1]:-assistant}"
   [ -n "$name" ] || die "usage: new-bot <name> [role] [--engine claude|ollama|codex] [--model M]"
+  eng="${eng:-$ENGINE}"   # default to the swarm's configured engine so the claude setup (creds dir,
+                          # settings, onboarding seed) runs even when --engine isn't given explicitly
   # validate at ingress: name/role flow into Unix usernames, file paths, sudoers
   # drop-ins, and a tmux `sh -c` heredoc (cmd_remote) — reject shell/path metachars.
   case "$name" in *[!a-z0-9_-]*|-*|"") die "bot name must be lowercase [a-z0-9_-], not leading '-': '$name'";; esac
@@ -237,7 +239,7 @@ cmd_new_bot(){
     mkdir -p "$home"; chown "$user:$GROUP" "$home"; chmod 2750 "$home"
   else                                              # default: a dedicated Unix user per bot
     user="$(pds_user "$name")"; home="$brain"; ccd="$brain/.claude"
-    id "$user" >/dev/null 2>&1 || { echo ">> creating user $user"; useradd -m -s /usr/sbin/nologin -g "$GROUP" "$user"; }
+    id "$user" >/dev/null 2>&1 || { echo ">> creating user $user"; useradd -M -d "$home" -s /usr/sbin/nologin -g "$GROUP" "$user"; }
   fi
   if [ "$private" = 1 ]; then                         # privacy mode: RAM enclave before anything is written
     [ -n "$sharuser" ] && die "--private is incompatible with --user (a privacy enclave is single-tenant)"
@@ -768,7 +770,15 @@ cmd_freedom(){
 # Needs the claude engine + a one-time shared login (pds auth <bot>).
 cmd_remote(){
   pds_need_root remote
-  local bot="${1:-}"; [ -n "$bot" ] || die "usage: remote <bot>   (live Claude session, reachable in the Claude app)"
+  local bot="${1:-}"; [ -n "$bot" ] || die "usage: remote <bot> [--continue|--resume <id>]   (live Claude session, reachable in the Claude app)"
+  shift || true
+  # continuous bots resume their prior session; --continue picks up the latest, --resume a specific one.
+  local cont=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --continue|-c) cont="--continue"; shift;;
+    --resume) cont="--resume ${2:-}"; shift 2;;
+    *) shift;; esac
+  done
   pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
   command -v claude >/dev/null 2>&1 || die "the remote-control channel needs the claude engine (claude is not installed)"
   local user brain home ccd
@@ -792,7 +802,7 @@ cmd_remote(){
   echo "   • reach it in your Claude app (claude.ai/code), bot name: $bot"
   echo "   • detach & leave it running: Ctrl-b then d    • stop: type 'exit'"
   exec sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" \
-    tmux -L "pds-$bot" new-session -A -s "$bot" "cd '$brain' && exec claude --remote-control '$bot'"
+    tmux -L "pds-$bot" new-session -A -s "$bot" "cd '$brain' && exec claude $cont --remote-control '$bot'"
 }
 
 # audit [run] — show the latest security sweep (run = force one now, root)
