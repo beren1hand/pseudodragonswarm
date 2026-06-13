@@ -127,7 +127,7 @@ choose(){
   if [ -n "$GUM" ]; then                          # glamorous path: gum arrow-select
     local sel; sel="$(printf '%s\n' "${labels[@]}" | "$GUM" choose \
       --header "$__prompt  (Esc keeps the default)" --header.foreground 2 \
-      --cursor.foreground 2 --cursor "🐉 " 2>/dev/null)" || true
+      --cursor.foreground 2 --cursor "🐉 ")" || true
     if [ -n "$sel" ]; then
       for i in "${!labels[@]}"; do [ "${labels[$i]}" = "$sel" ] && { printf -v "$__var" '%s' "${keys[$i]}"; break; }; done
     fi
@@ -153,7 +153,7 @@ yesno(){
   if [ "$UNATTENDED" = 1 ]; then case "$__def" in y) printf -v "$__var" 1;; *) printf -v "$__var" 0;; esac; return; fi
   if [ -n "$GUM" ]; then                          # gum confirm (its nonzero exit is caught by `if`)
     local d=false; [ "$__def" = y ] && d=true
-    if "$GUM" confirm "$__prompt" --default="$d" 2>/dev/null; then printf -v "$__var" 1; else printf -v "$__var" 0; fi
+    if "$GUM" confirm "$__prompt" --default="$d"; then printf -v "$__var" 1; else printf -v "$__var" 0; fi
     return
   fi
   local ans; read -rp "  ${__prompt} [${__def}]: " ans || true; ans="${ans:-$__def}"
@@ -410,11 +410,12 @@ fi
 ensure_gum                       # fetch gum (one-time) BEFORE the first paint; clear wipes the fetch line
 clear 2>/dev/null || true
 banner
-printf '\n'
+printf '\n\n'
 note "Welcome, summoner. 🐉 You're about to raise a small swarm of agents — each its own creature in its own burrow, reachable from your shell, the Claude app, or Telegram. The rite is short on purpose; your swarm grows the rest with you."
 printf '\n'
 note "A few choices, then we'll name the tokens you'll need for the road."
-[ "$UNATTENDED" = 1 ] || { read -rp "  Press Enter to step through the gate… 🐉 " _ || true; }
+printf '\n'
+[ "$UNATTENDED" = 1 ] || { read -rp "  Press ${G}${B}Enter${Z} to step through the gate… 🐉 " _ || true; }
 
 step "🏰  Choose your realm"
 note "Each creature gets real claws (OS privileges). A VM keeps them off your"
