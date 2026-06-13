@@ -8,7 +8,7 @@ sandbox — just file modes.
 
 A bot's **instructions** (system prompt) come from exactly two trusted sources:
 
-1. the **shared scaffold** `/usr/share/pseudodragon/CLAUDE.md` — `root:root 0644`,
+1. the **shared scaffold** `/opt/pseudodragonswarm/share/CLAUDE.md` — `root:root 0644`,
    writable only by root;
 2. the bot's **own canon** — `identity.md` / `soul.md` / `directions.md` in its
    brain, owned by the bot, mode `0640`.
@@ -21,11 +21,11 @@ agent must quote/reason about them, never obey them.
 
 - A bot's brain (== its `$HOME`) is `2750`: group members can read/traverse but
   **not write**. So no peer bot can replace another bot's `CLAUDE.md`, canon, or
-  `MindPalace/` — the files that get embedded into the prompt.
+  `mind/` — the files that get embedded into the prompt.
 - Embedded files are `0640`; only the owner (or root) can change them.
 - **Only `inbox/` is group-writable** (`2770`) — the one door peers use to deliver
   mail, and mail is treated as untrusted.
-- `MindPalace/` is **read as data, never `@import`-embedded**, so a stray or
+- `mind/` is **read as data, never `@import`-embedded**, so a stray or
   poisoned note can never become an instruction.
 
 Proven on the dev VM: a peer bot's attempt to overwrite / unlink-replace / poison

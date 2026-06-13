@@ -5,8 +5,8 @@
 #
 #   pds-vm-provision <name> [--ram MB] [--vcpus N] [--disk GB] [--release noble]
 #
-# State (FHS): /var/lib/pseudodragon/vm/images/<release>-cloud.img  (shared, cached, verified)
-#              /var/lib/pseudodragon/vm/<name>/{id_ed25519[.pub],user-data,meta-data,seed.img,<name>.qcow2,vm.conf}
+# State (FHS): /var/lib/pseudodragonswarm/vm/images/<release>-cloud.img  (shared, cached, verified)
+#              /var/lib/pseudodragonswarm/vm/<name>/{id_ed25519[.pub],user-data,meta-data,seed.img,<name>.qcow2,vm.conf}
 set -uo pipefail
 [ "$(id -u)" = 0 ] || { echo "pds-vm-provision: run as root" >&2; exit 1; }
 
@@ -30,7 +30,7 @@ run(){ local l="$1"; shift; printf '  %s·%s %s… ' "$D" "$Z" "$l" >&2; local _
     printf '\r  %s✓%s %s\033[K\n' "$G" "$Z" "$l" >&2; else printf '\r  %s✗%s %s\033[K\n' "$Rd" "$Z" "$l" >&2; die "step failed: $l"; fi; }
 
 DOMAIN="pds-$NAME"
-ROOT=/var/lib/pseudodragon/vm
+ROOT=/var/lib/pseudodragonswarm/vm
 IMG_DIR="$ROOT/images"; VM_DIR="$ROOT/$NAME"
 # arch-aware (fixes the latent hardcoded-amd64 assumption)
 case "$(uname -m)" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; *) ARCH=amd64;; esac

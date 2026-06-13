@@ -39,7 +39,7 @@ Usage:
 """
 import json, os, secrets, sys, time, urllib.parse, urllib.request
 
-CONF = "/etc/pseudodragon/pseudodragon.conf"
+CONF = "/etc/pseudodragonswarm/pds.conf"
 
 
 def load_conf():
@@ -50,7 +50,7 @@ def load_conf():
             if l and not l.startswith("#") and "=" in l:
                 k, v = l.split("=", 1)
                 c[k.strip()] = v.strip()
-    c.setdefault("SWARM_ROOT", "/srv/pseudodragon")
+    c.setdefault("SWARM_ROOT", "/var/lib/pseudodragonswarm")
     c.setdefault("OLLAMA_HOST", "http://localhost:11434")
     c.setdefault("OLLAMA_MODEL", "llama3.2:1b")
     c.setdefault("POLL_INTERVAL", "2")
@@ -367,13 +367,13 @@ def main():
         label = moderator_label(conf, modbot)
         inner = text[1:-1].strip()
         if not modbot:
-            out("(no conductor is configured — set COUNCIL_MODERATOR in pseudodragon.conf)")
+            out("(no conductor is configured — set COUNCIL_MODERATOR in pds.conf)")
         elif not inner:
             out("%s: yes?" % label)
         else:
             reply = ask(swarm, modbot, inner, poll, timeout=180)
             out(("%s: %s" % (label, reply)) if reply
-                else "(%s isn't answering — is it running?  `pseudodragon start %s`)" % (label, modbot))
+                else "(%s isn't answering — is it running?  `pds start %s`)" % (label, modbot))
         return
 
     if handle_command(swarm, chatkey, text, out):   # a config command (/seat, /unseat, ...)?
@@ -408,7 +408,7 @@ def main():
         dialogue += "\n%s: %s" % (name, reply)
         spoke = True
     if not spoke:
-        out("(the seated philosophers are quiet — are they running? `pseudodragon start <name>`)")
+        out("(the seated philosophers are quiet — are they running? `pds start <name>`)")
 
 
 if __name__ == "__main__":

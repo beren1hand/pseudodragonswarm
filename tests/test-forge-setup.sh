@@ -33,7 +33,7 @@ awk '/^\[Channel\]/{c=1} c&&/#forge/{f=1} END{exit !f}' "$CONF" && ok "#forge is
 # 3) systemd unit: placeholder ExecStart, ordered after ngircd, reads forge.env
 grep -q 'ExecStart=@PDSBIN@ forge' "$UNIT" && ok "unit ExecStart uses the @PDSBIN@ placeholder" || no "unit ExecStart wrong"
 grep -q 'ngircd.service' "$UNIT" && ok "unit ordered after ngircd" || no "unit not ordered after ngircd"
-grep -q 'EnvironmentFile=-/etc/pseudodragon/forge.env' "$UNIT" && ok "unit reads forge.env (optional)" || no "unit missing forge.env"
+grep -q 'EnvironmentFile=-/etc/pseudodragonswarm/forge.env' "$UNIT" && ok "unit reads forge.env (optional)" || no "unit missing forge.env"
 
 echo
 if [ "$fail" -eq 0 ]; then echo "PASS — forge setup artifacts are sound"; else echo "FAIL — $fail check(s) failed"; fi

@@ -2,13 +2,13 @@
 # pdlib.sh — shared library for the pseudodragon CLI + tools. `source` me.
 # Pure bash. The contract hub: message format, registry, secrets/engine seams.
 
-PDS_CONF="${PDS_CONF:-/etc/pseudodragon/pseudodragon.conf}"
-PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragon}"
+PDS_CONF="${PDS_CONF:-/etc/pseudodragonswarm/pds.conf}"
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
 
 pds_load_config() {
   if [ -f "$PDS_CONF" ]; then set -a; . "$PDS_CONF"; set +a; fi
-  : "${SWARM_ROOT:=/srv/pseudodragon}"
-  : "${GROUP:=pseudodragon}"
+  : "${SWARM_ROOT:=/var/lib/pseudodragonswarm}"
+  : "${GROUP:=pseudodragonswarm}"
   : "${USER_PREFIX:=}"
   : "${ENGINE:=ollama}"
   : "${OLLAMA_HOST:=http://127.0.0.1:11434}"
@@ -16,15 +16,15 @@ pds_load_config() {
   : "${CLAUDE_MODEL:=}"
   : "${CLAUDE_CONFIG_DIR:=$SWARM_ROOT/.claude}"
   : "${SECRETS_BACKEND:=pass}"
-  : "${PASSWORD_STORE_DIR:=$SWARM_ROOT/.secrets}"
-  : "${GNUPGHOME:=$SWARM_ROOT/.gnupg}"
+  : "${PASSWORD_STORE_DIR:=$SWARM_ROOT/secrets/store}"
+  : "${GNUPGHOME:=$SWARM_ROOT/secrets/gnupg}"
   : "${POLL_INTERVAL:=2}"
   export SWARM_ROOT GROUP USER_PREFIX ENGINE OLLAMA_HOST OLLAMA_MODEL CLAUDE_MODEL CLAUDE_CONFIG_DIR \
          SECRETS_BACKEND PASSWORD_STORE_DIR GNUPGHOME POLL_INTERVAL PDS_PREFIX
 }
 
 pds_is_root(){ [ "$(id -u)" = 0 ]; }
-pds_need_root(){ pds_is_root || { echo "pseudodragon: '$1' needs root (run with sudo)" >&2; exit 1; }; }
+pds_need_root(){ pds_is_root || { echo "pds: '$1' needs root (run with sudo)" >&2; exit 1; }; }
 
 pds_user(){  printf '%s%s\n' "$USER_PREFIX" "$1"; }
 pds_brain(){ printf '%s/brains/%s\n' "$SWARM_ROOT" "$1"; }

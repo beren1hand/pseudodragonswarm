@@ -3,7 +3,7 @@
 # Posts the question to each philosopher in turn; each sees the running thread.
 # Pure orchestration over the swarm's mail + responses; no external deps.
 set -uo pipefail
-. /opt/pseudodragon/lib/pdlib.sh
+. /opt/pseudodragonswarm/lib/pdlib.sh
 pds_load_config
 
 Q="${*:-}"

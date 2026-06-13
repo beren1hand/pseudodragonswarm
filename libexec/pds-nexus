@@ -7,7 +7,7 @@ role keyword in the body, else falls back to the conductor (then assistant). The
 """
 import glob, os, re, secrets, time
 
-CONF = "/etc/pseudodragon/pseudodragon.conf"
+CONF = "/etc/pseudodragonswarm/pds.conf"
 
 
 def load_conf(path=CONF):
@@ -18,7 +18,7 @@ def load_conf(path=CONF):
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
                 c[k.strip()] = v.strip()
-    c.setdefault("SWARM_ROOT", os.environ.get("SWARM_ROOT", "/srv/pseudodragon"))
+    c.setdefault("SWARM_ROOT", os.environ.get("SWARM_ROOT", "/var/lib/pseudodragonswarm"))
     c.setdefault("POLL_INTERVAL", os.environ.get("POLL_INTERVAL", "2"))
     for k in list(c):
         c[k] = os.environ.get(k, c[k])

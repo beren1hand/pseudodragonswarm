@@ -5,7 +5,7 @@
 # It NEVER prints file contents — so Tron audits privilege without ever holding
 # it or seeing a secret. This is the keyhole that passes only verdicts.
 set -uo pipefail
-PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragon}"
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
 . "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
 tier="${SYSADMIN_FREEDOM:-operator}"
 reg="$(pds_registry)"; [ -f "$reg" ] || exit 0

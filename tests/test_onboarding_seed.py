@@ -21,7 +21,7 @@ class TestOnboardingSeed(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.cfg = os.path.join(self.dir, ".claude.json")
-        self.brain = "/srv/pseudodragon/brains/vault"
+        self.brain = "/var/lib/pseudodragonswarm/brains/vault"
 
     def _seed(self, **pre):
         if pre:

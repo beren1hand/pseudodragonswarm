@@ -244,7 +244,7 @@ run_install(){
   phase "🔨  Forging the core"; note "Idempotent — safe to run again."
   PDS_ENGINE="$ENGINE" SECRETS_BACKEND="$SECRETS" BANDED="$BANDED" bash "$HERE/install.sh" --wizard \
     || die "core install failed (see the log above)"
-  local conf=/etc/pseudodragon/pseudodragon.conf
+  local conf=/etc/pseudodragonswarm/pds.conf
   { grep -qx "SYSADMIN_FREEDOM=$FREEDOM" "$conf" 2>/dev/null || printf 'SYSADMIN_FREEDOM=%s\n' "$FREEDOM" >> "$conf"
     grep -q '^TARGET=' "$conf" 2>/dev/null || printf 'TARGET=%s\n' "$TARGET" >> "$conf"; } 2>/dev/null || true
   create_bots
@@ -258,11 +258,11 @@ run_install_vm(){
   local PD="$HERE/bin/pds"
   phase "🔨  Setting the realm-keeper on this host"
   note "(only the wand lands here — the swarm itself nests in the VM)"
-  mkdir -p /opt/pseudodragon
-  rsync -a --delete --no-o --no-g --exclude=.git "$HERE"/ /opt/pseudodragon/ >/dev/null 2>&1 || die "host framework copy failed"
-  chmod 0755 /opt/pseudodragon/bin/* /opt/pseudodragon/lib/engine/* /opt/pseudodragon/lib/secrets/* 2>/dev/null || true
-  find /opt/pseudodragon/libexec -type f -exec chmod 0755 {} + 2>/dev/null || true
-  ln -sf /opt/pseudodragon/bin/pds /usr/local/bin/pds; ln -sf /opt/pseudodragon/bin/pds /usr/local/bin/pseudodragon
+  mkdir -p /opt/pseudodragonswarm
+  rsync -a --delete --no-o --no-g --exclude=.git "$HERE"/ /opt/pseudodragonswarm/ >/dev/null 2>&1 || die "host framework copy failed"
+  chmod 0755 /opt/pseudodragonswarm/bin/* /opt/pseudodragonswarm/lib/engine/* /opt/pseudodragonswarm/lib/secrets/* 2>/dev/null || true
+  find /opt/pseudodragonswarm/libexec -type f -exec chmod 0755 {} + 2>/dev/null || true
+  ln -sf /opt/pseudodragonswarm/bin/pds /usr/local/bin/pds; ln -sf /opt/pseudodragonswarm/bin/pds /usr/local/bin/pseudodragonswarm
   PD=/usr/local/bin/pds; ok "realm-keeper ready ${D}(pds vm …)${Z}"
 
   phase "🏰  Raising the realm '$VM_NAME'"
@@ -304,7 +304,7 @@ create_bots(){
     if pds new-bot "$n" "$r" --engine "$ENGINE" >/dev/null 2>&1; then CREATED_BOTS="$CREATED_BOTS $n"; ok "$n ($r)"
     else warn "could not create $n"; fi
   done
-  pseudodragon freedom "$FREEDOM" >/dev/null 2>&1 || warn "freedom tier '$FREEDOM' not applied"
+  pds freedom "$FREEDOM" >/dev/null 2>&1 || warn "freedom tier '$FREEDOM' not applied"
   if [ "$P_ASSIST" = 1 ]; then
     pds new-bot jane assistant --engine "$ENGINE" >/dev/null 2>&1 && { CREATED_BOTS="$CREATED_BOTS jane"; ok "jane (assistant)"; } || warn "could not create jane"
   fi

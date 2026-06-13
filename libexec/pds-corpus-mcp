@@ -8,7 +8,7 @@ socket and formats the fused passages. So a "Kant bot" and a "Sangha bot" differ
 that one env var — persona + reading-list, exactly the swarm's bot model.
 
   PDS_CORPUS_READING_LIST   the reading list this bot may search (author / node / ensemble)
-  PDS_CORPUS_SOCK           the gateway socket (default /run/pseudodragon/corpus.sock)
+  PDS_CORPUS_SOCK           the gateway socket (default /run/pseudodragonswarm/corpus.sock)
   PDS_CORPUS_TOP_K          default number of passages (default 6)
 """
 import json
@@ -23,7 +23,7 @@ except ImportError:
     raise
 
 READING_LIST = os.environ.get("PDS_CORPUS_READING_LIST", "").strip()
-SOCK = os.environ.get("PDS_CORPUS_SOCK", "/run/pseudodragon/corpus.sock")
+SOCK = os.environ.get("PDS_CORPUS_SOCK", "/run/pseudodragonswarm/corpus.sock")
 DEFAULT_TOP_K = int(os.environ.get("PDS_CORPUS_TOP_K", "6"))
 
 mcp = FastMCP("pds-corpus")

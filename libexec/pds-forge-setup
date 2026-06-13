@@ -7,7 +7,7 @@
 #
 #   pds forge setup [--members a,b,c] [--service] [--channel '#forge']
 #
-#   --members   write the roster to /etc/pseudodragon/forge.env (the daemon reads it)
+#   --members   write the roster to /etc/pseudodragonswarm/forge.env (the daemon reads it)
 #   --service   install + enable a systemd unit so the daemon runs at boot
 #   --channel   override the channel (default #forge)
 set -euo pipefail
@@ -68,9 +68,9 @@ else
 fi
 
 if [ -n "$MEMBERS" ]; then
-  echo ">> forge: roster -> /etc/pseudodragon/forge.env ($MEMBERS)"
-  sudo_ install -d -m 0755 /etc/pseudodragon
-  printf 'PDS_FORGE_MEMBERS=%s\nPDS_FORGE_CHANNEL=%s\n' "$MEMBERS" "$CHAN" | sudo_ tee /etc/pseudodragon/forge.env >/dev/null
+  echo ">> forge: roster -> /etc/pseudodragonswarm/forge.env ($MEMBERS)"
+  sudo_ install -d -m 0755 /etc/pseudodragonswarm
+  printf 'PDS_FORGE_MEMBERS=%s\nPDS_FORGE_CHANNEL=%s\n' "$MEMBERS" "$CHAN" | sudo_ tee /etc/pseudodragonswarm/forge.env >/dev/null
 fi
 
 if [ "$WANT_SERVICE" = 1 ]; then

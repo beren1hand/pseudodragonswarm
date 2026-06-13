@@ -19,7 +19,7 @@ if os.path.exists(rc):
             k, v = line.split("=", 1)
             conf[k.strip()] = v.strip()
 
-VENV_PY = conf.get("VENV_PY", "/srv/pseudodragon/.venvs/autophilosophers/bin/python")
+VENV_PY = conf.get("VENV_PY", "/var/lib/pseudodragonswarm/.venvs/autophilosophers/bin/python")
 VENV_DIR = os.path.dirname(os.path.dirname(VENV_PY))
 os.chdir("/")                                    # chromadb/pydantic stat CWD/.env; '/' is always readable
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")

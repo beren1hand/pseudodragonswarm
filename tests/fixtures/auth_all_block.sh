@@ -5,7 +5,7 @@
 # uid) so no bot can read a peer's credential at rest. A timer
 # renews the master + redistributes - the swarm's Kerberos krenew.
 # ============================================================
-PDS_KEYTAB="${PDS_KEYTAB:-/etc/pseudodragon/keytab}"
+PDS_KEYTAB="${PDS_KEYTAB:-/etc/pseudodragonswarm/keytab}"
 
 _resolve_ccd(){   # -> R_USER R_BRAIN R_HOME R_CCD (same resolution as cmd_auth)
   local bot="$1"
@@ -24,7 +24,7 @@ _bot_engine(){
 
 _distribute_keytab(){   # fan the master cred out to every claude bot, sealed
   local cred="$PDS_KEYTAB/.credentials.json" n=0 b _r user _x
-  [ -f "$cred" ] || die "no master credential at $cred (run: pseudodragon auth --all)"
+  [ -f "$cred" ] || die "no master credential at $cred (run: pds auth --all)"
   while IFS=$'\t' read -r b _r user _x; do
     [ -n "$b" ] || continue
     [ "$(_bot_engine "$b")" = claude ] || continue
@@ -44,10 +44,10 @@ _install_keytab_renew(){
 # accessToken near expiry; then redistribute the fresh credential to every bot.
 # The swarm's krenew. (pds-keytab-renew.timer)
 set -e
-KT="${PDS_KEYTAB:-/etc/pseudodragon/keytab}"
+KT="${PDS_KEYTAB:-/etc/pseudodragonswarm/keytab}"
 HOME="$KT" CLAUDE_CONFIG_DIR="$KT/.claude" timeout 90 claude -p "ok" >/dev/null 2>&1 || true
 [ -f "$KT/.claude/.credentials.json" ] && install -m 600 "$KT/.claude/.credentials.json" "$KT/.credentials.json"
-exec pseudodragon auth --redistribute
+exec pds auth --redistribute
 RENEW
   chmod 755 /usr/local/bin/pds-keytab-renew
   cat > /etc/systemd/system/pds-keytab-renew.service <<EOF
@@ -101,6 +101,6 @@ cmd_auth_all(){
   chmod 600 "$cred"
   _distribute_keytab
   _install_keytab_renew
-  echo ">> one login, whole forge lit. status:  pseudodragon auth-status"
+  echo ">> one login, whole forge lit. status:  pds auth-status"
 }
 

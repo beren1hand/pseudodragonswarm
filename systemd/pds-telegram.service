@@ -9,9 +9,9 @@ Type=simple
 # only shuttles text between Telegram and bot inboxes (no eval). Harden later
 # (dedicated user + tmpfs token drop) if exposed beyond a trusted tailnet.
 User=root
-Group=pseudodragon
-EnvironmentFile=/etc/pseudodragon/pseudodragon.conf
-ExecStart=/opt/pseudodragon/libexec/pds-telegram
+Group=pseudodragonswarm
+EnvironmentFile=/etc/pseudodragonswarm/pds.conf
+ExecStart=/opt/pseudodragonswarm/libexec/pds-telegram
 Restart=always
 RestartSec=3
 

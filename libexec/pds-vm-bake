@@ -11,7 +11,7 @@
 # Run as root. Idempotent: refuses to clobber a golden image without --force.
 set -uo pipefail
 [ "$(id -u)" = 0 ] || { echo "pds-vm-bake: run as root" >&2; exit 1; }
-PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragon}"
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
 
 ENGINE="${1:-claude}"; shift || true
 RELEASE=noble; FORCE=0
@@ -24,7 +24,7 @@ say(){ printf '  %s·%s %s\n' "$D" "$Z" "$*" >&2; }
 die(){ printf '  %s✗ %s%s\n' "$Rd" "$*" "$Z" >&2; exit 1; }
 
 case "$(uname -m)" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; *) ARCH=amd64;; esac
-ROOT=/var/lib/pseudodragon/vm; IMG_DIR="$ROOT/images"
+ROOT=/var/lib/pseudodragonswarm/vm; IMG_DIR="$ROOT/images"
 GOLDEN="$IMG_DIR/golden-$ENGINE-$RELEASE.qcow2"
 MANIFEST="$IMG_DIR/golden-$ENGINE-$RELEASE.json"
 BASE="$IMG_DIR/$RELEASE-$ARCH.img"
@@ -50,7 +50,7 @@ bssh(){ ssh "${SSHK[@]}" "dev@$IP" "$@"; }
 say "installing prereqs + $ENGINE + framework in the bake VM (the one-time cost)…"
 tar czf - -C "$PDS_PREFIX" --exclude=.git --exclude='*.log' . \
   | bssh 'sudo rm -rf /tmp/pds-src && sudo mkdir -p /tmp/pds-src && sudo tar xzf - -C /tmp/pds-src && sudo chmod 755 /tmp/pds-src' || die "copy-in failed"
-bssh "sudo bash -c 'cd /tmp/pds-src && PDS_ENGINE=$ENGINE bash ./install.sh --prereqs-only && mkdir -p /opt/pseudodragon && rsync -a --delete --no-o --no-g --exclude=.git /tmp/pds-src/ /opt/pseudodragon/ && chmod -R u=rwX,go=rX /opt/pseudodragon && ln -sf /opt/pseudodragon/bin/pseudodragon /usr/local/bin/pseudodragon'" \
+bssh "sudo bash -c 'cd /tmp/pds-src && PDS_ENGINE=$ENGINE bash ./install.sh --prereqs-only && mkdir -p /opt/pseudodragonswarm && rsync -a --delete --no-o --no-g --exclude=.git /tmp/pds-src/ /opt/pseudodragonswarm/ && chmod -R u=rwX,go=rX /opt/pseudodragonswarm && ln -sf /opt/pseudodragonswarm/bin/pds /usr/local/bin/pseudodragonswarm'" \
   || die "in-VM prereqs install failed (debug: ssh dev@$IP)"
 
 say "cleaning cloud-init + machine-id so each clone boots fresh…"

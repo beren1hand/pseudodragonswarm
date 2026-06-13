@@ -8,7 +8,7 @@
 # Generalizes the symposium tool: any set of philosophers, any topic, real back-and-forth.
 set -uo pipefail
 SELF="$(readlink -f "$0")"; PLUGDIR="$(cd "$(dirname "$SELF")/.." && pwd)"
-SWARM_ROOT="${SWARM_ROOT:-/srv/pseudodragon}"
+SWARM_ROOT="${SWARM_ROOT:-/var/lib/pseudodragonswarm}"
 
 WHO=""; TOPIC=""; ROUNDS=4; MODEL=opus; OUT=""
 while [ $# -gt 0 ]; do case "$1" in

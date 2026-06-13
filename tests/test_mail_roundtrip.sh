@@ -12,7 +12,7 @@ REPO="$(dirname "$HERE")"
 # --- a hermetic swarm root --------------------------------------------------
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/pds-mailtest.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
-export PDS_CONF="$TMP/pseudodragon.conf"   # absent -> pds_load_config uses defaults
+export PDS_CONF="$TMP/pds.conf"   # absent -> pds_load_config uses defaults
 export SWARM_ROOT="$TMP/srv"
 export GROUP="$(id -gn)"                   # use the caller's own group (no chgrp needed)
 export USER_PREFIX="pds-"

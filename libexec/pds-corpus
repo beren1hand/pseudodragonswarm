@@ -18,7 +18,7 @@ without materializing one.
   pds corpus ask   <name> "<question>" [--top-k N]   # via the running daemon (the path bots use)
   pds corpus serve                      # (run the daemon — dispatched to pds-corpus-serve)
 
-Registry: $PDS_CORPORA_DIR/registry.toml (default /srv/pseudodragon/corpora).
+Registry: $PDS_CORPORA_DIR/registry.toml (default /var/lib/pseudodragonswarm/corpora).
 Indexes:  $PDS_CORPORA_DIR/<index>/  (Chroma). Embedding: bge-m3 via $OLLAMA_HOST.
 chromadb is imported lazily so `list`/`resolve`/`ask` work without it.
 """
@@ -26,10 +26,10 @@ import json
 import os
 import sys
 
-CORPORA_DIR = os.environ.get("PDS_CORPORA_DIR", "/srv/pseudodragon/corpora")
+CORPORA_DIR = os.environ.get("PDS_CORPORA_DIR", "/var/lib/pseudodragonswarm/corpora")
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
 EMBED_MODEL = os.environ.get("RAG_EMBED_MODEL", "bge-m3")
-SOCK = os.environ.get("PDS_CORPUS_SOCK", "/run/pseudodragon/corpus.sock")
+SOCK = os.environ.get("PDS_CORPUS_SOCK", "/run/pseudodragonswarm/corpus.sock")
 
 
 def load_registry(path=None):

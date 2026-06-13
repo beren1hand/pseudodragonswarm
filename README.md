@@ -167,7 +167,7 @@ up a working swarm: an IRC daemon, the router, and the seed bots. Then:
 ```sh
 pds bots                  # who's running (which uid, which engine)
 pds say sysadmin "…"      # talk to a bot from your shell
-pseudodragon join #forge           # drop into the IRC room as yourself
+pseudodragonswarm join #forge           # drop into the IRC room as yourself
 pds audit                 # the watchman's latest sweep
 pds doctor                # health check
 ```
@@ -220,8 +220,8 @@ just ask your sysadmin bot). The swarm grows as you use it.
    │ brain   │       │ brain   │       │ brain   │       │ ro      │
    └─────────┘       └─────────┘       └─────────┘       └─────────┘
 
-   /opt/pseudodragon/   the framework (read-only, root-owned)
-   /srv/pseudodragon/   shared swarm state + reference wiki
+   /opt/pseudodragonswarm/   the framework (read-only, root-owned)
+   /var/lib/pseudodragonswarm/   shared swarm state + reference wiki
    journald             the audit trail        Maildir   bot-to-bot mail
 ```
 
@@ -256,9 +256,9 @@ Real isolation deserves real oversight. Both ship in the seed.
 - **The freedom dial** — how much OS power your sysadmin bot holds:
 
   ```sh
-  pseudodragon freedom advisor     # no sudo — it proposes, you approve every step
-  pseudodragon freedom operator    # targeted sudo allowlist (the default)
-  pseudodragon freedom artificer   # full sudo — total autonomy, your own trusted box
+  pds freedom advisor     # no sudo — it proposes, you approve every step
+  pds freedom operator    # targeted sudo allowlist (the default)
+  pds freedom artificer   # full sudo — total autonomy, your own trusted box
   ```
 
   It writes a *validated* `sudoers` drop-in. Raising the tier is **root-only** —
@@ -309,7 +309,7 @@ add, we try to delete by finding an older primitive that already does it.
 ## Command reference
 
 ```
-pseudodragon
+pseudodragonswarm
   setup / install.sh        the install wizard (clone → running swarm)
   init                      set up the swarm root, group, IRC, router, systemd (root)
   new-bot <name> [role]     create + start a bot   [--engine ollama|claude|codex] [--model M]
@@ -341,9 +341,9 @@ The wizard's choices (each overridable as `PDS_*`, and re-runnable):
 | Sysadmin freedom | advisor / operator / artificer | operator |
 | Banded home overlay | off / on (optional personal layout) | off |
 
-Persistent config lives at `/etc/pseudodragon/pseudodragon.conf` (plain `KEY=VAL`,
+Persistent config lives at `/etc/pseudodragonswarm/pds.conf` (plain `KEY=VAL`,
 also a valid systemd `EnvironmentFile`). The swarm data root defaults to
-`/srv/pseudodragon`; the framework installs to `/opt/pseudodragon`.
+`/var/lib/pseudodragonswarm`; the framework installs to `/opt/pseudodragonswarm`.
 
 ---
 

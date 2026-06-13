@@ -10,7 +10,7 @@ Ground truth from inspection (read before starting):
   untracked.
 - **The forge orchestrator and the `auth --all` keytab block exist only as
   `tests/fixtures/pds_forge_copy.py` and `tests/fixtures/auth_all_block.sh`** —
-  test copies, NOT yet wired into shipping code. `bin/pseudodragon` has per-bot
+  test copies, NOT yet wired into shipping code. `bin/pds` has per-bot
   `auth <bot>` but no `auth --all`; `libexec/pds-router` and `install.sh` have
   no IRC/ngircd/#forge.
 - There is no `framework/` dir (repo uses `libexec/`) and no `VERSION` file.
@@ -49,7 +49,7 @@ Ground truth from inspection (read before starting):
       `tests/fixtures/pds_forge_copy.py` now *loads* the real file, so the 56
       forge unit tests exercise shipping code, not a drifting copy.
 - [ ] **B2. Promote the keytab `auth --all` block.** Fold
-      `tests/fixtures/auth_all_block.sh` into `bin/pseudodragon` beside the
+      `tests/fixtures/auth_all_block.sh` into `bin/pds` beside the
       existing `cmd_auth` (`PDS_KEYTAB`, sealed per-bot 600 copies, the
       `_resolve_ccd` helper). Add `auth --all` to the usage/dispatch. Repoint or
       keep the fixture for `test_keytab.sh`. — **[needs code consolidation]**
@@ -65,7 +65,7 @@ Ground truth from inspection (read before starting):
       `PDS_FORGE_MEMBERS` / `--members` (falls back to the cyclopes default),
       channel is `PDS_FORGE_CHANNEL` / `--channel`. No hardcoded literals on the
       hot path; `forge setup --members` persists the roster to
-      `/etc/pseudodragon/forge.env`.
+      `/etc/pseudodragonswarm/forge.env`.
 
 ## C. Versioning + test wiring
 
@@ -74,7 +74,7 @@ Ground truth from inspection (read before starting):
       clean checkout, confirm green (live auto-skips). Run `make test-py` and
       `make test-sh` individually. — **[READY to integrate now]**
 - [ ] **C2. Stamp the version.** Create `VERSION` containing `v0.2` (no file
-      exists today). Reference it from `bin/pseudodragon --version` if not
+      exists today). Reference it from `bin/pds --version` if not
       already. Commit. — **[READY to integrate now]**
 - [ ] **C3. Local annotated tag — do NOT push.**
       `git -C <repo> tag -a v0.2 -m "Pseudodragon Swarm v0.2 (prep)"`.

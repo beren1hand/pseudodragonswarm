@@ -41,4 +41,4 @@ PDS_TEST_LIVE=1 tests/run            # include the live smoke
   the default tier. The keytab root tier creates two ephemeral system users (and deletes
   them on exit) to prove the cross-uid seal; without root those assertions skip.
 - `test_integration_live.sh` is the only test that touches live systemd services; it
-  skips unless `PDS_TEST_LIVE=1` and `pseudodragon` is on `PATH`.
+  skips unless `PDS_TEST_LIVE=1` and `pseudodragonswarm` is on `PATH`.

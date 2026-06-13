@@ -21,7 +21,7 @@ EPHEMERAL_USERS=""        # test-created system users to delete on exit (root ti
 cleanup(){ rm -rf "$TMP"; for u in $EPHEMERAL_USERS; do userdel "$u" >/dev/null 2>&1 || true; done; }
 trap cleanup EXIT
 
-export PDS_CONF="$TMP/pseudodragon.conf"
+export PDS_CONF="$TMP/pds.conf"
 export SWARM_ROOT="$TMP/srv"
 export GROUP="$(id -gn)"
 export USER_PREFIX="pds-"

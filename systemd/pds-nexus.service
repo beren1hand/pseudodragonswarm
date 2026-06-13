@@ -6,14 +6,14 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 User=nexus
-Group=pseudodragon
-EnvironmentFile=/etc/pseudodragon/pseudodragon.conf
-ExecStart=/opt/pseudodragon/libexec/pds-nexus
+Group=pseudodragonswarm
+EnvironmentFile=/etc/pseudodragonswarm/pds.conf
+ExecStart=/opt/pseudodragonswarm/libexec/pds-nexus
 Restart=always
 RestartSec=2
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/srv/pseudodragon
+ReadWritePaths=/var/lib/pseudodragonswarm
 PrivateTmp=true
 
 [Install]

@@ -4,11 +4,11 @@
 Loads the bot's brain (identity/soul/directions), polls its inbox for *.msg,
 asks the engine for a reply, delivers per the message's reply_to, archives the
 message, loops. stdlib only. Engine: Ollama native (ENGINE=ollama), or exec a
-drop-in engine script (/opt/pseudodragon/lib/engine/<ENGINE>) for anything else.
+drop-in engine script (/opt/pseudodragonswarm/lib/engine/<ENGINE>) for anything else.
 """
 import glob, json, os, secrets, subprocess, sys, time, urllib.request, re
 
-CONF = "/etc/pseudodragon/pseudodragon.conf"
+CONF = "/etc/pseudodragonswarm/pds.conf"
 
 
 def load_conf(path=CONF):
@@ -19,9 +19,9 @@ def load_conf(path=CONF):
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
                 c[k.strip()] = v.strip()
-    defaults = {"SWARM_ROOT": "/srv/pseudodragon", "ENGINE": "ollama",
+    defaults = {"SWARM_ROOT": "/var/lib/pseudodragonswarm", "ENGINE": "ollama",
                 "OLLAMA_HOST": "http://127.0.0.1:11434", "OLLAMA_MODEL": "llama3.2:1b",
-                "POLL_INTERVAL": "2", "PDS_PREFIX": "/opt/pseudodragon"}
+                "POLL_INTERVAL": "2", "PDS_PREFIX": "/opt/pseudodragonswarm"}
     for k, v in defaults.items():
         c.setdefault(k, v)
     for k in list(c):                       # env always wins
@@ -135,7 +135,7 @@ def main():
     # auto-loads the per-bot CLAUDE.md or its @imports. Inline the SHARED SCAFFOLD
     # here so headless bots get the same swarm rules as remote-control bots — read
     # directly from the root-owned, world-readable file (trusted; not bot-writable).
-    scaffold = conf.get("PDS_SHARED_SCAFFOLD", "/usr/share/pseudodragon/CLAUDE.md")
+    scaffold = conf.get("PDS_SHARED_SCAFFOLD", "/opt/pseudodragonswarm/share/CLAUDE.md")
     system = "\n\n".join(x for x in [
         read_file(scaffold),
         read_file(os.path.join(brain, "identity.md")),

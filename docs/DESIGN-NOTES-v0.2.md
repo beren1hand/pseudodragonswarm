@@ -8,7 +8,7 @@ code — nothing here instructs a push.*
 
 ## The one-sentence shift
 
-**v0** framed Pseudodragon as *an application* — a `pseudodragon` CLI plus four
+**v0** framed Pseudodragon as *an application* — a `pseudodragonswarm` CLI plus four
 bots, a custom router/classifier, a Telegram bridge, and a file-mail bus, all
 running *on* a Linux box.
 
@@ -77,7 +77,7 @@ orchestrator + budget + `{OVER}`.*
 ## (b) Filesystem layout
 
 **WAS** — Everything lived under a single app-owned data root,
-`/srv/pseudodragon`, with the framework in `/opt/pseudodragon`. The swarm's
+`/var/lib/pseudodragonswarm`, with the framework in `/opt/pseudodragonswarm`. The swarm's
 internal structure was a **numbered "band" scheme** (`00 MindMap` … `99
 Gardens`, with `brains/`, `comms/`, `reference/`, `state/`, `.secrets/` as the
 v0 subset), described in SPEC as "extensible (full scheme adds utilities,
@@ -181,7 +181,7 @@ verified, producing sealed `pds-sage:600` copies.*
 ## (e) What is the product?
 
 **WAS** — "**A CLI + four bots + plugins.**" v0 described an installer that
-stands up a `pseudodragon` CLI, a seed of four default bots (sysadmin, tron,
+stands up a `pseudodragonswarm` CLI, a seed of four default bots (sysadmin, tron,
 assistant, conductor), a custom router, a Telegram bridge, and a plugin system —
 i.e. *an application you install* that happens to use Unix users underneath.
 

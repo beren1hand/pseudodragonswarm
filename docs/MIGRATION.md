@@ -21,9 +21,9 @@ Security.)
   per-bot brains under `00 Brains/`, shared wiki under `20 Reference/swarm/`, RAG
   indexes under `50 Databases/`, host services (Caddy, voice sidecar, Ollama, ZFS
   pools). Bots run mostly as one Unix user today.
-- **Framework (target):** FHS layout — `/srv/pseudodragon/{brains,comms,reference,
-  state}`, one Unix user per bot, shared scaffold at `/usr/share/pseudodragon/
-  CLAUDE.md`, framework at `/opt/pseudodragon`. Driven by `pseudodragon`.
+- **Framework (target):** FHS layout — `/var/lib/pseudodragonswarm/{brains,comms,reference,
+  state}`, one Unix user per bot, shared scaffold at `/opt/pseudodragonswarm/share/
+  CLAUDE.md`, framework at `/opt/pseudodragonswarm`. Driven by `pseudodragonswarm`.
 - **VM (staging):** a named libvirt VM (`pds vm create <name>`) running
   the framework install — the rehearsal + backup before we touch the Lair host.
 
@@ -47,9 +47,9 @@ Security.)
 - [ ] In the VM: install framework, engine = claude, `init-defaults`
       (sysadmin bot is **hephaestus**), then `auth --all`.
 - [ ] Confirm: `pds doctor` green; a bot answers `pds say
-      hephaestus "hello"`; the shared scaffold is at `/usr/share/pseudodragon/
+      hephaestus "hello"`; the shared scaffold is at `/opt/pseudodragonswarm/share/
       CLAUDE.md`; each bot home has `CLAUDE.md` (with the scaffold `@import`) +
-      `MindPalace/`.
+      `mind/`.
 
 ## Phase 2 — Migrate Lair data → VM (map old bands → FHS)
 
@@ -57,15 +57,15 @@ rsync, preserving content; **map paths, don't dump the old tree in raw:**
 
 | Lair (band)                                   | Framework (FHS)                                  |
 |-----------------------------------------------|--------------------------------------------------|
-| `00 Brains/<bot>/{soul,directions}.md`        | `/srv/pseudodragon/brains/<bot>/` (canon)        |
-| `00 Brains/<bot>/00 MindMap/`                 | `/srv/pseudodragon/brains/<bot>/MindPalace/`     |
-| `20 Reference/swarm/`                         | `/srv/pseudodragon/reference/`                   |
+| `00 Brains/<bot>/{soul,directions}.md`        | `/var/lib/pseudodragonswarm/brains/<bot>/` (canon)        |
+| `00 Brains/<bot>/00 MindMap/`                 | `/var/lib/pseudodragonswarm/brains/<bot>/mind/`     |
+| `20 Reference/swarm/`                         | `/var/lib/pseudodragonswarm/reference/`                   |
 | `50 Databases/.../rag-indexes/`               | per-bot RAG index dir + `retrieve` hook          |
-| comms / bot-mail history                      | `/srv/pseudodragon/comms/` + per-bot `archive/`  |
+| comms / bot-mail history                      | `/var/lib/pseudodragonswarm/comms/` + per-bot `archive/`  |
 | native-memory dirs (`~/.claude/.../memory`)   | each bot user's `~/.claude/.../memory`           |
 
 - [ ] For each migrated bot: re-stamp `CLAUDE.md` if absent (the framework's
-      `new-bot` does this), rename `00 MindMap` → `MindPalace`, re-apply the
+      `new-bot` does this), rename `00 MindMap` → `mind`, re-apply the
       least-privilege perms (brain not group-writable; inbox `2770`).
 - [ ] Re-point each RAG bot's `retrieve` hook at its moved index.
 
@@ -83,14 +83,14 @@ rsync, preserving content; **map paths, don't dump the old tree in raw:**
 - [ ] Final fresh backup of the Lair (restic + Pool_4T), independent of Phase 0.
 - [ ] **Archive, don't delete**, the bespoke tree: move `~/pseudodragon_swarm/`
       aside (e.g. to Pool_4T) so it's restorable for weeks.
-- [ ] Lay down the framework natively on the host: `pseudodragon` install →
-      `/opt/pseudodragon`, `/srv/pseudodragon`, `/usr/share/pseudodragon`.
+- [ ] Lay down the framework natively on the host: `pseudodragonswarm` install →
+      `/opt/pseudodragonswarm`, `/var/lib/pseudodragonswarm`, `/opt/pseudodragonswarm/share`.
 - [ ] Re-wire the host-specific pieces noted in Phase 0 (voice, Caddy, ZFS,
       Ollama cache, dashboards). These live outside the framework for now.
 
 ## Phase 5 — Pour the validated data back, VM → Lair
 
-- [ ] rsync the `migrated` VM's `/srv/pseudodragon/` (brains incl. palaces,
+- [ ] rsync the `migrated` VM's `/var/lib/pseudodragonswarm/` (brains incl. palaces,
       reference, comms) onto the cleaned Lair host.
 - [ ] Re-auth (`auth --all` + codex device-auth); re-point voice/router at the
       live bots; re-apply per-bot permission profiles.
@@ -106,7 +106,7 @@ rsync, preserving content; **map paths, don't dump the old tree in raw:**
 
 ## Risks / watch-items
 
-- **PATH shadow on the Lair:** the framework drops `/usr/local/bin/pseudodragon`,
+- **PATH shadow on the Lair:** the framework drops `/usr/local/bin/pseudodragonswarm`,
   which can shadow Steve's `~/bin` dashboard of the same name. Decide a rename or
   precedence before Phase 4.
 - **Per-user split:** the Lair runs bots largely as one user today; the framework

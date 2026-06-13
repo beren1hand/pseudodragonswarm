@@ -13,8 +13,8 @@ Protocol — one request per connection, newline-delimited JSON:
   <-  {"ok": true, "reading_list": "kant", "leaves": ["kant"], "hits": [ {distance, document, metadata, corpus}, ... ]}
   <-  {"ok": false, "error": "..."}
 
-Socket: $PDS_CORPUS_SOCK (default /run/pseudodragon/corpus.sock), mode 0660 so members
-of the pseudodragon group can connect; nobody else. Reuses pds-corpus (same dir) for
+Socket: $PDS_CORPUS_SOCK (default /run/pseudodragonswarm/corpus.sock), mode 0660 so members
+of the pseudodragonswarm group can connect; nobody else. Reuses pds-corpus (same dir) for
 resolve / embed / fan-out / fuse, so the CLI and the daemon can never diverge.
 """
 import json
@@ -26,7 +26,7 @@ from importlib.machinery import SourceFileLoader
 HERE = os.path.dirname(os.path.abspath(__file__))
 pc = SourceFileLoader("pds_corpus", os.path.join(HERE, "pds-corpus")).load_module()
 
-SOCK = os.environ.get("PDS_CORPUS_SOCK", "/run/pseudodragon/corpus.sock")
+SOCK = os.environ.get("PDS_CORPUS_SOCK", "/run/pseudodragonswarm/corpus.sock")
 DEFAULT_TOP_K = int(os.environ.get("PDS_CORPUS_TOP_K", "6"))
 MAX_REQ = 1_000_000  # 1 MB request cap
 
@@ -97,7 +97,7 @@ def serve():
         os.unlink(SOCK)
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.bind(SOCK)
-    os.chmod(SOCK, 0o660)  # group (pseudodragon) read/write; world none
+    os.chmod(SOCK, 0o660)  # group (pseudodragonswarm) read/write; world none
     s.listen(64)
     reg = registry.get()
     print(f"pds-corpus-serve: listening on {SOCK} "

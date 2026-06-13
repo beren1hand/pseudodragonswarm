@@ -45,8 +45,8 @@ the system layout. (Banding survives only as an *optional personal overlay*
 inside a bot's own home, if a bot wants it.)
 
 ```
-/opt/pseudodragon/              THE FRAMEWORK  (read-only, root-owned, this repo)
-  bin/pseudodragon                the CLI (bash)
+/opt/pseudodragonswarm/              THE FRAMEWORK  (read-only, root-owned, this repo)
+  bin/pds                the CLI (bash)
   lib/pdlib.sh                    shared bash library (config + helpers)
   lib/engine/<engine>             ADAPTER per AI CLI: claude, ollama, codex, gemini, aider
   lib/secrets/<backend>           pass (default), onepassword (stub)
@@ -56,10 +56,10 @@ inside a bot's own home, if a bot wants it.)
   roles/<role>/                   soul.md + directions.md templates ({{NAME}})
   plugins/<plugin>/               plugin.toml + roles/ + tools/
   systemd/                        unit templates (installed to /etc/systemd/system)
-/usr/local/bin/pseudodragon     -> /opt/pseudodragon/bin/pseudodragon
+/usr/local/bin/pseudodragonswarm     -> /opt/pseudodragonswarm/bin/pds
 
-/etc/pseudodragon/              CONFIG  (root-owned; world-readable except secrets)
-  pseudodragon.conf               KEY=VAL; also a valid systemd EnvironmentFile
+/etc/pseudodragonswarm/              CONFIG  (root-owned; world-readable except secrets)
+  pds.conf               KEY=VAL; also a valid systemd EnvironmentFile
   roster.tsv                      the registry: nick<TAB>role<TAB>uid<TAB>engine<TAB>channels
   channels.conf                   IRC channel definitions (name, topic, default budget)
   keytab.d/<bot>.seal             per-bot SEALED master-credential copy (mode 0600, see §5)
@@ -72,23 +72,23 @@ inside a bot's own home, if a bot wants it.)
   mindmap/  celebrations/  gardens/   the practices (a bot's own working memory + culture)
   ( a bot MAY keep its own banded overlay here; the system never requires it )
 
-/var/lib/pseudodragon/          SWARM STATE  (group pseudodragon, setgid 2770)
+/var/lib/pseudodragonswarm/          SWARM STATE  (group pseudodragonswarm, setgid 2770)
   irc/                            ngircd state (if any persisted)
   transcripts/<channel>-<date>.log   the human-readable record of every round
   router/state.json               orchestrator durable state (current speaker, lap counts)
   secrets-store/  gnupg/          the pass store + its gpg home (mode 0700 dirs)
   sessions/<bot>.session          last-known engine session id (for resume)
 
-/run/pseudodragon/              VOLATILE RUNTIME  (tmpfs; gone on reboot, mode 0750)
+/run/pseudodragonswarm/              VOLATILE RUNTIME  (tmpfs; gone on reboot, mode 0750)
   router.sock                     0600 control socket, kernel-guarded by SO_PEERCRED
   <bot>.pane                      tmux pane address cache for each live bot
   <bot>.lock                      single-writer lock per bot (flock)
 
-/usr/share/pseudodragon/        STATIC SHARED KNOWLEDGE  (read-only, packaged)
+/opt/pseudodragonswarm/share/        STATIC SHARED KNOWLEDGE  (read-only, packaged)
   reference/                      the shared wiki seed (markdown), copied to /srv on init
   doc/                            man-style docs
 
-/srv/pseudodragon/              SERVED / LIVE SHARED KNOWLEDGE  (group-writable)
+/var/lib/pseudodragonswarm/              SERVED / LIVE SHARED KNOWLEDGE  (group-writable)
   reference/                      the living wiki the bots co-edit
   pub/                            anything a bot publishes for the swarm or the human
 
@@ -114,7 +114,7 @@ The router is two things wearing one hat:
 - an **adapter registry** that knows how to drive any AI CLI through a fixed
   6-verb interface.
 
-An **engine adapter** is a single executable at `/opt/pseudodragon/lib/engine/<engine>`
+An **engine adapter** is a single executable at `/opt/pseudodragonswarm/lib/engine/<engine>`
 that implements six verbs. The router never knows what Claude Code, Ollama, or
 aider *are* — it only knows these six verbs. To support a new AI CLI you write
 one adapter; nothing else in the system changes.
@@ -127,7 +127,7 @@ the bot's identity from `/home/<bot>` and config from the environment
 
 | # | verb | contract |
 |---|------|----------|
-| 1 | `start` / `resume` `<bot>` | Ensure a live session for `<bot>` exists. `start` = fresh; `resume` = continue the prior conversation. Idempotent. Writes the pane address to `/run/pseudodragon/<bot>.pane`. Returns 0 when the bot is alive and at a prompt. |
+| 1 | `start` / `resume` `<bot>` | Ensure a live session for `<bot>` exists. `start` = fresh; `resume` = continue the prior conversation. Idempotent. Writes the pane address to `/run/pseudodragonswarm/<bot>.pane`. Returns 0 when the bot is alive and at a prompt. |
 | 2 | `ready <bot>` | Return 0 iff the bot is idle and able to accept a turn (at its prompt / not mid-generation). The orchestrator gates `deliver` on this. |
 | 3 | `deliver <bot> <text>` | Hand one turn of input to the bot. Does **not** wait for the reply. |
 | 4 | `capture <bot>` | Block until the bot finishes its turn; print the bot's reply text to stdout. |
@@ -159,7 +159,7 @@ lib/engine/claude
   `CLAUDE_CONFIG_DIR` points Claude Code at the bot's own `.claude` (its sealed
   credential copy lives there, §5). The `while` loop is the in-tmux respawn. The
   pane address (`tmux -L <bot> list-panes -F '#{pane_id}'`) is cached to
-  `/run/pseudodragon/<bot>.pane`.
+  `/run/pseudodragonswarm/<bot>.pane`.
 
 - **`resume <bot>`** — identical, but the launch command is
   `claude --continue --remote-control <bot> …`. `--continue` resumes the bot's
@@ -200,7 +200,7 @@ lib/engine/claude
 ### 2.3 How **other engines** implement the verbs (so the seam is real)
 
 - **Ollama** (one-shot, stateless): `start`/`resume` are no-ops (no daemon to
-  own); the bot's "session" is a transcript file in `/var/lib/pseudodragon/sessions/`.
+  own); the bot's "session" is a transcript file in `/var/lib/pseudodragonswarm/sessions/`.
   `ready` is always true. `deliver` POSTs `{model, system, prompt, stream:false}`
   to `$OLLAMA_HOST/api/generate`. `capture` prints `.response`. `turn_complete`
   is true at response end (EOF). `stop` is a no-op. Resume = replay the transcript
@@ -230,7 +230,7 @@ Chat is a **local `ngircd`** on `127.0.0.1:6667` (loopback only; no TLS, no
 external exposure — old magic, and the box is the trust boundary). Every bot is a
 **nick**; every room is a **channel**; the human is just another nick. There is
 no web stack, no message broker, no database-of-messages: IRC *is* the bus, and
-`/var/lib/pseudodragon/transcripts/` is the durable record.
+`/var/lib/pseudodragonswarm/transcripts/` is the durable record.
 
 ### 3.1 Topology
 
@@ -355,7 +355,7 @@ their IRC nick and their brain directory. This keeps the uid space meaningful:
 a uid means "this agent can act on the box."
 
 **No bot ever runs as the human's login.** Each per-uid bot is supervised by
-`pds-bot@<bot>.service` with `User=<bot>`, `Group=pseudodragon`. Capability is
+`pds-bot@<bot>.service` with `User=<bot>`, `Group=pseudodragonswarm`. Capability is
 granted **only** via narrowly-scoped `/etc/sudoers.d/<bot>` drop-ins — the smith
 gets exactly the commands its role needs, the guard gets none.
 
@@ -374,7 +374,7 @@ model works mechanically.
 
 The human logs in **once** (the engine's normal OAuth/device flow), producing the
 **master credential**. It is stored once, root-owned, mode `0600`, under
-`/etc/pseudodragon/keytab.d/master.cred`. No bot can read it.
+`/etc/pseudodragonswarm/keytab.d/master.cred`. No bot can read it.
 
 ### 5.2 Sealed per-bot copies (the fan-out)
 
@@ -383,7 +383,7 @@ The human logs in **once** (the engine's normal OAuth/device flow), producing th
 ```
 for bot in $(roster nicks); do
     install -o "$bot" -g "$bot" -m 0600 \
-        /etc/pseudodragon/keytab.d/master.cred \
+        /etc/pseudodragonswarm/keytab.d/master.cred \
         /home/$bot/.claude/.credentials.json
 done
 ```
@@ -415,13 +415,13 @@ adapter) means any tmux-able CLI drops in without touching this model.
 
 ## 6. Config & registry
 
-### 6.1 `/etc/pseudodragon/pseudodragon.conf` (KEY=VAL; valid EnvironmentFile)
+### 6.1 `/etc/pseudodragonswarm/pds.conf` (KEY=VAL; valid EnvironmentFile)
 
 ```
-SWARM_VARLIB=/var/lib/pseudodragon
-SWARM_RUN=/run/pseudodragon
-SWARM_SRV=/srv/pseudodragon
-GROUP=pseudodragon
+SWARM_VARLIB=/var/lib/pseudodragonswarm
+SWARM_RUN=/run/pseudodragonswarm
+SWARM_SRV=/var/lib/pseudodragonswarm
+GROUP=pseudodragonswarm
 ENGINE=claude                       # claude | ollama | codex | gemini | aider
 IRC_HOST=127.0.0.1
 IRC_PORT=6667
@@ -430,11 +430,11 @@ DEFAULT_BUDGET=3                     # laps of the room if the human gives no $N
 OLLAMA_HOST=http://127.0.0.1:11434  # used only when ENGINE=ollama
 OLLAMA_MODEL=llama3.2:1b
 SECRETS_BACKEND=pass
-PASSWORD_STORE_DIR=/var/lib/pseudodragon/secrets-store
-GNUPGHOME=/var/lib/pseudodragon/gnupg
+PASSWORD_STORE_DIR=/var/lib/pseudodragonswarm/secrets-store
+GNUPGHOME=/var/lib/pseudodragonswarm/gnupg
 ```
 
-### 6.2 `/etc/pseudodragon/roster.tsv` (the registry)
+### 6.2 `/etc/pseudodragonswarm/roster.tsv` (the registry)
 
 One line per bot, `\t`-separated, comments with `#`:
 
@@ -449,7 +449,7 @@ socrates      chatbot     pds-chat      claude   #symposium
 
 `uid` may repeat for the shared low-priv tier (e.g. every `chatbot` row → `pds-chat`).
 
-### 6.3 `/etc/pseudodragon/channels.conf`
+### 6.3 `/etc/pseudodragonswarm/channels.conf`
 
 ```
 # channel      topic                                   default_budget
@@ -463,8 +463,8 @@ socrates      chatbot     pds-chat      claude   #symposium
 ## 7. The CLI — `pseudodragon <cmd>`
 
 - **`init`** (root) — create `GROUP`; create the FHS dirs (`/opt` is the repo,
-  install `/etc/pseudodragon/*`, `/var/lib/pseudodragon/*` setgid `2770`,
-  `/run` via tmpfiles.d, copy `/usr/share/pseudodragon/reference` → `/srv`);
+  install `/etc/pseudodragonswarm/*`, `/var/lib/pseudodragonswarm/*` setgid `2770`,
+  `/run` via tmpfiles.d, copy `/opt/pseudodragonswarm/share/reference` → `/srv`);
   install + enable **ngircd** (loopback config); init secrets (gpg+pass under
   `/var/lib`); install systemd unit templates and `daemon-reload`; create the
   `topham`/`pds-conductor` orchestrator user and enable `pds-router.service`;
@@ -476,7 +476,7 @@ socrates      chatbot     pds-chat      claude   #symposium
   append to `roster.tsv`; `systemctl enable --now pds-bot@<nick>`. A `chatbot`
   role reuses the shared `pds-chat` uid instead of creating one.
 - **`rm-bot <nick>`** — stop+disable `pds-bot@<nick>`; **move** the brain to
-  `/var/lib/pseudodragon/history/<nick>-<date>/` (never hard-delete); drop the
+  `/var/lib/pseudodragonswarm/history/<nick>-<date>/` (never hard-delete); drop the
   roster line; leave the uid (reversibility).
 - **`start|stop|restart|status [nick|--all]`** — `systemctl` on `pds-bot@<nick>`
   (+ `pds-router`).
@@ -493,7 +493,7 @@ socrates      chatbot     pds-chat      claude   #symposium
   to every (or one) bot; idempotent. (`pds auth --all` is the proven
   command — it logs in once and seals a `0600` copy into each bot's `.claude`.)
 - **`plugin add <dir>` / `plugin list`** — read `plugin.toml`; copy its `roles/*`
-  into `/opt/pseudodragon/roles`; `new-bot` each declared bot; install `tools/*`
+  into `/opt/pseudodragonswarm/roles`; `new-bot` each declared bot; install `tools/*`
   → `/usr/local/bin`.
 - **`logs <nick>`** — `journalctl -u pds-bot@<nick>` (journald is the log).
 - **`doctor`** — verify: group + FHS dirs + perms; ngircd reachable on
@@ -505,13 +505,13 @@ socrates      chatbot     pds-chat      claude   #symposium
 
 ## 8. systemd units
 
-- **`pds-router.service`** — `User=topham`, `Group=pseudodragon`,
-  `EnvironmentFile=/etc/pseudodragon/pseudodragon.conf`,
-  `ExecStart=/opt/pseudodragon/libexec/pds-router`, `Restart=always`,
+- **`pds-router.service`** — `User=topham`, `Group=pseudodragonswarm`,
+  `EnvironmentFile=/etc/pseudodragonswarm/pds.conf`,
+  `ExecStart=/opt/pseudodragonswarm/libexec/pds-router`, `Restart=always`,
   `SyslogIdentifier=pds-router`. The serial orchestrator; connects to ngircd as
   `pds-conductor`.
-- **`pds-bot@.service`** — `User=%i`, `Group=pseudodragon`, the EnvironmentFile,
-  `ExecStart=/opt/pseudodragon/libexec/pds-bot-run %i`, `Restart=always`,
+- **`pds-bot@.service`** — `User=%i`, `Group=pseudodragonswarm`, the EnvironmentFile,
+  `ExecStart=/opt/pseudodragonswarm/libexec/pds-bot-run %i`, `Restart=always`,
   `RestartSec=2`, `SyslogIdentifier=pds-bot@%i`. `pds-bot-run` calls
   `engine resume <bot>` to bring up the bot's session and keeps it alive.
 - **`ngircd.service`** — the distro package; configured loopback-only.

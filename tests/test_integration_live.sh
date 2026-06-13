@@ -3,7 +3,7 @@
 # SKIP-BY-DEFAULT: requires an installed, running swarm (nexus + at least one
 # pds-bot@ service) and an engine (ollama reachable, or claude authed). Opt in with:
 #     PDS_TEST_LIVE=1 tests/test_integration_live.sh
-# It exercises the real deliver+capture path: `pseudodragon say <bot> "ping"` must
+# It exercises the real deliver+capture path: `pds say <bot> "ping"` must
 # write a comms/responses/<id>.reply that we read back — the same loop pds-forge and
 # the CLI depend on. Also smoke-tests nexus classification of an undirected message.
 set -uo pipefail
@@ -18,19 +18,19 @@ if [ "${PDS_TEST_LIVE:-0}" != 1 ]; then
   finish; exit
 fi
 
-command -v pseudodragon >/dev/null 2>&1 || { skip "live tests" "pseudodragon not on PATH"; finish; exit; }
+command -v pseudodragonswarm >/dev/null 2>&1 || { skip "live tests" "pseudodragonswarm not on PATH"; finish; exit; }
 
 # Pick the first registered bot as the target.
-BOT="$(pseudodragon bots 2>/dev/null | awk 'NR>1 && $1!="(nexus)"{print $1; exit}')"
+BOT="$(pds bots 2>/dev/null | awk 'NR>1 && $1!="(nexus)"{print $1; exit}')"
 if [ -z "$BOT" ]; then skip "say round-trip" "no bots registered"; finish; exit; fi
 
-REPLY="$(pseudodragon say "$BOT" "reply with the single word: pong" 2>/dev/null)"
+REPLY="$(pds say "$BOT" "reply with the single word: pong" 2>/dev/null)"
 assert_contains "say returned a non-empty reply from $BOT" "$REPLY" "---"
 
 # Undirected mail -> nexus should deliver it somewhere (nexus.log records a route).
-SWARM_ROOT="$(awk -F= '/^SWARM_ROOT=/{print $2}' /etc/pseudodragon/pseudodragon.conf 2>/dev/null)"
-SWARM_ROOT="${SWARM_ROOT:-/srv/pseudodragon}"
-pseudodragon msg --from cli --to nexus --subject probe "who handles backups?" >/dev/null 2>&1 || true
+SWARM_ROOT="$(awk -F= '/^SWARM_ROOT=/{print $2}' /etc/pseudodragonswarm/pds.conf 2>/dev/null)"
+SWARM_ROOT="${SWARM_ROOT:-/var/lib/pseudodragonswarm}"
+pds msg --from cli --to nexus --subject probe "who handles backups?" >/dev/null 2>&1 || true
 sleep 3
 if [ -f "$SWARM_ROOT/comms/transcripts/nexus.log" ]; then
   TAIL="$(tail -n 20 "$SWARM_ROOT/comms/transcripts/nexus.log")"
@@ -39,5 +39,5 @@ else
   skip "nexus classification" "no nexus.log at $SWARM_ROOT"
 fi
 
-check "doctor exits green" pseudodragon doctor
+check "doctor exits green" pds doctor
 finish

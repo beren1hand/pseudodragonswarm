@@ -8,7 +8,7 @@ system python, so we gate on sys.prefix). stdlib + chromadb.
 """
 import glob, json, os, re, sys, urllib.request
 
-VENV_PY = os.environ.get("RAG_VENV_PY", "/srv/pseudodragon/.venvs/autophilosophers/bin/python")
+VENV_PY = os.environ.get("RAG_VENV_PY", "/var/lib/pseudodragonswarm/.venvs/autophilosophers/bin/python")
 VENV_DIR = os.path.dirname(os.path.dirname(VENV_PY))
 os.chdir("/")
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")

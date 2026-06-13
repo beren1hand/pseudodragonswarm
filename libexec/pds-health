@@ -24,7 +24,7 @@ G = "\033[32m"; R = "\033[31m"; Y = "\033[33m"; D = "\033[2m"; Z = "\033[0m"
 if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
     G = R = Y = D = Z = ""
 
-CONF = "/etc/pseudodragon/pseudodragon.conf"
+CONF = "/etc/pseudodragonswarm/pds.conf"
 PASS = 0
 FAIL = 0
 QUIET = False
@@ -84,17 +84,17 @@ def load_manifest(path):
 
 def check_framework(swarm):
     print(f"{D}framework{Z}")
-    chk("/opt/pseudodragon deployed", os.path.isdir("/opt/pseudodragon"))
+    chk("/opt/pseudodragonswarm deployed", os.path.isdir("/opt/pseudodragonswarm"))
     chk("pds on PATH", os.path.exists("/usr/local/bin/pds"))
-    chk("config /etc/pseudodragon/pseudodragon.conf", os.path.isfile(CONF))
-    chk("shared scaffold /usr/share/pseudodragon/CLAUDE.md", os.path.isfile("/usr/share/pseudodragon/CLAUDE.md"))
-    group = swarm.get("group", "pseudodragon")
+    chk("config /etc/pseudodragonswarm/pds.conf", os.path.isfile(CONF))
+    chk("shared scaffold /opt/pseudodragonswarm/share/CLAUDE.md", os.path.isfile("/opt/pseudodragonswarm/share/CLAUDE.md"))
+    group = swarm.get("group", "pseudodragonswarm")
     try:
         grp.getgrnam(group); ok = True
     except KeyError:
         ok = False
     chk(f"group '{group}' exists", ok)
-    root = conf("SWARM_ROOT", "/srv/pseudodragon")
+    root = conf("SWARM_ROOT", "/var/lib/pseudodragonswarm")
     for d in ("brains", "comms", "reference", "state"):
         chk(f"{root}/{d}", os.path.isdir(os.path.join(root, d)))
     chk("nexus user", _user_exists("nexus"))
@@ -114,7 +114,7 @@ def check_corpus(bots):
     if not any(b.get("reading_list") for b in bots.values()):
         return
     print(f"{D}corpus (know){Z}")
-    chk("corpora dir /srv/pseudodragon/corpora", os.path.isdir("/srv/pseudodragon/corpora"))
+    chk("corpora dir /var/lib/pseudodragonswarm/corpora", os.path.isdir("/var/lib/pseudodragonswarm/corpora"))
     chk("corpus daemon active", active("pds-corpus.service"))
 
 
@@ -180,10 +180,10 @@ def main(argv):
     if not os.path.isfile(args.manifest):
         sys.exit(f"pds health: no manifest at {args.manifest} (create one: pds discover ... -o {args.manifest})")
     swarm, bots = load_manifest(args.manifest)
-    group = swarm.get("group", "pseudodragon")
+    group = swarm.get("group", "pseudodragonswarm")
     print(f"{D}swarm manifest: {args.manifest} — {len(bots)} bots declared{Z}\n")
     if args.bot:
-        root = conf("SWARM_ROOT", "/srv/pseudodragon")
+        root = conf("SWARM_ROOT", "/var/lib/pseudodragonswarm")
         if args.bot not in bots:
             sys.exit(f"pds health: '{args.bot}' not in manifest")
         check_bot(args.bot, bots[args.bot], root, group)

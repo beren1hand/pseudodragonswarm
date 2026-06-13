@@ -18,7 +18,7 @@ the reply to stdout. The shape is enforced by lib/pdlib.sh::engine_generate and 
 libexec/pds-bot-run::engine_reply — both pass that exact JSON and read stdout.
 
 Heavier verbs (start/resume/stop session lifecycle) are documented expectations of
-the live remote-control path (pseudodragon remote); they are asserted here as the
+the live remote-control path (pds remote); they are asserted here as the
 named contract, with the live wiring covered by the skip-by-default integration test.
 """
 import json

@@ -99,7 +99,7 @@ cmd_disclose(){
     fi
     local rel="${PDS_VM_RELEASE:-noble}" arch
     case "$(uname -m)" in x86_64|amd64) arch=amd64;; aarch64|arm64) arch=arm64;; *) arch=amd64;; esac
-    [ -f "/var/lib/pseudodragon/vm/images/$rel-$arch.img" ] || printf '    %sWill download:%s Ubuntu %s cloud image (~600MB, one-time; SHA256-verified)\n' "$D" "$Z" "$rel" >&2
+    [ -f "/var/lib/pseudodragonswarm/vm/images/$rel-$arch.img" ] || printf '    %sWill download:%s Ubuntu %s cloud image (~600MB, one-time; SHA256-verified)\n' "$D" "$Z" "$rel" >&2
   fi
   case "$ENGINE" in
     ollama) local m="${PDS_OLLAMA_MODEL:-}"; [ -n "$m" ] || m="$("$HERE/pds-recommend-model" 2>/dev/null | head -1)"; m="${m:-llama3.2:1b}"
@@ -107,8 +107,8 @@ cmd_disclose(){
     claude) printf '    %sWill fetch:%s Claude Code (claude.ai/install.sh, ~100MB)\n' "$D" "$Z" >&2;;
     codex)  printf '    %sWill fetch:%s @openai/codex (npm, global)\n' "$D" "$Z" >&2;;
   esac
-  local paths="/opt/pseudodragon /etc/pseudodragon /srv/pseudodragon /usr/local/bin"
-  [ "$TARGET" = vm ] && paths="$paths /var/lib/pseudodragon/vm"
+  local paths="/opt/pseudodragonswarm /etc/pseudodragonswarm /var/lib/pseudodragonswarm /usr/local/bin"
+  [ "$TARGET" = vm ] && paths="$paths /var/lib/pseudodragonswarm/vm"
   printf '    %sWrites to:%s %s\n' "$D" "$Z" "$paths" >&2
 }
 
@@ -143,8 +143,8 @@ cmd_eta(){
   local rel="${PDS_VM_RELEASE:-noble}" arch
   case "$(uname -m)" in x86_64|amd64) arch=amd64;; aarch64|arm64) arch=arm64;; *) arch=amd64;; esac
   local img=0 golden=0 pkgs=0 ebin=0 mdl=0 model="" mmb=0
-  [ -f "/var/lib/pseudodragon/vm/images/$rel-$arch.img" ] && img=1
-  [ -n "$ENGINE" ] && [ -f "/var/lib/pseudodragon/vm/images/golden-$ENGINE-$rel.qcow2" ] && golden=1
+  [ -f "/var/lib/pseudodragonswarm/vm/images/$rel-$arch.img" ] && img=1
+  [ -n "$ENGINE" ] && [ -f "/var/lib/pseudodragonswarm/vm/images/golden-$ENGINE-$rel.qcow2" ] && golden=1
   dpkg -s tmux >/dev/null 2>&1 && pkgs=1
   command -v "$ENGINE" >/dev/null 2>&1 && ebin=1
   if [ "$ENGINE" = ollama ]; then

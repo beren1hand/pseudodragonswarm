@@ -8,18 +8,18 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 User=%i
-Group=pseudodragon
-EnvironmentFile=/etc/pseudodragon/pseudodragon.conf
+Group=pseudodragonswarm
+EnvironmentFile=/etc/pseudodragonswarm/pds.conf
 # each bot's HOME is its own brain -> per-user ~/.claude auth, inside the RW sandbox
-Environment=HOME=/srv/pseudodragon/brains/%i
-Environment=CLAUDE_CONFIG_DIR=/srv/pseudodragon/brains/%i/.claude
-ExecStart=/opt/pseudodragon/libexec/pds-bot-run %i
+Environment=HOME=/var/lib/pseudodragonswarm/brains/%i
+Environment=CLAUDE_CONFIG_DIR=/var/lib/pseudodragonswarm/brains/%i/.claude
+ExecStart=/opt/pseudodragonswarm/libexec/pds-bot-run %i
 Restart=always
 RestartSec=2
 # basic hardening (battle-hardened defaults; bots only touch the swarm + /opt)
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/srv/pseudodragon
+ReadWritePaths=/var/lib/pseudodragonswarm
 PrivateTmp=true
 
 [Install]

@@ -6,9 +6,9 @@ Wants=ngircd.service
 
 [Service]
 Type=simple
-# Roster + channel come from forge.env (written by `pseudodragon forge setup --members`).
+# Roster + channel come from forge.env (written by `pds forge setup --members`).
 # Without it the daemon falls back to the default cyclopes roster on #forge.
-EnvironmentFile=-/etc/pseudodragon/forge.env
+EnvironmentFile=-/etc/pseudodragonswarm/forge.env
 ExecStart=@PDSBIN@ forge
 Restart=on-failure
 RestartSec=3

@@ -7,13 +7,13 @@ Incoming Telegram message for bot B from chat C -> B's inbox with
 reply_to=cli:tg-B-C-ts. The bot replies via the normal responses/ mechanism;
 we pick that up and sendMessage it back to C. So the core bot loop is unchanged.
 
-Config: /etc/pseudodragon/telegram.conf = one enabled bot name per line.
+Config: /etc/pseudodragonswarm/telegram.conf = one enabled bot name per line.
 Token:  pass entry  telegram/<bot>  (set via `pds telegram add`).
 """
 import glob, json, os, secrets, subprocess, threading, time, urllib.parse, urllib.request
 
-CONF = "/etc/pseudodragon/pseudodragon.conf"
-TG_LIST = "/etc/pseudodragon/telegram.conf"
+CONF = "/etc/pseudodragonswarm/pds.conf"
+TG_LIST = "/etc/pseudodragonswarm/telegram.conf"
 
 
 def load_conf():
@@ -24,8 +24,8 @@ def load_conf():
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
                 c[k.strip()] = v.strip()
-    c.setdefault("SWARM_ROOT", "/srv/pseudodragon")
-    c.setdefault("PDS_PREFIX", "/opt/pseudodragon")
+    c.setdefault("SWARM_ROOT", "/var/lib/pseudodragonswarm")
+    c.setdefault("PDS_PREFIX", "/opt/pseudodragonswarm")
     return c
 
 

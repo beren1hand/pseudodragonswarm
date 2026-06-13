@@ -38,7 +38,7 @@ pds forge setup --members hephaestus,tron,jane --service
   `zypper`/`apk`);
 - writes `/etc/ngircd/ngircd.conf` — loopback-only, `#forge` pre-created, and
   crucially `MaxNickLength = 20` **under `[Limits]`** (see the gotcha below);
-- records the roster in `/etc/pseudodragon/forge.env`;
+- records the roster in `/etc/pseudodragonswarm/forge.env`;
 - with `--service`, installs and enables `pseudodragon-forge.service`.
 
 Then, from any IRC client on the box, open a round by speaking to the channel:

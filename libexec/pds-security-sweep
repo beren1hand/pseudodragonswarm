@@ -5,7 +5,7 @@
 # if present) ONLY when a NEW drift appears — clean sweeps are silent.
 #   pds-security-sweep [--now]   (--now also prints the report)
 set -uo pipefail
-PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragon}"
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
 . "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
 
 NOW="${1:-}"

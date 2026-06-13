@@ -10,21 +10,21 @@ Type=simple
 # only group-read, so they cannot open a chroma index directly (it needs RW even to query)
 # and must come through this daemon's socket. That's what keeps the corpora un-poisonable.
 User=corpus
-Group=pseudodragon
-EnvironmentFile=-/etc/pseudodragon/pseudodragon.conf
-Environment=PDS_CORPUS_SOCK=/run/pseudodragon/corpus.sock
+Group=pseudodragonswarm
+EnvironmentFile=-/etc/pseudodragonswarm/pds.conf
+Environment=PDS_CORPUS_SOCK=/run/pseudodragonswarm/corpus.sock
 # socket dir, created + group-owned by systemd each boot (rwxr-s--- so group bots can traverse)
-RuntimeDirectory=pseudodragon
+RuntimeDirectory=pseudodragonswarm
 RuntimeDirectoryMode=2750
 # the corpus venv (chromadb) is laid down by install.sh; system python3 lacks chromadb
-ExecStart=/opt/pseudodragon/venv/corpus/bin/python /opt/pseudodragon/libexec/pds-corpus-serve
+ExecStart=/opt/pseudodragonswarm/venv/corpus/bin/python /opt/pseudodragonswarm/libexec/pds-corpus-serve
 Restart=always
 RestartSec=2
 # hardening: the gateway may write ONLY the corpora (chroma WAL) and its runtime socket dir
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/srv/pseudodragon/corpora
+ReadWritePaths=/var/lib/pseudodragonswarm/corpora
 PrivateTmp=true
 
 [Install]
