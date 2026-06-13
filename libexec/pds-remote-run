@@ -35,7 +35,10 @@ export HOME="$brain" CLAUDE_CONFIG_DIR="$brain/.claude" SHELL=/bin/bash
 skip=""
 case "$(pds_bot_role "$bot")" in sysadmin) skip="--dangerously-skip-permissions";; esac
 
-inner="cd '$brain' && exec claude --continue $skip --remote-control '$bot'"
+# honor the swarm's pinned model (else a session falls back to the account default,
+# which may be an unavailable/gated model). A bot's settings.json can still override.
+model=""; [ -n "${CLAUDE_MODEL:-}" ] && model="--model $CLAUDE_MODEL"
+inner="cd '$brain' && exec claude --continue $skip $model --remote-control '$bot'"
 while :; do
   if ! tmux -L "$sock" has-session -t "$bot" 2>/dev/null; then
     tmux -L "$sock" new-session -d -s "$bot" "$inner"
