@@ -1,0 +1,19 @@
+[Unit]
+Description=pseudodragon nexus — voice/conversation ingress (transcript -> bot -> spoken reply)
+Documentation=man:pds-nexus-voice
+After=network.target
+# self-healing: never permanently give up after a transient crash
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=nexus
+Group=pseudodragonswarm
+ExecStart=/opt/pseudodragonswarm/libexec/pds-nexus-voice
+Restart=always
+RestartSec=5
+# It reaches bots via `sudo -u <bot> tmux` + pds-tail-session, so it needs a
+# real /tmp (tmux sockets) and the user's sudo grants. NOT PrivateTmp.
+
+[Install]
+WantedBy=multi-user.target

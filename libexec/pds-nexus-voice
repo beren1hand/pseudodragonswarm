@@ -1,0 +1,586 @@
+#!/usr/bin/env python3
+"""pds-nexus-voice — the voice/conversation ingress of the nexus dispatcher.
+
+The mail nexus (`pds-nexus`) delivers undirected bot-mail. This is its
+sibling: the *conversation* ingress. A voice sidecar (owns mic/wake/STT/TTS,
+runs as the human's own user) sends a transcript over a unix socket; this
+dispatcher picks the bot (Nabu, an Ollama call — or an explicit target),
+injects `[nabu] Steve says '…'` into the bot's live Claude session via tmux,
+captures the reply by tailing the session jsonl, and streams it back for the
+sidecar to speak.
+
+Ported from the proven live router (`pseudodragon_router.py`) voice path —
+the VoiceCapture state machine, gap-flushed streaming, and the cross-user
+jsonl read are lifted faithfully. The Lair-specific weight (Telegram,
+orchestrator, forge, autopeople, gemma) is dropped.
+
+v2-native: routing targets are DERIVED from convention, not a hand-kept
+registry. A bot named <b> runs as Unix user <b> with tmux `-L pds-<b>`,
+session/pane `<b>:0.0`, and its session jsonl under
+`<SWARM_ROOT>/brains/<b>/.claude/projects/<encoded-cwd>/`. The only thing
+declared per bot is voice opt-in: `<SWARM_ROOT>/state/voice.tsv`, one line
+`name<TAB>voice_name<TAB>lane`.
+
+Runtime: runs as the `nexus` user. Reaches each bot via
+`sudo -n -u <bot> tmux …` and reads its jsonl via the root-owned scoped
+wrapper `sudo -n -u <bot> /usr/local/sbin/pds-tail-session`. Grants:
+`nexus ALL=(<bot>) NOPASSWD: /usr/bin/tmux, /usr/local/sbin/pds-tail-session`.
+
+Stdlib only (the one HTTP call — Nabu — uses urllib in a thread).
+"""
+import asyncio
+import glob
+import json
+import logging
+import os
+import re
+import socket as _socket
+import sys
+import urllib.request
+from pathlib import Path
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+CONF = os.environ.get("PDS_CONF", "/etc/pseudodragonswarm/pds.conf")
+
+
+def load_conf(path=CONF):
+    c = {}
+    if os.path.exists(path):
+        for line in open(path):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                c[k.strip()] = v.strip()
+    c.setdefault("SWARM_ROOT", os.environ.get("SWARM_ROOT", "/var/lib/pseudodragonswarm"))
+    c.setdefault("GROUP", os.environ.get("GROUP", "pseudodragonswarm"))
+    c.setdefault("OLLAMA_HOST", os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"))
+    c.setdefault("NABU_MODEL", os.environ.get("NABU_MODEL", "qwen3:1.7b"))
+    for k in list(c):
+        c[k] = os.environ.get(k, c[k])
+    return c
+
+
+CONF_D = load_conf()
+SWARM_ROOT = Path(CONF_D["SWARM_ROOT"])
+GROUP = CONF_D["GROUP"]
+STATE_DIR = Path(os.environ.get("PD_VOICE_STATE", str(SWARM_ROOT / "state" / "voice")))
+VOICE_SOCKET = Path(os.environ.get("PD_VOICE_SOCKET", str(STATE_DIR / "voice.sock")))
+VOICE_ROSTER = Path(os.environ.get("PD_VOICE_ROSTER", str(SWARM_ROOT / "state" / "voice.tsv")))
+BOTS_TSV = SWARM_ROOT / "state" / "bots.tsv"
+NABU_URL = CONF_D["OLLAMA_HOST"].rstrip("/") + "/api/generate"
+NABU_MODEL = CONF_D["NABU_MODEL"]
+TAIL_SESSION = "/usr/local/sbin/pds-tail-session"
+
+# Timeouts — identical to the proven live router voice path.
+VOICE_FIRST_TIMEOUT = 120.0   # wait for the bot's first reply text
+VOICE_TURN_TIMEOUT = 60.0     # overall cap on collecting one reply (tolerates tool calls)
+VOICE_FLUSH_GAP = 1.0         # speak the text-so-far when blocks pause this long
+JSONL_POLL_INTERVAL = 0.25
+JSONL_RESCAN_INTERVAL = 5.0
+TAIL_BACKOFF_SECONDS = 2.0
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+    stream=sys.stderr,
+)
+logger = logging.getLogger("pds-nexus-voice")
+
+ME = os.environ.get("USER") or __import__("getpass").getuser()
+BOTS: "dict[str, Bot]" = {}
+
+
+# ---------------------------------------------------------------------------
+# Drop / clean helpers (a bot's internal acks must not be spoken)
+# ---------------------------------------------------------------------------
+OUTBOUND_DROP_LITERALS = {
+    "", ".", "(silent)", "(no response)", "no response requested",
+    "no response needed", "noted", "acknowledged",
+}
+SILENT_PREFIX_RE = re.compile(r"^\[\s*(silent|internal)\s*\]\s*", re.IGNORECASE)
+# A leading [Channel] or [Channel:Target] prefix is a channel-routing marker;
+# strip it before speaking (voice has no channels).
+LEAD_PREFIX_RE = re.compile(r"^\[[^\]\n]+\]\s*")
+
+
+def should_drop(paragraph: str) -> bool:
+    if SILENT_PREFIX_RE.match(paragraph):
+        return True
+    norm = paragraph.strip().lower().rstrip(".").strip()
+    return norm in OUTBOUND_DROP_LITERALS
+
+
+def clean_for_voice(full: str) -> str:
+    keep = []
+    for para in full.split("\n\n"):
+        p = para.strip()
+        if not p or should_drop(p):
+            continue
+        p = LEAD_PREFIX_RE.sub("", p).strip()
+        if p:
+            keep.append(p)
+    return "\n\n".join(keep).strip()
+
+
+def _as_user(user: str, *cmd: str) -> "list[str]":
+    """Wrap cmd to run as `user`. Skip sudo when we already ARE that user."""
+    if user and user != ME:
+        return ["sudo", "-n", "-u", user, *cmd]
+    return list(cmd)
+
+
+def encode_cwd(path: str) -> str:
+    """Claude Code encodes a project cwd into a dir name by replacing each
+    '/', '_', and ' ' with '-'. (For /var/lib/pseudodragonswarm/brains/<b>
+    that yields -var-lib-pseudodragonswarm-brains-<b>.)"""
+    return re.sub(r"[/_ ]", "-", path)
+
+
+# ---------------------------------------------------------------------------
+# Bot — runtime state. Routing fields DERIVED from v2 convention.
+# ---------------------------------------------------------------------------
+class Bot:
+    def __init__(self, name, user, voice_name, lane):
+        self.name = name
+        self.user = user
+        self.voice_name = voice_name
+        self.lane = lane
+        self.tmux_socket = f"pds-{name}"
+        self.tmux_session = name
+        self.tmux_pane = f"{name}:0.0"
+        brain = SWARM_ROOT / "brains" / name
+        self.project_dir = brain / ".claude" / "projects" / encode_cwd(str(brain))
+        self.jsonl_pos_path = STATE_DIR / f"{name}-jsonl-pos"
+        # live tail state
+        self.current_jsonl: "Path | None" = None
+        # set for the duration of a voice turn
+        self.voice_capture: "VoiceCapture | None" = None
+
+    # -- jsonl byte-offset persistence (survives restart) --
+    def load_jsonl_pos(self, jsonl_path: "Path") -> "int | None":
+        if self.jsonl_pos_path.exists():
+            try:
+                d = json.loads(self.jsonl_pos_path.read_text())
+                if d.get("file") == str(jsonl_path):
+                    return int(d["pos"])
+            except (json.JSONDecodeError, KeyError, ValueError):
+                pass
+        return None
+
+    def save_jsonl_pos(self, jsonl_path: "Path", pos: int):
+        self.jsonl_pos_path.write_text(
+            json.dumps({"file": str(jsonl_path), "pos": pos})
+        )
+
+
+def load_roster():
+    """Build the voice roster from state/voice.tsv + the bot→user map in
+    state/bots.tsv. voice.tsv line: name<TAB>voice_name<TAB>lane."""
+    users = {}
+    if BOTS_TSV.exists():
+        for line in BOTS_TSV.read_text().splitlines():
+            p = line.split("\t")
+            if p and p[0]:
+                users[p[0]] = p[2] if len(p) > 2 and p[2] else p[0]
+    if not VOICE_ROSTER.exists():
+        logger.warning("no voice roster at %s — no bots are voice-enabled", VOICE_ROSTER)
+        return
+    for line in VOICE_ROSTER.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        p = line.split("\t")
+        name = p[0].strip()
+        if not name:
+            continue
+        voice_name = p[1].strip() if len(p) > 1 and p[1].strip() else name
+        lane = p[2].strip() if len(p) > 2 else ""
+        user = users.get(name, name)
+        BOTS[name] = Bot(name, user, voice_name, lane)
+        logger.info("voice bot %s (user=%s, voice=%s, socket=%s)",
+                    name, user, voice_name, BOTS[name].tmux_socket)
+
+
+# ---------------------------------------------------------------------------
+# Voice reply assembly (lifted verbatim from the live router)
+# ---------------------------------------------------------------------------
+class VoiceCapture:
+    """Assembles a bot's spoken reply from a turn's per-content-block jsonl
+    events. The reply = text from every message up to and INCLUDING the first
+    end_turn/stop_sequence message (so 'let me check…' tool-preambles plus the
+    answer are kept); a later message (e.g. a 'No response' ack) is excluded."""
+    def __init__(self):
+        self.pending: "list[str]" = []
+        self.full: "list[str]" = []
+        self.event = asyncio.Event()
+        self.ended_mid: "str | None" = None
+        self.saw_later = False
+
+    def add(self, text: str) -> None:
+        self.pending.append(text)
+        self.full.append(text)
+        self.event.set()
+
+    def take_pending(self) -> str:
+        chunk = " ".join(p.strip() for p in self.pending if p.strip()).strip()
+        self.pending = []
+        return chunk
+
+    def mark_ended(self, mid: "str | None") -> None:
+        self.ended_mid = mid
+
+    def mark_later(self) -> None:
+        self.saw_later = True
+        self.event.set()
+
+    def joined_full(self) -> str:
+        return " ".join(p.strip() for p in self.full if p.strip()).strip()
+
+
+# ---------------------------------------------------------------------------
+# Cross-user jsonl read + continuous tail (lifted from the live router)
+# ---------------------------------------------------------------------------
+def newest_jsonl(proj_dir: "Path") -> "Path | None":
+    if not proj_dir.exists():
+        return None
+    files = list(proj_dir.glob("*.jsonl"))
+    if not files:
+        return None
+    return max(files, key=lambda p: p.stat().st_mtime)
+
+
+async def read_jsonl_chunk(bot: "Bot", path: "Path", pos: int) -> bytes:
+    """Bytes from `pos` to EOF. Fast path if readable; else via the
+    root-owned scoped wrapper run as the owning bot user."""
+    if os.access(path, os.R_OK):
+        with open(path, "rb") as f:
+            f.seek(pos)
+            return f.read()
+    argv = _as_user(bot.user, TAIL_SESSION, str(path), str(pos + 1))
+    proc = await asyncio.create_subprocess_exec(
+        *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, err = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"cross-user jsonl read failed rc={proc.returncode}: "
+            f"{err.decode('utf-8', 'replace').strip()[:160]}")
+    return out
+
+
+async def tail_jsonl(bot: "Bot"):
+    """Watch the latest .jsonl in the bot's project dir; feed assistant text
+    to an in-flight VoiceCapture. When no voice turn is active, just advance
+    the offset (so a turn captures only fresh output)."""
+    last_rescan = 0.0
+    while True:
+        try:
+            now = asyncio.get_event_loop().time()
+            if bot.current_jsonl is None or now - last_rescan > JSONL_RESCAN_INTERVAL:
+                latest = newest_jsonl(bot.project_dir)
+                last_rescan = now
+                if latest is None:
+                    logger.warning("[%s] no .jsonl in %s; waiting", bot.name, bot.project_dir)
+                    await asyncio.sleep(JSONL_RESCAN_INTERVAL)
+                    continue
+                if bot.current_jsonl != latest:
+                    bot.current_jsonl = latest
+                    saved = bot.load_jsonl_pos(latest)
+                    if saved is None:
+                        pos = latest.stat().st_size
+                        bot.save_jsonl_pos(latest, pos)
+                        logger.info("[%s] tailing %s from end (pos=%d)", bot.name, latest.name, pos)
+                    else:
+                        logger.info("[%s] resuming %s at pos=%d", bot.name, latest.name, saved)
+
+            pos = bot.load_jsonl_pos(bot.current_jsonl) or 0
+            try:
+                size = bot.current_jsonl.stat().st_size
+            except OSError:
+                size = None
+            if size is not None and size <= pos:
+                await asyncio.sleep(JSONL_POLL_INTERVAL)
+                continue
+            chunk = await read_jsonl_chunk(bot, bot.current_jsonl, pos)
+            consumed = 0
+            while True:
+                nl = chunk.find(b"\n", consumed)
+                if nl == -1:
+                    break
+                line = chunk[consumed:nl + 1]
+                consumed = nl + 1
+                try:
+                    evt = json.loads(line.decode("utf-8", errors="replace"))
+                except json.JSONDecodeError:
+                    continue
+                try:
+                    process_event(bot, evt)
+                except Exception:
+                    logger.exception("[%s] process_event failed", bot.name)
+            if consumed:
+                pos += consumed
+                bot.save_jsonl_pos(bot.current_jsonl, pos)
+            await asyncio.sleep(JSONL_POLL_INTERVAL)
+        except FileNotFoundError:
+            logger.warning("[%s] jsonl vanished; rescanning", bot.name)
+            bot.current_jsonl = None
+            await asyncio.sleep(JSONL_RESCAN_INTERVAL)
+        except Exception:
+            logger.exception("[%s] tail error; backoff %.1fs", bot.name, TAIL_BACKOFF_SECONDS)
+            await asyncio.sleep(TAIL_BACKOFF_SECONDS)
+
+
+def process_event(bot: "Bot", evt: dict):
+    """Feed one jsonl event into the bot's VoiceCapture (if a turn is live)."""
+    if evt.get("type") != "assistant":
+        return
+    msg = evt.get("message", {})
+    if not isinstance(msg, dict):
+        return
+    content = msg.get("content", [])
+    if not isinstance(content, list):
+        return
+    text_parts = []
+    for block in content:
+        if isinstance(block, dict) and block.get("type") == "text":
+            t = block.get("text", "")
+            if isinstance(t, str) and t.strip():
+                text_parts.append(t)
+    if not text_parts:
+        return  # tool_use-only turn — still working
+    full = "\n\n".join(text_parts).strip()
+
+    cap = bot.voice_capture
+    if cap is None:
+        return  # no voice turn in flight — drop (offset already advanced)
+    mid = msg.get("id")
+    sr = msg.get("stop_reason")
+    cleaned = clean_for_voice(full)
+    if cap.ended_mid is None:
+        if cleaned:
+            cap.add(cleaned)
+            if sr in ("end_turn", "stop_sequence"):
+                cap.mark_ended(mid)
+    elif mid == cap.ended_mid:
+        if cleaned:
+            cap.add(cleaned)
+    else:
+        cap.mark_later()
+    logger.info("[%s] voice block mid…%s sr=%s %d→%d chars ended=%s later=%s",
+                bot.name, (mid or "?")[-6:], sr, len(full), len(cleaned),
+                cap.ended_mid is not None, cap.saw_later)
+
+
+# ---------------------------------------------------------------------------
+# Inject into the bot's live session
+# ---------------------------------------------------------------------------
+async def tmux_send_text(bot: "Bot", text: str):
+    """Type `text` into the bot's pane (literal), then submit with Enter."""
+    socket_args = [] if bot.tmux_socket in ("default", "", None) else ["-L", bot.tmux_socket]
+
+    def cmd(*tmux_args):
+        return _as_user(bot.user, "tmux", *socket_args, *tmux_args)
+
+    async def run(*args):
+        proc = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        _, err = await proc.communicate()
+        if proc.returncode != 0:
+            raise RuntimeError(f"tmux failed rc={proc.returncode}: {err.decode().strip()}")
+
+    # `--` terminates option parsing so text starting with '-' is literal.
+    await run(*cmd("send-keys", "-t", bot.tmux_pane, "-l", "--", text))
+    await run(*cmd("send-keys", "-t", bot.tmux_pane, "Enter"))
+
+
+async def ensure_awake(bot: "Bot") -> bool:
+    socket_args = [] if bot.tmux_socket in ("default", "", None) else ["-L", bot.tmux_socket]
+    argv = _as_user(bot.user, "tmux", *socket_args, "has-session", "-t", bot.tmux_session)
+    proc = await asyncio.create_subprocess_exec(
+        *argv, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+    await proc.communicate()
+    return proc.returncode == 0
+
+
+# ---------------------------------------------------------------------------
+# Nabu — Ollama routing (which voice bot?). stdlib urllib in a thread.
+# ---------------------------------------------------------------------------
+def _nabu_system_prompt() -> str:
+    lines = [
+        "You are a phone switchboard operator. Given a caller's request, "
+        'output ONLY a JSON object: {"bots":["name", ...]}. Pick the bot(s) '
+        "by name or by lane. Use multiple only if the request clearly needs "
+        "several; otherwise pick the single best match. No prose, JSON only.",
+        "Bots and lanes:",
+    ]
+    for b in BOTS.values():
+        lines.append(f"- {b.name}: {b.lane}")
+    return "\n".join(lines)
+
+
+def _nabu_call(transcript: str) -> "list[str]":
+    payload = json.dumps({
+        "model": NABU_MODEL, "prompt": transcript,
+        "system": _nabu_system_prompt(),
+        "stream": False, "think": False,
+        "options": {"temperature": 0, "num_predict": 60},
+    }).encode()
+    req = urllib.request.Request(NABU_URL, data=payload,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        resp = json.loads(r.read().decode()).get("response", "")
+    m = re.search(r"\{.*\}", resp, re.S)
+    if not m:
+        return []
+    roster = set(BOTS)
+    bots = json.loads(m.group(0)).get("bots", [])
+    return [b.lower().strip() for b in bots if b.lower().strip() in roster]
+
+
+async def nabu_route(transcript: str) -> "list[str]":
+    # Fast path: a single voice bot needs no routing.
+    if len(BOTS) == 1:
+        return list(BOTS)
+    try:
+        return await asyncio.to_thread(_nabu_call, transcript)
+    except Exception:
+        logger.exception("[nabu] routing failed")
+        return []
+
+
+# ---------------------------------------------------------------------------
+# Stream one bot's reply (gap-flushed) — lifted from the live router
+# ---------------------------------------------------------------------------
+async def stream_one(bot: "Bot", name: str, emit):
+    cap = bot.voice_capture
+    loop = asyncio.get_event_loop()
+    deadline = loop.time() + VOICE_TURN_TIMEOUT
+
+    async def flush():
+        chunk = cap.take_pending()
+        if chunk:
+            await emit({"chunk": chunk, "bot": name, "voice": bot.voice_name})
+
+    try:
+        await asyncio.wait_for(cap.event.wait(), timeout=VOICE_FIRST_TIMEOUT)
+    except asyncio.TimeoutError:
+        await emit({"chunk": f"{name.capitalize()} is taking too long to answer.",
+                    "bot": name, "voice": bot.voice_name})
+        return
+    while loop.time() < deadline:
+        if cap.saw_later:
+            break
+        cap.event.clear()
+        try:
+            await asyncio.wait_for(cap.event.wait(), timeout=VOICE_FLUSH_GAP)
+            continue
+        except asyncio.TimeoutError:
+            await flush()
+            if cap.ended_mid is not None:
+                break
+    await flush()
+
+
+async def stream_dispatch(transcript: str, emit, target: "str | None" = None):
+    if target:
+        names = [target] if target in BOTS else []
+        if not names:
+            await emit({"chunk": "I couldn't reach that one.", "voice": None})
+            await emit({"done": True, "bots": []})
+            return
+    else:
+        names = await nabu_route(transcript)
+        if not names:
+            await emit({"chunk": "I'm not sure who that's for.", "voice": None})
+            await emit({"done": True, "bots": []})
+            return
+    replied = []
+    for name in names:
+        bot = BOTS.get(name)
+        if bot is None:
+            continue
+        if not await ensure_awake(bot):
+            await emit({"chunk": f"{name.capitalize()} isn't awake right now.",
+                        "bot": name, "voice": bot.voice_name})
+            continue
+        bot.voice_capture = VoiceCapture()
+        try:
+            await tmux_send_text(bot, f"[nabu] Steve says '{transcript}'")
+            await stream_one(bot, name, emit)
+        except Exception:
+            logger.exception("[%s] voice dispatch failed", name)
+            await emit({"chunk": f"I couldn't reach {name.capitalize()}.",
+                        "bot": name, "voice": bot.voice_name})
+        finally:
+            bot.voice_capture = None
+        replied.append(name)
+    await emit({"done": True, "bots": replied})
+
+
+# ---------------------------------------------------------------------------
+# Unix socket server
+# ---------------------------------------------------------------------------
+async def voice_conn(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    try:
+        data = await reader.readline()
+        if not data:
+            return
+        req = json.loads(data.decode())
+        transcript = (req.get("transcript") or "").strip()
+        target = req.get("bot")
+        logger.info("[voice] transcript: %r%s", transcript[:160],
+                    f" (→{target})" if target else "")
+
+        async def emit(obj):
+            writer.write((json.dumps(obj) + "\n").encode())
+            await writer.drain()
+
+        if transcript:
+            await stream_dispatch(transcript, emit, target=target)
+        else:
+            await emit({"done": True, "bots": [], "error": "empty_transcript"})
+    except Exception:
+        logger.exception("[voice] connection handler failed")
+        try:
+            writer.write((json.dumps({"done": True, "bots": [], "error": "internal"}) + "\n").encode())
+            await writer.drain()
+        except Exception:
+            pass
+    finally:
+        try:
+            writer.close()
+        except Exception:
+            pass
+
+
+async def main():
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    load_roster()
+    if not BOTS:
+        logger.error("no voice bots — nothing to serve (populate %s); idling", VOICE_ROSTER)
+    # one continuous tailer per voice bot
+    for bot in BOTS.values():
+        asyncio.create_task(tail_jsonl(bot), name=f"tail:{bot.name}")
+    # the socket
+    if VOICE_SOCKET.exists():
+        VOICE_SOCKET.unlink()
+    server = await asyncio.start_unix_server(voice_conn, path=str(VOICE_SOCKET))
+    try:
+        os.chmod(VOICE_SOCKET, 0o660)
+        # group-rw so the sidecar (human's user, in GROUP) can connect
+        import grp
+        os.chown(VOICE_SOCKET, -1, grp.getgrnam(GROUP).gr_gid)
+    except Exception:
+        logger.exception("could not set voice.sock perms")
+    logger.info("nexus-voice listening on %s (bots: %s)",
+                VOICE_SOCKET, ", ".join(BOTS) or "<none>")
+    async with server:
+        await server.serve_forever()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
