@@ -116,6 +116,17 @@ banner(){
   fi
 }
 
+# Esc handler: Escape must never silently pick a default. When the user hits Esc at a
+# prompt, ask — Esc again leaves setup, Enter goes back to the prompt. The first Esc was
+# already eaten by gum closing its widget; this reads the SECOND keypress.
+# Returns 0 = go back to the prompt, 1 = leave setup.
+confirm_exit(){
+  printf "\n  ${Y}Leave setup?${Z}  ${D}Esc again to quit · Enter to go back${Z} "
+  local k; IFS= read -rsn1 k </dev/tty 2>/dev/null
+  printf "\n"
+  [ "$k" = $'\e' ] && return 1 || return 0
+}
+
 # choose VAR ENVVAR "Prompt" default  key:label  key:label ...
 choose(){
   local __var="$1" __env="$2" __prompt="$3" __def="$4"; shift 4
@@ -125,20 +136,23 @@ choose(){
   if [ "$UNATTENDED" = 1 ]; then printf -v "$__var" '%s' "$__def"; note "${D}→ ${__def} (default)${Z}"; return; fi
   local i di=1
   if [ -n "$GUM" ]; then                          # glamorous path: gum arrow-select
-    # Our own header — gum's is outdented; this keeps the 2-space body margin,
-    # a blank line above it, and a dim how-to hint.
-    printf '\n  %s%s%s  %s(↑/↓ · Enter · Esc keeps default)%s\n' "$B" "$__prompt" "$Z" "$D" "$Z"
     # Bullet every option so they read as a list; the 🐉 cursor marks the choice.
     # Leading spaces in the cursor indent the whole list to the body margin.
     local -a blabels=(); for i in "${!labels[@]}"; do blabels+=("• ${labels[$i]}"); done
-    local sel; sel="$(printf '%s\n' "${blabels[@]}" | "$GUM" choose \
-      --cursor.foreground 2 --cursor "  🐉 ")" || true
-    sel="${sel#• }"                               # strip the bullet we added back off
-    if [ -n "$sel" ]; then
-      for i in "${!labels[@]}"; do [ "${labels[$i]}" = "$sel" ] && { printf -v "$__var" '%s' "${keys[$i]}"; break; }; done
-    fi
-    [ -n "${!__var:-}" ] || printf -v "$__var" '%s' "$__def"
-    ok "→ ${B}${!__var}${Z}"; return
+    while :; do
+      # Our own header — gum's is outdented; this keeps the 2-space body margin,
+      # a blank line above it, and a dim how-to hint.
+      printf '\n  %s%s%s  %s(↑/↓ · Enter to choose · Esc to leave)%s\n' "$B" "$__prompt" "$Z" "$D" "$Z"
+      local sel; sel="$(printf '%s\n' "${blabels[@]}" | "$GUM" choose \
+        --cursor.foreground 2 --cursor "  🐉 ")" || true
+      sel="${sel#• }"                             # strip the bullet we added back off
+      if [ -n "$sel" ]; then
+        for i in "${!labels[@]}"; do [ "${labels[$i]}" = "$sel" ] && { printf -v "$__var" '%s' "${keys[$i]}"; break; }; done
+        ok "→ ${B}${!__var}${Z}"; return
+      fi
+      # empty selection = Esc: ask before doing anything (never silently default)
+      confirm_exit || { printf "\n  ${D}Setup cancelled — nothing was changed. 👋${Z}\n"; exit 0; }
+    done
   fi
   printf "  ${B}%s${Z}\n" "$__prompt"             # plain path: numbered menu
   for i in "${!keys[@]}"; do
@@ -157,10 +171,16 @@ yesno(){
   if [ -n "$cur" ]; then case "$cur" in 1|y|yes|true) printf -v "$__var" 1;; *) printf -v "$__var" 0;; esac
     ok "${__prompt} → ${cur} ${D}(env)${Z}"; return; fi
   if [ "$UNATTENDED" = 1 ]; then case "$__def" in y) printf -v "$__var" 1;; *) printf -v "$__var" 0;; esac; return; fi
-  if [ -n "$GUM" ]; then                          # gum confirm (its nonzero exit is caught by `if`)
+  if [ -n "$GUM" ]; then                          # gum confirm: 0=yes, 1=no, 130=Esc
     local d=false; [ "$__def" = y ] && d=true
-    if "$GUM" confirm "$__prompt" --default="$d"; then printf -v "$__var" 1; else printf -v "$__var" 0; fi
-    return
+    while :; do
+      "$GUM" confirm "$__prompt" --default="$d"; local rc=$?
+      case $rc in
+        0) printf -v "$__var" 1; return;;
+        1) printf -v "$__var" 0; return;;
+        *) confirm_exit || { printf "\n  ${D}Setup cancelled — nothing was changed. 👋${Z}\n"; exit 0; };;
+      esac
+    done
   fi
   local ans; read -rp "  ${__prompt} [${__def}]: " ans || true; ans="${ans:-$__def}"
   case "$ans" in y|Y|yes) printf -v "$__var" 1;; *) printf -v "$__var" 0;; esac
