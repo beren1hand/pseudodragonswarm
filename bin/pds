@@ -419,6 +419,24 @@ cmd_say(){
   echo; die "timed out waiting for $bot (is its service running? pds logs $bot)"
 }
 
+# ---------------------------------------------------------------- attach (open a bot's live session)
+# The v2 terminal launcher: attach to a remote-control bot's tmux session so you
+# can talk to it at the keyboard (local or mosh). Each bot runs as its own user on
+# socket `pds-<bot>`, session `<bot>` (pds-remote-run). You need a sudo grant to
+# reach the bot's user: `beren1hand ALL=(<bot>) NOPASSWD: /usr/bin/tmux`.
+cmd_attach(){
+  local bot="${1:?usage: attach <bot>}"
+  pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
+  local sock="pds-$bot" user
+  user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"
+  [ -n "$user" ] || user="$(pds_user "$bot")"
+  if ! sudo -n -u "$user" tmux -L "$sock" has-session -t "$bot" 2>/dev/null; then
+    die "$bot is not running — start it: sudo systemctl start pds-remote@$bot.service"
+  fi
+  echo "attaching to $bot — detach with Ctrl-b then d" >&2
+  exec sudo -n -u "$user" tmux -L "$sock" attach -t "$bot"
+}
+
 # ---------------------------------------------------------------- msg (bot-mail)
 cmd_msg(){
   local from="" to="" subj="" body=""
@@ -827,6 +845,7 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
                             (RAM unmounted, user removed, no trace). --wipe forces it for any bot.
   start|stop|restart|status [name|--all]
   say <bot> "message"       send a message and print the reply
+  attach <bot>              open a bot's live session at your terminal (detach: Ctrl-b d)
   msg --from X --to Y [--subject S] "body"   bot-to-bot mail
   inbox <bot> [--read]      list/read a bot's inbox
   bots                      list bots + service state
@@ -898,6 +917,7 @@ case "$cmd" in
   restart) cmd_svc restart "$@";;
   status) cmd_bots;;
   say) cmd_say "$@";;
+  attach) cmd_attach "$@";;
   msg) cmd_msg "$@";;
   inbox) cmd_inbox "$@";;
   bots) cmd_bots;;
