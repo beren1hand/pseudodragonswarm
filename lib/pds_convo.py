@@ -56,7 +56,7 @@ def default_prompt(speaker, members, transcript):
 
 def run_round(topic, laps, members, dispatch, post, *,
               prompt_fn=default_prompt, pause=1.5, shuffle=True,
-              announce=True, log=None, retry_markers=("(silence)",)):
+              announce=True, label="forge", log=None, retry_markers=("(silence)",)):
     """Run one budget-capped, {OVER}-driven conversation round.
 
     `dispatch(speaker, prompt) -> reply` reaches each bot; `post(nick, text)` emits
@@ -69,7 +69,7 @@ def run_round(topic, laps, members, dispatch, post, *,
         random.shuffle(members)
     transcript = ["(topic) " + topic]
     if announce:
-        post("nexus", "{forge: round-robin — %s — %d lap(s)}" % (" → ".join(members), laps))
+        post("nexus", "{%s: round-robin — %s — %d lap(s)}" % (label, " → ".join(members), laps))
     idx = 0
     for _ in range(laps * len(members)):
         spk = members[idx % len(members)]
@@ -86,5 +86,5 @@ def run_round(topic, laps, members, dispatch, post, *,
             time.sleep(pause)
         idx = members.index(nxt) if nxt else (idx + 1) % len(members)
     if announce:
-        post("nexus", "{forge: that is the round. {OVER}}")
+        post("nexus", "{%s: that is the round. {OVER}}" % label)
     return transcript

@@ -167,7 +167,7 @@ def main():
             print("  %s: %s" % (nick, text), flush=True)
 
         convo.run_round(topic, laps, members, dispatch, post,
-                        prompt_fn=artificer_prompt,
+                        prompt_fn=artificer_prompt, label="anvil",
                         log=lambda m: print("[anvil] " + m, file=sys.stderr, flush=True))
         print("[anvil] floor is yours — fund the next round with $N.\n")
 
