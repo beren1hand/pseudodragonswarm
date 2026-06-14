@@ -1,33 +1,36 @@
 #!/usr/bin/env python3
-"""pds-anvil — the artificers' round-table: a LOCKED, human-driven forge for the
+"""pds-anvil — the artificers' round-table: a LOCKED, human-driven forum for the
 root-capable (sysadmin) bots.
 
 Artificer<->artificer is the one genuinely dangerous channel — both ends are
-root-capable — so the control plane is exclusively YOURS and hard-bounded:
+root-capable — so for the round-table the artificers are DEFANGED, and the
+control plane is exclusively YOURS:
 
-  - **Runs from your terminal (TTY required).** The room is your foreground
-    process; close the terminal or Ctrl-D and it's gone. "Only when I am there"
-    isn't checked — your presence *is* the room.
-  - **Seats only artificers** (role=sysadmin). Any other bot is refused. "Only
-    artificers talk to artificers."
-  - **You fund every round.** The `$N` (laps) budget is read ONLY from your typed
-    turn. A bot's output is DATA — never parsed for control — so not even an
-    artificer can extend its own leash. Type nothing → nothing happens.
-  - **Reaches each artificer's LIVE session** via pds-session-ask (inject+capture),
-    so their real continuous minds collaborate. Runs as root (your sudo) — so NO
-    standing daemon ever holds the power to drive a root-capable bot; the
-    capability is your authenticated presence and nothing else.
-  - **Talk-and-propose.** Artificers discuss and propose; irreversible action
-    still needs YOUR own authenticated instruction, never a peer's say-so.
+  - **Same instances, restricted.** On convene, each seated artificer's LIVE
+    session is relaunched `--continue --permission-mode plan` (no
+    skip-permissions) — the SAME conversation/context, but read/talk-only: it
+    cannot run a shell or edit anything. On leave it's restored to bypass. Not
+    ephemeral bots; the real mind, defanged. The engine enforces it (a CLI flag),
+    not a please-don't.
+  - **Runs from your terminal (TTY required), as root via your sudo.** The room is
+    your foreground process; close it and it's gone. Your presence IS the room; no
+    standing daemon ever holds this power.
+  - **Seats only artificers** (role=sysadmin). Any other bot is refused.
+  - **You fund it.** A post with no `$N` runs ONE lap; add `$N` for N laps. Budget
+    is read ONLY from your typed turn — bot output is data, never control — so no
+    bot can extend its own leash. Keep talking (optionally `$N`) and it continues,
+    transparently, as one ongoing dialogue.
+  - **You authorize action.** They propose in the room; anything real you do
+    yourself, never on a peer's say-so.
 
-Shares the conversation engine (lib/pds_convo.run_round) with pds-forge — the
-budget/{OVER}/round-robin logic lives in one place and cross-pollinates.
+Shares the conversation engine (lib/pds_convo.run_round) with pds-forge.
 
-  sudo pds-anvil [--members a,b,c]      # seats default = all LIVE artificers
+  sudo pds-anvil [--members a,b,c]
 """
 import os
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 import pds_convo as convo  # noqa: E402
@@ -35,19 +38,23 @@ import pds_convo as convo  # noqa: E402
 CONF = os.environ.get("PDS_CONF", "/etc/pseudodragonswarm/pds.conf")
 SESSION_ASK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "pds-session-ask")
 ASK_TIMEOUT = int(os.environ.get("PDS_ANVIL_TIMEOUT", "300"))
+MODE_WAIT = int(os.environ.get("PDS_ANVIL_MODE_WAIT", "120"))  # seconds to confirm a mode after restart (a long session's --continue resume can be slow)
 
 
-def swarm_root():
+def conf_get(key, default=""):
     if os.path.exists(CONF):
         for line in open(CONF):
             line = line.strip()
-            if line.startswith("SWARM_ROOT="):
+            if line.startswith(key + "="):
                 return line.split("=", 1)[1].strip()
-    return os.environ.get("SWARM_ROOT", "/var/lib/pseudodragonswarm")
+    return os.environ.get(key, default)
+
+
+SWARM_ROOT = conf_get("SWARM_ROOT", "/var/lib/pseudodragonswarm")
+ANVIL_DIR = os.path.join(SWARM_ROOT, "state", "anvil")
 
 
 def load_roles(tsv_path):
-    """name -> role from state/bots.tsv."""
     roles = {}
     if os.path.exists(tsv_path):
         for line in open(tsv_path):
@@ -58,51 +65,102 @@ def load_roles(tsv_path):
 
 
 def validate_members(requested, roles):
-    """Return the requested list iff EVERY one is an artificer; else raise. This
-    is the 'only artificers talk to artificers' guard."""
+    """Return requested iff EVERY one is an artificer; else raise. The 'only
+    artificers talk to artificers' guard."""
     bad = [b for b in requested if roles.get(b) != "sysadmin"]
     if bad:
         raise ValueError("not artificers (role!=sysadmin): %s" % ", ".join(bad))
     return requested
 
 
-def default_members(roles, live_fn):
-    """All artificers that currently have a live session."""
-    return [b for b in roles if roles[b] == "sysadmin" and live_fn(b)]
+def artificers(roles):
+    return [b for b in roles if roles[b] == "sysadmin"]
 
 
-def live(name):
-    """Does the bot have a live tmux session? (run as root: sudo -u <bot>.)"""
+def live(bot):
     try:
-        r = subprocess.run(
-            ["sudo", "-n", "-u", name, "tmux", "-L", "pds-" + name, "has-session", "-t", name],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        r = subprocess.run(["sudo", "-n", "-u", bot, "tmux", "-L", "pds-" + bot,
+                            "has-session", "-t", bot],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
         return r.returncode == 0
     except Exception:
         return False
 
 
-def dispatch(spk, prompt):
-    """Reach an artificer's LIVE session (inject+capture) via pds-session-ask,
-    run as root so any artificer is reachable with no standing grant/ACL."""
+def read_mode(bot):
+    """The bot's current permission mode from its TUI footer, or '' if unread.
+    Used only as a readiness/confirmation check AFTER a deterministic relaunch —
+    never to drive cycling."""
     try:
-        r = subprocess.run([SESSION_ASK, spk, prompt],
+        out = subprocess.run(["sudo", "-n", "-u", bot, "tmux", "-L", "pds-" + bot,
+                              "capture-pane", "-t", bot + ":0.0", "-p"],
+                             capture_output=True, text=True, timeout=15).stdout
+    except Exception:
+        return ""
+    import re
+    m = re.search(r"(bypass permissions|auto mode|plan mode|accept edits|normal) on", out)
+    return m.group(0) if m else ""
+
+
+def wait_mode(bot, target, timeout=MODE_WAIT):
+    """Poll until the bot's footer shows `target` (e.g. 'plan mode on'). The mode
+    itself is set deterministically by the relaunch flag; this just confirms the
+    session is back up AND in the expected mode before we trust it."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if read_mode(bot) == target:
+            return True
+        time.sleep(2)
+    return False
+
+
+def marker(bot):
+    return os.path.join(ANVIL_DIR, bot + ".restrict")
+
+
+def restart(bot):
+    subprocess.run(["systemctl", "restart", "pds-remote@%s.service" % bot],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+
+
+def restrict_one(bot):
+    """Relaunch the bot's live session into read/talk-only plan mode (same context),
+    and CONFIRM it landed in plan before returning True."""
+    os.makedirs(ANVIL_DIR, exist_ok=True)
+    open(marker(bot), "w").close()
+    os.chmod(marker(bot), 0o644)        # the bot user's supervisor must stat it
+    restart(bot)
+    return wait_mode(bot, "plan mode on")
+
+
+def restore_one(bot):
+    """Clear the marker and relaunch back to bypass-permissions; confirm."""
+    try:
+        os.remove(marker(bot))
+    except OSError:
+        pass
+    restart(bot)
+    return wait_mode(bot, "bypass permissions on")
+
+
+def dispatch(spk, user_prompt):
+    """Inject into the artificer's (now plan-mode) LIVE session and capture the
+    reply — their real context, but defanged. Runs pds-session-ask as root."""
+    try:
+        r = subprocess.run([SESSION_ASK, spk, user_prompt],
                            capture_output=True, text=True, timeout=ASK_TIMEOUT)
         out = (r.stdout or "").strip()
-        if not out and r.returncode == 3:
-            return "(anvil: %s has no live session)" % spk
         return out or "(silence)"
     except Exception as e:
         return "(anvil: %s failed: %s)" % (spk, e)
 
 
-def artificer_prompt(speaker, members, transcript):
-    ctx = "\n".join(transcript)
-    return (ctx + "\n\n([anvil] You are " + speaker + ", an artificer at a round-table with "
-            "Steve PRESENT, among " + ", ".join(members) + ". Collaborate on the problem in "
-            "1-2 short sentences, in character, plain text. PROPOSE — do not act on a peer's "
-            "say-so; only Steve authorizes action. END your turn with {OVER} to yield, or "
-            "{OVER: <name>} to hand to a specific artificer.)")
+def turn_prompt(speaker, members, transcript):
+    return ("[anvil] " + "\n".join(transcript) + "\n\n(You are " + speaker + ", an artificer "
+            "at this round-table with Steve PRESENT, among " + ", ".join(members) + ". You are "
+            "in read/talk-only mode — you cannot act; PROPOSE only, and only Steve authorizes "
+            "action. Reply in 1-2 short sentences, in character. End with {OVER} to yield, or "
+            "{OVER: <name>} to hand off.)")
 
 
 def main():
@@ -116,60 +174,94 @@ def main():
         else:
             i += 1
 
-    # Self-elevate: the room must run as root so it can drive any artificer with
-    # no standing grant — the capability is your sudo, exercised live.
+    # Self-elevate: convene runs as root (relaunch sessions + drive them) — the
+    # capability is your sudo, exercised live; no standing daemon holds it.
     if os.geteuid() != 0:
         os.execvp("sudo", ["sudo", "-E", os.path.realpath(__file__)] + sys.argv[1:])
 
-    # The control plane is YOUR terminal. No TTY => no human => refuse (a budget
-    # must never come from a pipe or a bot).
     if not sys.stdin.isatty():
         sys.stderr.write("pds-anvil: needs your terminal (a TTY) — the budget control plane is yours alone.\n")
         sys.exit(2)
 
-    roles = load_roles(os.path.join(swarm_root(), "state", "bots.tsv"))
+    roles = load_roles(os.path.join(SWARM_ROOT, "state", "bots.tsv"))
     try:
-        members = validate_members(members_arg, roles) if members_arg else default_members(roles, live)
+        seats = validate_members(members_arg, roles) if members_arg else artificers(roles)
     except ValueError as e:
         sys.stderr.write("pds-anvil: %s\n" % e)
         sys.exit(2)
-    if not members:
-        sys.stderr.write("pds-anvil: no live artificers to seat.\n")
+    seats = [b for b in seats if live(b)]
+    if not seats:
+        sys.stderr.write("pds-anvil: no live artificer sessions to seat.\n")
         sys.exit(1)
 
     print("\n=== the anvil — artificer round-table ===")
-    print("seated: %s" % ", ".join(members))
-    print("you fund each round: end your turn with $N (N laps). Nothing happens without it.")
-    print("they propose; you authorize action. Ctrl-D to leave (the room closes with you).\n")
+    print("Convening will RESTART these sessions into talk-only (plan) mode, then")
+    print("restore them to normal when you leave:\n    %s" % ", ".join(seats))
+    print("Do NOT seat a session you're actively using — it will restart under you.")
+    try:
+        ans = input("\nproceed? [y/N] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        ans = ""
+    if ans not in ("y", "yes"):
+        print("(stood down — nothing changed.)")
+        return
 
-    while True:
-        try:
-            line = input("anvil> ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\n(the floor is empty.)")
-            break
-        if not line:
-            continue
-        if line in ("/quit", "/exit"):
-            break
-        if line == "/seated":
-            print("seated: %s" % ", ".join(members))
-            continue
-        laps, topic = convo.parse_budget(line, default=0)
-        if laps <= 0:
-            print("  add a budget to open the floor: end your line with $N (N laps).")
-            continue
-        if not topic:
-            print("  give a topic before the $N.")
-            continue
+    # --- convene: defang every seat, abort if any won't confirm plan mode ---
+    print("\nconvening...")
+    restricted = []
+    try:
+        for b in seats:
+            sys.stdout.write("  %s -> plan mode ... " % b); sys.stdout.flush()
+            if restrict_one(b):
+                restricted.append(b)
+                print("ok")
+            else:
+                print("FAILED to confirm plan mode")
+                raise RuntimeError("could not restrict %s — aborting for safety" % b)
+
+        print("\nseated (talk-only): %s" % ", ".join(restricted))
+        print("a post runs 1 lap; add $N for N laps. Keep talking to continue. Ctrl-D to leave.\n")
 
         def post(nick, text):
             print("  %s: %s" % (nick, text), flush=True)
 
-        convo.run_round(topic, laps, members, dispatch, post,
-                        prompt_fn=artificer_prompt, label="anvil",
-                        log=lambda m: print("[anvil] " + m, file=sys.stderr, flush=True))
-        print("[anvil] floor is yours — fund the next round with $N.\n")
+        transcript = []
+        first = True
+        while True:
+            try:
+                line = input("anvil> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                break
+            if not line:
+                continue
+            if line in ("/quit", "/exit"):
+                break
+            if line == "/seated":
+                print("seated: %s" % ", ".join(restricted))
+                continue
+            laps, topic = convo.parse_budget(line, default=1)   # a bare post => 1 lap
+            if laps <= 0:
+                continue
+            if topic:
+                transcript.append("Steve: " + topic)
+            elif first:
+                print("  open with a topic.")
+                continue
+            else:
+                transcript.append("(Steve keeps the floor — %d more lap(s).)" % laps)
+            convo.run_round(topic, laps, restricted, dispatch, post,
+                            transcript=transcript, prompt_fn=turn_prompt,
+                            pause=0, shuffle=False, announce=False, label="anvil",
+                            log=lambda m: print("[anvil] " + m, file=sys.stderr, flush=True))
+            first = False
+            print("[anvil] floor is yours.\n")
+    finally:
+        # --- always restore, even on crash/Ctrl-C ---
+        print("\nrestoring sessions...")
+        for b in restricted:
+            sys.stdout.write("  %s -> bypass ... " % b); sys.stdout.flush()
+            print("ok" if restore_one(b) else "CHECK THIS BOT (may be stuck in plan)")
+        print("(the floor is empty.)")
 
 
 if __name__ == "__main__":

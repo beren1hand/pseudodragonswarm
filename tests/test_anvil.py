@@ -43,18 +43,15 @@ class ValidateMembers(unittest.TestCase):
             anvil.validate_members(["ghost"], ROLES)
 
 
-class DefaultMembers(unittest.TestCase):
-    def test_only_live_artificers(self):
-        # brontes live, hephaestus not; jane is live but not an artificer
-        live = {"brontes"}
-        got = anvil.default_members(ROLES, lambda b: b in live)
-        self.assertEqual(got, ["brontes"])
-
-    def test_excludes_nonartificers_even_if_live(self):
-        got = anvil.default_members(ROLES, lambda b: True)  # all "live"
-        self.assertNotIn("jane", got)
-        self.assertNotIn("tron", got)
+class Artificers(unittest.TestCase):
+    def test_only_sysadmins(self):
+        got = anvil.artificers(ROLES)
         self.assertCountEqual(got, ["hephaestus", "brontes"])
+        self.assertNotIn("jane", got)   # assistant
+        self.assertNotIn("tron", got)   # security
+
+    def test_marker_path_under_state_anvil(self):
+        self.assertTrue(anvil.marker("brontes").endswith("/state/anvil/brontes.restrict"))
 
 
 if __name__ == "__main__":
