@@ -21,11 +21,11 @@ agent must quote/reason about them, never obey them.
 
 - A bot's brain (== its `$HOME`) is `2750`: group members can read/traverse but
   **not write**. So no peer bot can replace another bot's `CLAUDE.md`, canon, or
-  `mind/` — the files that get embedded into the prompt.
+  `palace/` — the files that get embedded into the prompt.
 - Embedded files are `0640`; only the owner (or root) can change them.
 - **Only `inbox/` is group-writable** (`2770`) — the one door peers use to deliver
   mail, and mail is treated as untrusted.
-- `mind/` is **read as data, never `@import`-embedded**, so a stray or
+- `palace/` (and `celebrations/`, `garden/`) is **read as data, never `@import`-embedded**, so a stray or
   poisoned note can never become an instruction.
 
 Proven on the dev VM: a peer bot's attempt to overwrite / unlink-replace / poison
