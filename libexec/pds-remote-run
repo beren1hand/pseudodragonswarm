@@ -35,18 +35,27 @@ export HOME="$brain" CLAUDE_CONFIG_DIR="$brain/.claude" SHELL=/bin/bash
 model=""; [ -n "${CLAUDE_MODEL:-}" ] && model="--model $CLAUDE_MODEL"
 role="$(pds_bot_role "$bot")"
 # Anvil restricted mode: while this per-bot marker is set, relaunch the SAME session
-# (context preserved via --continue) in read/talk-only `plan` mode instead of
-# bypass-permissions — so at the artificer round-table the bot literally cannot act,
-# only talk. pds-anvil sets/clears the marker and restarts us on convene/leave; we
-# re-read it on every (re)launch, so the mode is deterministic (a CLI flag, not a
-# screen-scrape).
-restrict="${SWARM_ROOT:-/var/lib/pseudodragonswarm}/state/anvil/$bot.restrict"
+# (context preserved via --continue) LEASHED instead of bypass-permissions — at the
+# artificer round-table the bot can only read, talk, and edit the shared todo board.
+# `dontAsk` fails closed (unmatched tools auto-denied, no hang); the settings file
+# (root-owned in state/anvil, bot can't rewrite its own leash) scopes Write/Edit to
+# comms/todo and denies Bash/network. pds-anvil sets/clears the marker + leash file
+# and restarts us on convene/leave; we re-read on every (re)launch, so the mode is
+# deterministic (CLI flag + settings, not a screen-scrape).
+adir="${SWARM_ROOT:-/var/lib/pseudodragonswarm}/state/anvil"
+restrict="$adir/$bot.restrict"
+leash="$adir/restricted.settings.json"
 while :; do
   if ! tmux -L "$sock" has-session -t "$bot" 2>/dev/null; then
     if [ -f "$restrict" ]; then
-      # full-power tiers run with bypass-permissions (their Unix user IS the sandbox);
-      flags="--permission-mode plan"
+      if [ -f "$leash" ]; then
+        flags="--permission-mode dontAsk --settings $leash"
+      else
+        # fail SAFE: marker set but no leash file -> strictest mode, never bypass
+        flags="--permission-mode plan"
+      fi
     elif [ "$role" = sysadmin ]; then
+      # full-power tiers run with bypass-permissions (their Unix user IS the sandbox);
       # the consent is pre-seeded. Other roles rely on their settings.json profile.
       flags="--dangerously-skip-permissions"
     else

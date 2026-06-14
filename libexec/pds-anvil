@@ -7,11 +7,14 @@ root-capable — so for the round-table the artificers are DEFANGED, and the
 control plane is exclusively YOURS:
 
   - **Same instances, restricted.** On convene, each seated artificer's LIVE
-    session is relaunched `--continue --permission-mode plan` (no
-    skip-permissions) — the SAME conversation/context, but read/talk-only: it
-    cannot run a shell or edit anything. On leave it's restored to bypass. Not
-    ephemeral bots; the real mind, defanged. The engine enforces it (a CLI flag),
-    not a please-don't.
+    session is relaunched `--continue --permission-mode dontAsk` with a tight
+    settings leash (no skip-permissions) — the SAME conversation/context, but it
+    can ONLY read, talk, and edit the shared todo board (comms/todo/): no shell,
+    no edits anywhere else, no network. `dontAsk` fails closed (any other tool is
+    auto-denied, never a hang). Creating + assigning tasks together is the point
+    of the room. On leave it's restored to bypass. Not ephemeral bots; the real
+    mind, leashed. The engine enforces it (a CLI flag + settings), not a
+    please-don't.
   - **Runs from your terminal (TTY required), as root via your sudo.** The room is
     your foreground process; close it and it's gone. Your presence IS the room; no
     standing daemon ever holds this power.
@@ -27,6 +30,7 @@ Shares the conversation engine (lib/pds_convo.run_round) with pds-forge.
 
   sudo pds-anvil [--members a,b,c]
 """
+import json
 import os
 import subprocess
 import sys
@@ -52,6 +56,34 @@ def conf_get(key, default=""):
 
 SWARM_ROOT = conf_get("SWARM_ROOT", "/var/lib/pseudodragonswarm")
 ANVIL_DIR = os.path.join(SWARM_ROOT, "state", "anvil")
+TODO_DIR = os.path.join(SWARM_ROOT, "comms", "todo")
+# The leash: read + talk + edit ONLY the shared todo board. Lives in ANVIL_DIR,
+# which is root-owned and NOT group-writable (2755) — so a seated bot can read its
+# own leash but cannot rewrite it. pds-remote-run points --settings here when the
+# restrict marker is set, and falls back to plan mode if this file is missing.
+RESTRICTED_SETTINGS = os.path.join(ANVIL_DIR, "restricted.settings.json")
+
+
+def _leash_blob():
+    """The anvil leash, as a settings dict. dontAsk + this allow-list = the bot may
+    Read anywhere and Write/Edit only under comms/todo/; Bash/network are denied
+    outright (verified: a denied Bash isn't even offered to the model). Pure — kept
+    separate from disk I/O so the invariant is unit-testable."""
+    td = TODO_DIR.lstrip("/")
+    return {
+        "permissions": {
+            "allow": ["Read", "Edit(//%s/**)" % td, "Write(//%s/**)" % td],
+            "deny": ["Bash", "WebFetch", "WebSearch"],
+        }
+    }
+
+
+def write_restricted_settings():
+    """(Re)write the anvil leash as root before relaunching a seat."""
+    os.makedirs(ANVIL_DIR, exist_ok=True)
+    with open(RESTRICTED_SETTINGS, "w") as f:
+        json.dump(_leash_blob(), f, indent=2)
+    os.chmod(RESTRICTED_SETTINGS, 0o644)   # root-owned, bot-readable, bot-UNwritable
 
 
 def load_roles(tsv_path):
@@ -87,28 +119,36 @@ def live(bot):
         return False
 
 
-def read_mode(bot):
-    """The bot's current permission mode from its TUI footer, or '' if unread.
-    Used only as a readiness/confirmation check AFTER a deterministic relaunch —
-    never to drive cycling."""
+def _proc_cmdlines(bot):
+    """Concatenated argv of the bot's running remote-control processes. Both the
+    claude process and its tmux launcher carry the launch flags, so this is a
+    deterministic read of the ACTUAL mode the session came up in — no TUI scrape
+    (the footer is racy and shows no stable string for dontAsk). '' on error."""
     try:
-        out = subprocess.run(["sudo", "-n", "-u", bot, "tmux", "-L", "pds-" + bot,
-                              "capture-pane", "-t", bot + ":0.0", "-p"],
-                             capture_output=True, text=True, timeout=15).stdout
+        return subprocess.run(["pgrep", "-u", bot, "-af", "remote-control " + bot],
+                              capture_output=True, text=True, timeout=15).stdout
     except Exception:
         return ""
-    import re
-    m = re.search(r"(bypass permissions|auto mode|plan mode|accept edits|normal) on", out)
-    return m.group(0) if m else ""
 
 
-def wait_mode(bot, target, timeout=MODE_WAIT):
-    """Poll until the bot's footer shows `target` (e.g. 'plan mode on'). The mode
-    itself is set deterministically by the relaunch flag; this just confirms the
-    session is back up AND in the expected mode before we trust it."""
+def wait_restricted(bot, timeout=MODE_WAIT):
+    """Confirm the relaunch came up LEASHED: dontAsk present, skip-permissions gone
+    (poll past the transition window where the dying old process may still show)."""
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if read_mode(bot) == target:
+        c = _proc_cmdlines(bot)
+        if "--permission-mode dontAsk" in c and "--dangerously-skip-permissions" not in c:
+            return True
+        time.sleep(2)
+    return False
+
+
+def wait_unrestricted(bot, timeout=MODE_WAIT):
+    """Confirm the relaunch came back to full power: skip-permissions present, no leash."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        c = _proc_cmdlines(bot)
+        if "--dangerously-skip-permissions" in c and "dontAsk" not in c:
             return True
         time.sleep(2)
     return False
@@ -124,13 +164,14 @@ def restart(bot):
 
 
 def restrict_one(bot):
-    """Relaunch the bot's live session into read/talk-only plan mode (same context),
-    and CONFIRM it landed in plan before returning True."""
+    """Relaunch the bot's live session leashed (talk + edit comms/todo only, same
+    context), and CONFIRM it came up restricted before returning True."""
     os.makedirs(ANVIL_DIR, exist_ok=True)
+    write_restricted_settings()         # leash file must exist BEFORE the relaunch reads it
     open(marker(bot), "w").close()
     os.chmod(marker(bot), 0o644)        # the bot user's supervisor must stat it
     restart(bot)
-    return wait_mode(bot, "plan mode on")
+    return wait_restricted(bot)
 
 
 def restore_one(bot):
@@ -140,7 +181,7 @@ def restore_one(bot):
     except OSError:
         pass
     restart(bot)
-    return wait_mode(bot, "bypass permissions on")
+    return wait_unrestricted(bot)
 
 
 def dispatch(spk, user_prompt):
@@ -158,9 +199,13 @@ def dispatch(spk, user_prompt):
 def turn_prompt(speaker, members, transcript):
     return ("[anvil] " + "\n".join(transcript) + "\n\n(You are " + speaker + ", an artificer "
             "at this round-table with Steve PRESENT, among " + ", ".join(members) + ". You are "
-            "in read/talk-only mode — you cannot act; PROPOSE only, and only Steve authorizes "
-            "action. Reply in 1-2 short sentences, in character. End with {OVER} to yield, or "
-            "{OVER: <name>} to hand off.)")
+            "LEASHED: you can read, talk, and edit the shared todo board at " + TODO_DIR + " "
+            "(tasks live in open/, doing/, done/ — one short-name file each, details inside) — "
+            "but nothing else (no shell, no other edits). The point of this room is to create "
+            "and assign tasks together: when you and the others agree on work, WRITE it as a "
+            "task file in open/ with an `owner:` field. Anything beyond the board, only Steve "
+            "authorizes. Reply in 1-2 short sentences, in character. End with {OVER} to yield, "
+            "or {OVER: <name>} to hand off.)")
 
 
 def main():
@@ -195,8 +240,8 @@ def main():
         sys.exit(1)
 
     print("\n=== the anvil — artificer round-table ===")
-    print("Convening will RESTART these sessions into talk-only (plan) mode, then")
-    print("restore them to normal when you leave:\n    %s" % ", ".join(seats))
+    print("Convening will RESTART these sessions into restricted mode (talk + edit the")
+    print("shared todo board only, no shell), then restore them when you leave:\n    %s" % ", ".join(seats))
     print("Do NOT seat a session you're actively using — it will restart under you.")
     try:
         ans = input("\nproceed? [y/N] ").strip().lower()
@@ -211,15 +256,15 @@ def main():
     restricted = []
     try:
         for b in seats:
-            sys.stdout.write("  %s -> plan mode ... " % b); sys.stdout.flush()
+            sys.stdout.write("  %s -> restricted ... " % b); sys.stdout.flush()
             if restrict_one(b):
                 restricted.append(b)
                 print("ok")
             else:
-                print("FAILED to confirm plan mode")
+                print("FAILED to confirm restricted mode")
                 raise RuntimeError("could not restrict %s — aborting for safety" % b)
 
-        print("\nseated (talk-only): %s" % ", ".join(restricted))
+        print("\nseated (talk + todo only): %s" % ", ".join(restricted))
         print("a post runs 1 lap; add $N for N laps. Keep talking to continue. Ctrl-D to leave.\n")
 
         def post(nick, text):
@@ -260,7 +305,7 @@ def main():
         print("\nrestoring sessions...")
         for b in restricted:
             sys.stdout.write("  %s -> bypass ... " % b); sys.stdout.flush()
-            print("ok" if restore_one(b) else "CHECK THIS BOT (may be stuck in plan)")
+            print("ok" if restore_one(b) else "CHECK THIS BOT (may be stuck restricted)")
         print("(the floor is empty.)")
 
 

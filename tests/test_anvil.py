@@ -54,5 +54,31 @@ class Artificers(unittest.TestCase):
         self.assertTrue(anvil.marker("brontes").endswith("/state/anvil/brontes.restrict"))
 
 
+class Leash(unittest.TestCase):
+    """The dontAsk settings leash: read + talk + edit ONLY the shared todo board."""
+
+    def test_writes_scoped_to_todo_only(self):
+        perms = anvil._leash_blob()["permissions"]
+        td = anvil.TODO_DIR.lstrip("/")
+        self.assertIn("Read", perms["allow"])
+        self.assertIn("Edit(//%s/**)" % td, perms["allow"])
+        self.assertIn("Write(//%s/**)" % td, perms["allow"])
+        # no allow rule may grant Bash or a write/edit outside comms/todo
+        for a in perms["allow"]:
+            self.assertNotIn("Bash", a)
+            if a.startswith(("Edit(", "Write(")):
+                self.assertIn("/comms/todo/", a)
+
+    def test_shell_and_network_denied(self):
+        deny = anvil._leash_blob()["permissions"]["deny"]
+        for tool in ("Bash", "WebFetch", "WebSearch"):
+            self.assertIn(tool, deny)
+
+    def test_todo_dir_is_under_comms(self):
+        self.assertTrue(anvil.TODO_DIR.endswith("/comms/todo"))
+        # leash file lives in the root-owned, non-group-writable state/anvil
+        self.assertTrue(anvil.RESTRICTED_SETTINGS.endswith("/state/anvil/restricted.settings.json"))
+
+
 if __name__ == "__main__":
     unittest.main()

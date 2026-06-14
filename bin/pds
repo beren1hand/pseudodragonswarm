@@ -23,7 +23,8 @@ cmd_init(){
   echo ">> swarm root $SWARM_ROOT"
   local d
   for d in brains comms comms/nexus/inbox comms/responses \
-           comms/transcripts reference state projects plugins secrets; do
+           comms/transcripts comms/todo/open comms/todo/doing comms/todo/done \
+           reference state projects plugins secrets; do
     mkdir -p "$SWARM_ROOT/$d"
   done
   chgrp -R "$GROUP" "$SWARM_ROOT"
@@ -35,6 +36,16 @@ cmd_init(){
     [ -d "$SWARM_ROOT/$d" ] || continue
     chmod -R g+rwX "$SWARM_ROOT/$d"; find "$SWARM_ROOT/$d" -type d -exec chmod g+s {} +
   done
+  # state/anvil is root-owned and NOT group-writable: bots read their leash + markers
+  # there but must not be able to rewrite them (the anvil's restricted.settings.json).
+  mkdir -p "$SWARM_ROOT/state/anvil"; chmod 2755 "$SWARM_ROOT/state/anvil"
+  # Shared todo board: tasks are files that move open/->doing/->done/. New task files
+  # must be group-writable so any member can edit/reassign a peer's task — setgid alone
+  # gives group-OWNERSHIP but not group-WRITE, so add a default ACL. Seed the convention
+  # doc. Degrades gracefully where setfacl is absent.
+  command -v setfacl >/dev/null 2>&1 && setfacl -R -d -m g::rwX "$SWARM_ROOT/comms/todo" 2>/dev/null || true
+  [ -f "$SWARM_ROOT/comms/todo/README.md" ] || \
+    install -m 0644 "$PDS_PREFIX/share/todo-README.md" "$SWARM_ROOT/comms/todo/README.md" 2>/dev/null || true
   # group-traversable/readable, NOT group-writable: brains (per-bot homes), plugins
   # (role packs bots read), projects (the shared-dev parent; per-project ACLs add write).
   chmod g+rXs "$SWARM_ROOT" "$SWARM_ROOT/brains" "$SWARM_ROOT/plugins" "$SWARM_ROOT/projects" 2>/dev/null || true
