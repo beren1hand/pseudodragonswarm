@@ -55,19 +55,24 @@ def default_prompt(speaker, members, transcript):
 
 
 def run_round(topic, laps, members, dispatch, post, *,
-              prompt_fn=default_prompt, pause=1.5, shuffle=True,
+              transcript=None, prompt_fn=default_prompt, pause=1.5, shuffle=True,
               announce=True, label="forge", log=None, retry_markers=("(silence)",)):
     """Run one budget-capped, {OVER}-driven conversation round.
 
     `dispatch(speaker, prompt) -> reply` reaches each bot; `post(nick, text)` emits
     each utterance. Exactly `laps * len(members)` turns — the hard loop-breaker;
-    `{OVER}` only chooses WHO is next within that cap, never extends it. Returns the
-    transcript (list of "nick: content", with the topic first).
+    `{OVER}` only chooses WHO is next within that cap, never extends it.
+
+    `transcript`: pass a list to CONTINUE an existing conversation (it is extended
+    in place and returned) — the caller seeds it (e.g. with the human's turn) so
+    successive rounds read as one ongoing dialogue. Omit it for a fresh round
+    (seeded with the topic). Returns the (extended) transcript.
     """
     members = members[:]
     if shuffle:
         random.shuffle(members)
-    transcript = ["(topic) " + topic]
+    if transcript is None:
+        transcript = ["(topic) " + topic]
     if announce:
         post("nexus", "{%s: round-robin — %s — %d lap(s)}" % (label, " → ".join(members), laps))
     idx = 0
