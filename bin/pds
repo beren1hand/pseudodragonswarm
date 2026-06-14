@@ -841,6 +841,8 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   forge setup [--members a,b,c] [--service]    install the IRC bus (ngircd) + optional daemon unit
   forge [--once "<topic>" --laps N --members a,b,c] | (no args = IRC daemon on #forge)
                             reliable bot-to-bot round-robin over {OVER} + an $N-lap budget
+  anvil [--members a,b,c]    LOCKED artificer round-table: sysadmin bots only, run from
+                            YOUR terminal (sudo), you fund each round with $N (they propose, you act)
   corpus list | resolve <name> | query <name> "<q>" [--top-k N]   RAG over reading-lists (author|node|ensemble)
   corpus serve              run the gateway daemon (RW owner of the corpora; bots query it via the MCP client)
   corpus ask <name> "<q>"   query through the running daemon (the path bots use — no direct chroma access)
@@ -905,6 +907,7 @@ case "$cmd" in
   council) cmd_council "$@";;
   forge)   if [ "${1:-}" = setup ]; then shift; exec bash "$PDS_PREFIX/libexec/pds-forge-setup" "$@"; fi
            exec python3 "$PDS_PREFIX/libexec/pds-forge" "$@";;
+  anvil)   exec python3 "$PDS_PREFIX/libexec/pds-anvil" "$@";;
   corpus)
     if [ "${1:-}" = serve ]; then shift; exec "${PDS_CORPUS_PYTHON:-python3}" "$PDS_PREFIX/libexec/pds-corpus-serve" "$@"; fi
     exec "${PDS_CORPUS_PYTHON:-python3}" "$PDS_PREFIX/libexec/pds-corpus" "$@";;
