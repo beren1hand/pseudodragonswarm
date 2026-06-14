@@ -794,6 +794,42 @@ cmd_auth_all(){
   echo ">> one login, whole forge lit. status:  pds auth-status"
 }
 
+# authall: the one command to re-light the swarm when bots start 401'ing.
+# The keytab's OAuth credential can expire (and if it was captured without a
+# refresh token, the renew can't refresh it) — every keytab bot then 401s with
+# "Please run /login". This FORCES a fresh interactive keytab login (unlike
+# `auth --all`, which skips login when a stale cred is present), redistributes
+# it, and restarts the keytab bots so they drop the dead in-memory token.
+# The operator's own session (PDS_OPERATOR_BOT, default hephaestus) runs its own
+# login and is left untouched so this never kills the session you run it from.
+cmd_authall(){
+  pds_need_root authall
+  command -v claude >/dev/null 2>&1 || die "claude not installed"
+  local cred="$PDS_KEYTAB/.credentials.json" self="${PDS_OPERATOR_BOT:-hephaestus}"
+  mkdir -p "$PDS_KEYTAB/.claude"; chmod 700 "$PDS_KEYTAB"
+  echo ">> Re-login the swarm keytab. A login opens — run /login, finish, then Ctrl-D to exit."
+  # force a fresh login: move any stale cred aside so claude prompts anew
+  [ -f "$cred" ] && mv -f "$cred" "$cred.stale"
+  rm -f "$PDS_KEYTAB/.claude/.credentials.json"
+  HOME="$PDS_KEYTAB" CLAUDE_CONFIG_DIR="$PDS_KEYTAB/.claude" claude || true
+  if [ ! -f "$PDS_KEYTAB/.claude/.credentials.json" ]; then
+    [ -f "$cred.stale" ] && mv -f "$cred.stale" "$cred"   # restore on abort
+    die "login did not complete (no credential captured) — nothing changed"
+  fi
+  install -m 600 "$PDS_KEYTAB/.claude/.credentials.json" "$cred"
+  rm -f "$cred.stale"
+  _distribute_keytab
+  _install_keytab_renew
+  echo ">> restarting keytab bots (skipping operator '$self')"
+  local b
+  for b in $(pds_bots); do
+    [ "$b" = "$self" ] && { echo "   - $b (operator — left running)"; continue; }
+    [ "$(_bot_engine "$b")" = claude ] || continue
+    pds_systemctl restart "pds-remote@$b.service" 2>/dev/null && echo "   restarted $b" || echo "   (could not restart $b)"
+  done
+  echo ">> done. the swarm is re-lit. check: pds auth-status"
+}
+
 
 # ---------------------------------------------------------------- telegram
 cmd_telegram(){
@@ -944,6 +980,8 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   auth <bot> | auth --all [--from-host | --import <file>]
                             authenticate claude bots (sudo). --all shares one login;
                             --from-host / --import seed from an existing login (no browser)
+  authall                   bots 401'ing ("Please run /login")? FORCE a fresh keytab login,
+                            redistribute, and restart the keytab bots. The fix-it button.
   auth-status               which claude bots are authenticated
   telegram add <bot> <token> | telegram list | telegram remove <bot>   (bot=council for the moderated front door)
   remote <bot>              talk to a bot live via the Claude app (remote-control; claude engine)
@@ -1015,6 +1053,7 @@ case "$cmd" in
   inbox) cmd_inbox "$@";;
   bots) cmd_bots;;
   auth) case "${1:-}" in --all|--redistribute|--from|--from-host|--import) cmd_auth_all "$@";; *) cmd_auth "$@";; esac;;
+  authall) cmd_authall "$@";;
   auth-status) cmd_auth_status;;
   telegram) cmd_telegram "$@";;
   council) cmd_council "$@";;
