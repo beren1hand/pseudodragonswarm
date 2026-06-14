@@ -66,4 +66,14 @@ pds_register_bot hephaestus sysadmin hephaestus core   # re-touch heph
 assert_eq "neighbor row preserved across re-register" \
   "brains/personal/jane_assistant" "$(col5 jane)"
 
+# --- leash detection (anvil restrict marker) --------------------------------
+mkdir -p "$SWARM_ROOT/state/anvil"
+assert_eq "marker path is under state/anvil" \
+  "$SWARM_ROOT/state/anvil/hephaestus.restrict" "$(pds_leash_marker hephaestus)"
+not_check "unleashed when no marker" pds_is_leashed hephaestus
+: > "$SWARM_ROOT/state/anvil/hephaestus.restrict"
+check "leashed when marker present" pds_is_leashed hephaestus
+rm -f "$SWARM_ROOT/state/anvil/hephaestus.restrict"
+not_check "unleashed again after marker removed" pds_is_leashed hephaestus
+
 finish

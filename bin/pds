@@ -460,6 +460,32 @@ cmd_attach(){
   if ! sudo -n -u "$user" tmux -L "$sock" has-session -t "$bot" 2>/dev/null; then
     die "$bot is not running — start it: sudo systemctl start pds-remote@$bot.service"
   fi
+  # Leash guard: if an anvil restrict marker is set, this session is leashed (or will
+  # relaunch leashed) to talk + edit comms/todo only. Offer to clear it so a bot can't
+  # stay stranded — e.g. an anvil that crashed before restoring its seats. Default is
+  # KEEP (so attaching mid-anvil doesn't accidentally defeat the leash); only an
+  # interactive caller is prompted.
+  if pds_is_leashed "$bot" && [ -t 0 ]; then
+    echo "⚠  $bot is LEASHED (anvil restricted mode: talk + edit comms/todo only, no shell)." >&2
+    printf "   Clear the leash and restart %s at full power? [y/N] " "$bot" >&2
+    local ans=""; read -r ans
+    case "$ans" in
+      y|Y|yes|YES)
+        echo ">> clearing leash + restarting $bot (may prompt for your sudo password)..." >&2
+        sudo sh -c "rm -f '$(pds_leash_marker "$bot")'; systemctl restart 'pds-remote@$bot.service'" \
+          || die "could not clear leash for $bot"
+        local i=0
+        until sudo -n -u "$user" tmux -L "$sock" has-session -t "$bot" 2>/dev/null; do
+          i=$((i+1)); [ "$i" -ge 30 ] && die "$bot did not come back up after restart"
+          sleep 1
+        done
+        echo ">> $bot restored to full power." >&2
+        ;;
+      *)
+        echo ">> keeping the leash — attaching to the restricted session." >&2
+        ;;
+    esac
+  fi
   echo "attaching to $bot — detach with Ctrl-b then d" >&2
   exec sudo -n -u "$user" tmux -L "$sock" attach -t "$bot"
 }

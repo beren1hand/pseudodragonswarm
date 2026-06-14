@@ -100,6 +100,13 @@ pds_bots(){ local reg; reg="$(pds_registry)"; [ -f "$reg" ] && cut -f1 "$reg" | 
 pds_bot_role(){ local reg; reg="$(pds_registry)"; [ -f "$reg" ] && awk -F'\t' -v n="$1" '$1==n{print $2; exit}' "$reg"; }
 pds_bot_known(){ local b; for b in $(pds_bots); do [ "$b" = "$1" ] && return 0; done; return 1; }
 
+# The anvil leash: a bot is "leashed" while its restrict marker is present (its
+# remote-control session runs/relaunches in dontAsk talk+edit-comms/todo-only mode).
+# True iff the marker exists. Lets attach/recovery offer to clear a stranded leash
+# (e.g. an anvil that crashed before restoring) so no bot stays boxed in.
+pds_leash_marker(){ printf '%s/state/anvil/%s.restrict\n' "$SWARM_ROOT" "$1"; }
+pds_is_leashed(){ [ -f "$(pds_leash_marker "$1")" ]; }
+
 pds_log(){ local bot="$1"; shift; printf '%s %s\n' "$(pds_now_iso)" "$*" >> "$(pds_brain "$bot")/bot.log" 2>/dev/null || true; }
 
 # secrets seam
