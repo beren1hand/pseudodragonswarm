@@ -15,6 +15,12 @@ cap, not a billed cost. Each turn shells out to `pds say <bot> <prompt>`.
 """
 import socket, select, subprocess, threading, time, re, queue, random, os, sys
 
+# Shared conversation engine — {OVER} parse, $N budget, the serial round-robin
+# loop. Lives in lib/ so forge, the artificer round-table, and council all share
+# it (improve the budget logic once, every front-end benefits).
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+from pds_convo import OVER_RE, BUDGET_RE, parse_over, run_round  # noqa: E402
+
 HOST = os.environ.get("PDS_IRC_HOST", "127.0.0.1")
 PORT = int(os.environ.get("PDS_IRC_PORT", "6667"))
 CHAN = os.environ.get("PDS_FORGE_CHANNEL", "#forge")
@@ -22,9 +28,7 @@ CYCLOPES = ["arges", "brontes", "steropes"]          # default roster (the forge
 MEMBERS = [x.strip() for x in os.environ.get("PDS_FORGE_MEMBERS", "").split(",") if x.strip()] or CYCLOPES[:]
 SAY_TIMEOUT = 180
 PAUSE = 1.5
-OVER_RE = re.compile(r"\{OVER(?::\s*([a-z0-9_]+))?\}\s*$", re.I)
-TRIGGER_RE = re.compile(r"^\s*forge\b[:,]?\s*(.+)$", re.I)
-BUDGET_RE = re.compile(r"\$(\d+)")
+TRIGGER_RE = re.compile(r"^\s*forge\b[:,]?\s*(.+)$", re.I)   # IRC trigger (forge-specific)
 
 
 def say_bot(bot, prompt):
@@ -41,40 +45,14 @@ def say_bot(bot, prompt):
         return "(forge: %s failed: %s)" % (bot, e)
 
 
-def parse_over(reply, members):
-    m = OVER_RE.search(reply)
-    nxt = (m.group(1) or "").lower() if m else None
-    content = OVER_RE.sub("", reply).strip()
-    return content, (nxt if nxt in members else None)
-
-
 def forge_round(topic, laps, members, post):
-    """The serial orchestration loop: `post(nick, text)` emits each utterance. The whole
-    reliability story — one dispatcher, one turn at a time, a hard `laps*len(members)` cap,
-    {OVER} chooses who's next. Returns the transcript (list of 'nick: content')."""
-    members = members[:]
-    random.shuffle(members)
-    transcript = ["(topic) " + topic]
-    post("nexus", "{forge: round-robin — %s — %d lap(s)}" % (" → ".join(members), laps))
-    idx = 0
-    for _ in range(laps * len(members)):
-        spk = members[idx % len(members)]
-        ctx = "\n".join(transcript)
-        prompt = (ctx + "\n\n(You are " + spk + ", in a round-robin forge conversation among "
-                  + ", ".join(members) + ". Reply to the discussion in 1-2 short sentences, in "
-                  "character, plain text. END your turn with {OVER} to yield the floor, or "
-                  "{OVER: <name>} to hand to a specific participant.)")
-        reply = say_bot(spk, prompt)
-        if reply.startswith("(forge:") or reply == "(silence)":
-            reply = say_bot(spk, prompt)            # one retry; never silently drop a turn
-        content, nxt = parse_over(reply, members)
-        print("[forge] turn: %s -> %dch, next=%s" % (spk, len(reply), nxt or "(round-robin)"), flush=True)
-        post(spk, reply)
-        transcript.append(spk + ": " + content)
-        time.sleep(PAUSE)
-        idx = members.index(nxt) if nxt else (idx + 1) % len(members)
-    post("nexus", "{forge: that is the round. {OVER}}")
-    return transcript
+    """Forge's round: the shared engine (pds_convo.run_round) dispatching via
+    `pds say` one-shots, with forge's default round-robin prompt, posting to IRC
+    or markdown. The reliability story (serial, one-at-a-time, hard laps*members
+    cap, {OVER} picks next) now lives in pds_convo and is shared with the
+    artificer round-table. Returns the transcript."""
+    return run_round(topic, laps, members, dispatch=say_bot, post=post,
+                     pause=PAUSE, log=lambda m: print("[forge] " + m, flush=True))
 
 
 class Conn:
