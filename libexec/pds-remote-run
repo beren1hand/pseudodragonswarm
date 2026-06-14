@@ -54,9 +54,16 @@ while :; do
     fi
     inner="cd '$brain' && exec claude --continue $flags $model --remote-control '$bot'"
     tmux -L "$sock" new-session -d -s "$bot" "$inner"
-    # Mouse on: without it the scroll wheel walks shell/prompt history instead of
-    # the chat scrollback when you attach (pds attach <bot>). Set per-server (-g).
+    # tmux options that a per-user ~/.tmux.conf would normally carry — but HOME
+    # is the brain here (export HOME="$brain" above), so tmux reads $brain/.tmux.conf
+    # (absent), never /home/<bot>/.tmux.conf. Set them explicitly so the behavior is
+    # HOME-independent and uniform across bots:
+    #  - mouse on: else the scroll wheel walks shell/prompt history, not the chat.
+    #  - set-titles on + #{pane_title}: forward Claude's pane title up to the terminal
+    #    (wezterm) as the tab name, so each attached bot is identifiable.
     tmux -L "$sock" set -g mouse on 2>/dev/null || true
+    tmux -L "$sock" set -g set-titles on 2>/dev/null || true
+    tmux -L "$sock" set -g set-titles-string "#{pane_title}" 2>/dev/null || true
   fi
   sleep 30
 done
