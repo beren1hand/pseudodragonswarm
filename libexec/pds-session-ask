@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""pds-session-ask <bot> <prompt> — ask a CONTINUOUS bot a question by injecting
+into its LIVE Claude session and capturing the reply (synchronous one-shot).
+
+This is the continuous-bot arm of v2 dispatch. A continuous bot runs as an
+interactive `pds-remote@` session; it does NOT poll an inbox, so the inbox-wait
+path (`pds say`) hangs on it. This reaches the bot the way voice does — inject
+the prompt into its tmux pane, tail its session jsonl, return the turn's text —
+so the bot's ONE continuous mind answers, carrying its memory. forge/`pds say`
+use it for live continuous bots; episodic bots keep the one-shot/inbox path.
+
+Reuses the inject+capture machinery of `pds-nexus-voice` verbatim (imported as a
+module). Reaches the bot as its own Unix user via sudo, so the caller needs the
+grant: `<caller> ALL=(<bot>) NOPASSWD: /usr/bin/tmux, /usr/local/sbin/pds-tail-session`.
+
+Exit/stdout contract (so `pds say` can branch):
+  0  + reply on stdout      — captured a turn
+  3  (no stdout)            — the bot has no live session; caller should fall
+                              back to inbox dispatch
+  1                         — error/timeout
+"""
+import asyncio
+import os
+import sys
+import tempfile
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+# Reuse the voice dispatcher's proven inject+capture functions.
+nv = SourceFileLoader("pds_nexus_voice", os.path.join(HERE, "pds-nexus-voice")).load_module()
+
+ASK_FIRST_TIMEOUT = float(os.environ.get("PDS_ASK_FIRST_TIMEOUT", "180"))  # wait for first text
+ASK_TURN_TIMEOUT = float(os.environ.get("PDS_ASK_TURN_TIMEOUT", "300"))    # overall cap (tools)
+
+
+def lookup_user(name):
+    """bot -> Unix user from state/bots.tsv (col 3), defaulting to the bot name."""
+    bt = nv.BOTS_TSV
+    if bt.exists():
+        for line in bt.read_text().splitlines():
+            p = line.split("\t")
+            if p and p[0] == name:
+                return p[2] if len(p) > 2 and p[2] else name
+    return name
+
+
+async def ask(name, prompt):
+    bot = nv.Bot(name, lookup_user(name), name, "")
+    # Use a PRIVATE throwaway pos file so we never collide with a running
+    # nexus-voice tailer that maintains its own <name>-jsonl-pos.
+    bot.jsonl_pos_path = Path(tempfile.gettempdir()) / f"pds-ask-{name}-{os.getpid()}.pos"
+    try:
+        if not await nv.ensure_awake(bot):
+            return None  # no live session — signal caller to use inbox dispatch
+        bot.voice_capture = nv.VoiceCapture()
+        tail = asyncio.create_task(nv.tail_jsonl(bot))
+        # let the tailer attach + seek to EOF before we inject, so we capture
+        # only THIS turn (not whatever was already on screen)
+        await asyncio.sleep(0.3)
+        try:
+            await nv.tmux_send_text(bot, prompt)
+            cap = bot.voice_capture
+            loop = asyncio.get_event_loop()
+            deadline = loop.time() + ASK_TURN_TIMEOUT
+            try:
+                await asyncio.wait_for(cap.event.wait(), timeout=ASK_FIRST_TIMEOUT)
+            except asyncio.TimeoutError:
+                return ""
+            while loop.time() < deadline:
+                if cap.saw_later:
+                    break
+                cap.event.clear()
+                try:
+                    await asyncio.wait_for(cap.event.wait(), timeout=nv.VOICE_FLUSH_GAP)
+                    continue  # more text within the gap — keep collecting
+                except asyncio.TimeoutError:
+                    if cap.ended_mid is not None:
+                        break  # turn ended + a quiet gap → done
+            return cap.joined_full()
+        finally:
+            tail.cancel()
+            try:
+                await tail
+            except asyncio.CancelledError:
+                pass
+    finally:
+        try:
+            bot.jsonl_pos_path.unlink()
+        except OSError:
+            pass
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.stderr.write("usage: pds-session-ask <bot> <prompt>\n")
+        sys.exit(2)
+    name = sys.argv[1]
+    prompt = " ".join(sys.argv[2:])
+    try:
+        reply = asyncio.run(ask(name, prompt))
+    except Exception as e:
+        sys.stderr.write(f"pds-session-ask: {e}\n")
+        sys.exit(1)
+    if reply is None:
+        sys.stderr.write(f"pds-session-ask: {name} has no live session\n")
+        sys.exit(3)
+    sys.stdout.write(reply + ("" if reply.endswith("\n") else "\n"))
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
