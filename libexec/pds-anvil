@@ -32,6 +32,7 @@ Shares the conversation engine (lib/pds_convo.run_round) with pds-forge.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import termios
@@ -229,14 +230,13 @@ def dispatch(spk, user_prompt):
         return "(anvil: %s failed: %s)" % (spk, e)
 
 
-def turn_prompt(speaker, members, transcript):
-    # Smart bots need only a light reminder up front, then the thread. Speakers are
-    # already labelled in the transcript lines (Steve:, brontes:, ...).
-    others = [m for m in members if m != speaker]
-    return ("[You (" + speaker + ") are at the Anvil with " + ", ".join(others) + " and Steve. "
-            "You are currently leashed but can still edit the todo board (" + TODO_DIR + "). "
-            "Please remember to end your turn with {OVER} to yield, or {OVER: name} to hand "
-            "off to a specific artificer.]\n" + "\n".join(transcript))
+def catchup(transcript, since, speaker):
+    """What `speaker` hasn't seen since transcript index `since` — its OWN lines
+    excluded (it knows what it said) — plus the new index to remember. This is the
+    per-bot 'unread' delta: a seat that sat out gets the whole backlog when it's
+    next addressed; an active seat isn't re-fed the full history each turn."""
+    delta = [ln for ln in transcript[since:] if not ln.startswith(speaker + ":")]
+    return delta, len(transcript)
 
 
 def main():
@@ -297,7 +297,23 @@ def main():
                 raise RuntimeError("could not restrict %s — aborting for safety" % b)
 
         print("\nseated (talk + todo only): %s" % ", ".join(restricted))
-        print("a post runs 1 lap; add $N for N laps. Keep talking to continue. Ctrl-D to leave.\n")
+        print("a post runs 1 lap ($N for N laps); '@name ...' talks to one bot. Ctrl-D to leave.\n")
+
+        # Per-bot read pointer into the shared transcript: each seat is fed only the
+        # messages it HASN'T seen since it last spoke (its own lines excluded). So a
+        # bot tagged after sitting out gets the whole backlog, and an active bot isn't
+        # re-sent the full history every turn. Persists across posts for the session.
+        seen = {b: 0 for b in restricted}
+
+        def turn_prompt(speaker, members, transcript):
+            others = [m for m in restricted if m != speaker]      # full roster, not just this round's
+            delta, seen[speaker] = catchup(transcript, seen.get(speaker, 0), speaker)
+            head = ("[You (" + speaker + ") are at the Anvil with " + ", ".join(others)
+                    + " and Steve. You are currently leashed but can still edit the todo board ("
+                    + TODO_DIR + "). Reply to the messages below; end your turn with {OVER} to "
+                    "yield, or {OVER: name} to hand off to a specific artificer.]")
+            body = "\n".join(delta) if delta else "(no new messages — Steve addressed you; go ahead.)"
+            return head + "\n" + body
 
         def pre(nick):
             # The moment a turn is dispatched, show "<name>: …" so it's clear who's
@@ -343,17 +359,33 @@ def main():
             if line == "/seated":
                 print("seated: %s" % ", ".join(restricted))
                 continue
+            # "@name ..." addresses ONE seat for a single turn; otherwise round-robin.
+            directed = None
+            mt = re.match(r"@([A-Za-z0-9_]+)\s*(.*)", line, re.S)
+            if mt:
+                cand = mt.group(1).lower()
+                if cand not in restricted:
+                    print("  @%s isn't seated (seated: %s)." % (mt.group(1), ", ".join(restricted)))
+                    continue
+                directed, line = cand, mt.group(2).strip()
+
             laps, topic = convo.parse_budget(line, default=1)   # a bare post => 1 lap
-            if laps <= 0:
+            if not directed and laps <= 0:
                 continue
-            if topic:
+
+            if directed:
+                transcript.append(("Steve: @%s %s" % (directed, topic)).rstrip())  # keep the @tag so others catch up on the routing
+            elif topic:
                 transcript.append("Steve: " + topic)
             elif first:
                 print("  open with a topic.")
                 continue
             else:
                 transcript.append("(Steve keeps the floor — %d more lap(s).)" % laps)
-            convo.run_round(topic, laps, restricted, dispatch, post,
+
+            members = [directed] if directed else restricted
+            rlaps = 1 if directed else laps     # a directed @bot is one interaction
+            convo.run_round(topic, rlaps, members, dispatch, post,
                             transcript=transcript, prompt_fn=turn_prompt, pre=pre,
                             pause=0, shuffle=False, announce=False, label="anvil", log=None)
             first = False

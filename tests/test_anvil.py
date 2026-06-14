@@ -80,5 +80,36 @@ class Leash(unittest.TestCase):
         self.assertTrue(anvil.RESTRICTED_SETTINGS.endswith("/state/anvil/restricted.settings.json"))
 
 
+class Catchup(unittest.TestCase):
+    """Per-bot 'unread' delta: a seat sees only what it missed since it last spoke."""
+
+    def test_excludes_own_lines_and_advances(self):
+        t = ["Steve: hi all", "brontes: hello", "steropes: hey"]
+        delta, idx = anvil.catchup(t, 0, "brontes")
+        self.assertEqual(delta, ["Steve: hi all", "steropes: hey"])   # not brontes's own line
+        self.assertEqual(idx, 3)
+
+    def test_bot_that_sat_out_gets_full_backlog(self):
+        # arges was never fed anything; tagged now -> sees the whole conversation
+        t = ["Steve: @brontes start", "brontes: on it", "Steve: @steropes thoughts?",
+             "steropes: agreed"]
+        delta, idx = anvil.catchup(t, 0, "arges")
+        self.assertEqual(delta, t)
+        self.assertEqual(idx, 4)
+
+    def test_caught_up_bot_gets_nothing_new(self):
+        t = ["Steve: hi", "brontes: yo"]
+        delta, idx = anvil.catchup(t, 2, "brontes")
+        self.assertEqual(delta, [])
+        self.assertEqual(idx, 2)
+
+    def test_only_new_since_last_seen(self):
+        t = ["Steve: a", "brontes: b", "Steve: c", "steropes: d"]
+        # brontes last saw index 2; only c + steropes:d are new (its own 'b' is before)
+        delta, idx = anvil.catchup(t, 2, "brontes")
+        self.assertEqual(delta, ["Steve: c", "steropes: d"])
+        self.assertEqual(idx, 4)
+
+
 if __name__ == "__main__":
     unittest.main()
