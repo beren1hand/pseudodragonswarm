@@ -699,6 +699,25 @@ _bot_engine(){
   echo "${eng:-$ENGINE}"
 }
 
+# Restore nexus capture ACLs for voice bots. chmod on an ACL-bearing dir (here,
+# and on claude's own startup) collapses the ACL *mask* to the group bits (000
+# for a 0700 .claude), masking nexus's traverse to ---. Re-running setfacl
+# recalculates the mask to include the entry, so voice capture survives the
+# 6-hourly keytab renew and authall. No-op without voice.tsv / setfacl / nexus.
+_reapply_voice_acls(){
+  local vt="$SWARM_ROOT/state/voice.tsv" b brain
+  [ -f "$vt" ] || return 0
+  command -v setfacl >/dev/null 2>&1 || return 0
+  id nexus >/dev/null 2>&1 || return 0
+  while IFS=$'\t' read -r b _; do
+    case "$b" in ''|\#*) continue;; esac
+    brain="$(pds_brain "$b")"; [ -d "$brain/.claude" ] || continue
+    setfacl -m u:nexus:--x "$brain" "$brain/.claude" 2>/dev/null || true
+    setfacl -R -m u:nexus:r-x "$brain/.claude/projects" 2>/dev/null || true
+    setfacl -d -m u:nexus:r-x "$brain/.claude/projects" 2>/dev/null || true
+  done < "$vt"
+}
+
 _distribute_keytab(){   # fan the master cred out to every claude bot, sealed
   local cred="$PDS_KEYTAB/.credentials.json" n=0 b _r user _x
   [ -f "$cred" ] || die "no master credential at $cred (run: pds auth --all)"
@@ -711,6 +730,7 @@ _distribute_keytab(){   # fan the master cred out to every claude bot, sealed
     chown "$R_USER:$GROUP" "$R_CCD"
     echo ">> keytab -> $b  ($R_USER:$R_CCD)"; n=$((n+1))
   done < "$(pds_registry)"
+  _reapply_voice_acls   # chmod 700 above collapsed the mask — restore voice capture
   echo ">> $n claude bot(s) keyed from one login."
 }
 
