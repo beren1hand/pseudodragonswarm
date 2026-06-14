@@ -150,24 +150,35 @@ def _proc_cmdlines(bot):
         return ""
 
 
+def is_restricted(bot):
+    """True iff the bot's live session is ALREADY leashed (dontAsk, no skip-perms).
+    A one-shot read of the running argv — lets convene skip a needless restart."""
+    c = _proc_cmdlines(bot)
+    return "--permission-mode dontAsk" in c and "--dangerously-skip-permissions" not in c
+
+
+def is_unrestricted(bot):
+    """True iff the bot's live session is at full power (skip-perms, no leash)."""
+    c = _proc_cmdlines(bot)
+    return "--dangerously-skip-permissions" in c and "dontAsk" not in c
+
+
 def wait_restricted(bot, timeout=MODE_WAIT):
-    """Confirm the relaunch came up LEASHED: dontAsk present, skip-permissions gone
-    (poll past the transition window where the dying old process may still show)."""
+    """Poll until LEASHED (past the transition window where the dying old process
+    may still show its old flags)."""
     deadline = time.time() + timeout
     while time.time() < deadline:
-        c = _proc_cmdlines(bot)
-        if "--permission-mode dontAsk" in c and "--dangerously-skip-permissions" not in c:
+        if is_restricted(bot):
             return True
         time.sleep(2)
     return False
 
 
 def wait_unrestricted(bot, timeout=MODE_WAIT):
-    """Confirm the relaunch came back to full power: skip-permissions present, no leash."""
+    """Poll until back at full power."""
     deadline = time.time() + timeout
     while time.time() < deadline:
-        c = _proc_cmdlines(bot)
-        if "--dangerously-skip-permissions" in c and "dontAsk" not in c:
+        if is_unrestricted(bot):
             return True
         time.sleep(2)
     return False
@@ -183,14 +194,17 @@ def restart(bot):
 
 
 def restrict_one(bot):
-    """Relaunch the bot's live session leashed (talk + edit comms/todo only, same
-    context), and CONFIRM it came up restricted before returning True."""
+    """Leash the bot's live session (talk + edit comms/todo only), preserving its
+    context. Returns 'kept' if it was ALREADY leashed (no restart — don't burn a
+    --continue resume), 'restricted' after a confirmed relaunch, or None on failure."""
     os.makedirs(ANVIL_DIR, exist_ok=True)
-    write_restricted_settings()         # leash file must exist BEFORE the relaunch reads it
-    open(marker(bot), "w").close()
+    write_restricted_settings()         # leash file must exist BEFORE any relaunch reads it
+    open(marker(bot), "w").close()      # marker present so a future restart stays leashed
     os.chmod(marker(bot), 0o644)        # the bot user's supervisor must stat it
+    if is_restricted(bot):
+        return "kept"                   # already running leashed — leave the session be
     restart(bot)
-    return wait_restricted(bot)
+    return "restricted" if wait_restricted(bot) else None
 
 
 def restore_one(bot):
@@ -273,10 +287,11 @@ def main():
     restricted = []
     try:
         for b in seats:
-            sys.stdout.write("  %s -> restricted ... " % b); sys.stdout.flush()
-            if restrict_one(b):
+            sys.stdout.write("  %s -> " % b); sys.stdout.flush()
+            r = restrict_one(b)
+            if r:
                 restricted.append(b)
-                print("ok")
+                print("kept (already leashed)" if r == "kept" else "restricted")
             else:
                 print("FAILED to confirm restricted mode")
                 raise RuntimeError("could not restrict %s — aborting for safety" % b)
