@@ -111,5 +111,24 @@ class Catchup(unittest.TestCase):
         self.assertEqual(idx, 4)
 
 
+class Complete(unittest.TestCase):
+    SEATS = ["brontes", "steropes", "arges"]
+
+    def test_at_prefix_matches_roster(self):
+        self.assertEqual(anvil.complete_token("@", self.SEATS),
+                         ["@brontes", "@steropes", "@arges"])
+        self.assertEqual(anvil.complete_token("@s", self.SEATS), ["@steropes"])
+        self.assertEqual(anvil.complete_token("@ar", self.SEATS), ["@arges"])
+
+    def test_unknown_and_bare_text_no_matches(self):
+        self.assertEqual(anvil.complete_token("@z", self.SEATS), [])
+        self.assertEqual(anvil.complete_token("bro", self.SEATS), [])   # needs the @
+
+    def test_slash_commands(self):
+        self.assertIn("/seated", anvil.complete_token("/s", self.SEATS))
+        self.assertEqual(sorted(anvil.complete_token("/", self.SEATS)),
+                         ["/exit", "/quit", "/seated"])
+
+
 if __name__ == "__main__":
     unittest.main()

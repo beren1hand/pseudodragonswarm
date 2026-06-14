@@ -230,6 +230,17 @@ def dispatch(spk, user_prompt):
         return "(anvil: %s failed: %s)" % (spk, e)
 
 
+def complete_token(text, names):
+    """Tab-completion candidates for one input word: `@<name>` against the seated
+    roster, or a `/command`. Pure so it's unit-testable; the readline completer is
+    a thin wrapper around it."""
+    if text.startswith("@"):
+        return ["@" + n for n in names if ("@" + n).startswith(text)]
+    if text.startswith("/"):
+        return [c for c in ("/seated", "/quit", "/exit") if c.startswith(text)]
+    return []
+
+
 def catchup(transcript, since, speaker):
     """What `speaker` hasn't seen since transcript index `since` — its OWN lines
     excluded (it knows what it said) — plus the new index to remember. This is the
@@ -336,6 +347,19 @@ def main():
             else:
                 sys.stdout.write(line + "\n")
             sys.stdout.flush()
+
+        # Tab-completes "@name" against the seated roster (and /commands). readline
+        # backs input() already; harmless/skipped if the module isn't present. Whitespace-
+        # only delimiters so "@bro" is one token, not split at the "@".
+        try:
+            import readline
+            readline.set_completer(
+                lambda text, state: (lambda o: o[state] if state < len(o) else None)(
+                    complete_token(text, restricted)))
+            readline.set_completer_delims(" \t\n")
+            readline.parse_and_bind("tab: complete")
+        except Exception:
+            pass
 
         transcript = []
         first = True
