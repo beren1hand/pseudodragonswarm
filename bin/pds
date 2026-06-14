@@ -966,8 +966,11 @@ cmd_remote(){
   echo ">> '$bot' is going live as a Claude remote-control session."
   echo "   • reach it in your Claude app (claude.ai/code), bot name: $bot"
   echo "   • detach & leave it running: Ctrl-b then d    • stop: type 'exit'"
+  # Same shared tmux conf (mouse + tab-title) as the supervisor, guarded on the
+  # file (missing -> plain tmux, not a failed launch). World-readable in the bundle.
+  local conf; conf="$(pds_tmux_conf)"; local -a fopt=(); [ -f "$conf" ] && fopt=(-f "$conf")
   exec sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" \
-    tmux -L "pds-$bot" new-session -A -s "$bot" "cd '$brain' && exec claude $cont --remote-control '$bot'"
+    tmux -L "pds-$bot" "${fopt[@]}" new-session -A -s "$bot" "cd '$brain' && exec claude $cont --remote-control '$bot'"
 }
 
 # audit [run] — show the latest security sweep (run = force one now, root)

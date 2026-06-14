@@ -53,17 +53,11 @@ while :; do
       flags=""
     fi
     inner="cd '$brain' && exec claude --continue $flags $model --remote-control '$bot'"
-    tmux -L "$sock" new-session -d -s "$bot" "$inner"
-    # tmux options that a per-user ~/.tmux.conf would normally carry — but HOME
-    # is the brain here (export HOME="$brain" above), so tmux reads $brain/.tmux.conf
-    # (absent), never /home/<bot>/.tmux.conf. Set them explicitly so the behavior is
-    # HOME-independent and uniform across bots:
-    #  - mouse on: else the scroll wheel walks shell/prompt history, not the chat.
-    #  - set-titles on + #{pane_title}: forward Claude's pane title up to the terminal
-    #    (wezterm) as the tab name, so each attached bot is identifiable.
-    tmux -L "$sock" set -g mouse on 2>/dev/null || true
-    tmux -L "$sock" set -g set-titles on 2>/dev/null || true
-    tmux -L "$sock" set -g set-titles-string "#{pane_title}" 2>/dev/null || true
+    # Load the shared session tmux conf (mouse + tab-title) — HOME=brain here, so
+    # tmux won't read /home/<bot>/.tmux.conf. Guard on the file so a missing copy
+    # degrades to plain tmux rather than a failed `tmux -f`. See pds_tmux_conf.
+    conf="$(pds_tmux_conf)"; fopt=(); [ -f "$conf" ] && fopt=(-f "$conf")
+    tmux -L "$sock" "${fopt[@]}" new-session -d -s "$bot" "$inner"
   fi
   sleep 30
 done

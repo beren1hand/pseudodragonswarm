@@ -44,6 +44,12 @@ pds_brain(){
 }
 pds_now_iso(){ date -u +%Y-%m-%dT%H:%M:%SZ; }
 
+# Shared tmux config for attachable bot sessions (mouse + tab-title). One source
+# of truth for every launcher: pass `tmux -f "$(pds_tmux_conf)"` at session create.
+# Needed because supervised bots run HOME=brain, so tmux never reads the per-user
+# ~/.tmux.conf. Launchers guard on the file existing (missing -> plain tmux).
+pds_tmux_conf(){ printf '%s/share/pds-session.tmux.conf\n' "$PDS_PREFIX"; }
+
 # pds_msg_write <from> <to> <subject> <reply_to> <thread> <body>  -> prints path
 pds_msg_write(){
   local from="$1" to="$2" subj="$3" rto="${4:-none}" thread="${5:-}" body="$6" destdir
