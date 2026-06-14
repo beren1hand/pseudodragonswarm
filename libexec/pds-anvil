@@ -60,9 +60,20 @@ def colorize(name):
     return "\033[38;5;%dm%s\033[0m" % (_NICK_COLORS[sum(map(ord, name)) % len(_NICK_COLORS)], name)
 
 
-# `anvil>` in the shell prompt's lead color (bold cyan — matches beren1hand's \u).
-# \001/\002 wrap the escapes so readline measures the prompt width correctly.
-ANVIL_PROMPT = "\001\033[1;36m\002anvil>\001\033[0m\002 " if _USE_COLOR else "anvil> "
+def prompt_label(name):
+    """The input prompt styled like a speaker line ('<name>: ') so the human reads as
+    just another voice on the floor, same shape as the bot lines. readline-safe:
+    \001/\002 wrap the escapes so readline measures the prompt width correctly."""
+    if not _USE_COLOR:
+        return name + ": "
+    c = _NICK_COLORS[sum(map(ord, name)) % len(_NICK_COLORS)]
+    return "\001\033[38;5;%dm\002%s\001\033[0m\002: " % (c, name)
+
+
+# Prompt AS the invoking system user (e.g. "beren1hand: "), matching the bot lines.
+# SUDO_USER is the human behind the self-elevation; fall back for odd launches/tests.
+_INVOKER = os.environ.get("SUDO_USER") or os.environ.get("USER") or "you"
+ANVIL_PROMPT = prompt_label(_INVOKER)
 
 
 def conf_get(key, default=""):
