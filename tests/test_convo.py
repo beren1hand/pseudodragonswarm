@@ -25,6 +25,38 @@ class ParseOver(unittest.TestCase):
         self.assertEqual(convo.parse_over("a {OVER} b", ["a"]), ("a {OVER} b", None))
 
 
+class ParseTurn(unittest.TestCase):
+    M = ["a", "b", "c"]
+
+    def test_bare_over_not_done(self):
+        self.assertEqual(convo.parse_turn("done {OVER}", self.M), ("done", None, False))
+
+    def test_directed_over_not_done(self):
+        self.assertEqual(convo.parse_turn("x {OVER: b}", self.M), ("x", "b", False))
+
+    def test_over_and_out_is_done(self):
+        self.assertEqual(convo.parse_turn("said my piece {OVER_AND_OUT}", self.M),
+                         ("said my piece", None, True))
+
+    def test_over_and_out_directed_handoff(self):
+        self.assertEqual(convo.parse_turn("last word {OVER_AND_OUT: c}", self.M),
+                         ("last word", "c", True))
+
+    def test_over_and_out_case_insensitive(self):
+        content, nxt, done = convo.parse_turn("bye {over_and_out}", self.M)
+        self.assertTrue(done)
+        self.assertEqual(content, "bye")
+
+    def test_plain_over_is_not_out(self):
+        _, _, done = convo.parse_turn("yield {OVER}", self.M)
+        self.assertFalse(done)
+
+    def test_midline_out_not_terminator(self):
+        content, _, done = convo.parse_turn("a {OVER_AND_OUT} b", self.M)
+        self.assertFalse(done)
+        self.assertEqual(content, "a {OVER_AND_OUT} b")
+
+
 class ParseBudget(unittest.TestCase):
     def test_extracts_and_strips(self):
         self.assertEqual(convo.parse_budget("move gitea $3"), (3, "move gitea"))
@@ -88,6 +120,33 @@ class RunRound(unittest.TestCase):
         self.assertIn("a: hello", body)
         self.assertIn("b: world", body)
         self.assertNotIn("{OVER}", body)
+
+    def test_bow_out_drops_from_rotation(self):
+        # b bows out on turn 2 -> rotation becomes a,c for the rest of the budget (cap 6)
+        seen, _, _ = self._run(["a", "b", "c"],
+                               ["1 {OVER}", "2 {OVER_AND_OUT}", "3 {OVER}",
+                                "4 {OVER}", "5 {OVER}", "6 {OVER}"], laps=2)
+        self.assertEqual(seen, ["a", "b", "c", "a", "c", "a"])
+        self.assertNotIn("b", seen[2:])         # b never speaks again
+
+    def test_all_bow_out_ends_round_early(self):
+        # everyone bows out -> round stops at 3 turns, not the budget (cap would be 9)
+        seen, _, _ = self._run(["a", "b", "c"],
+                               ["x {OVER_AND_OUT}", "y {OVER_AND_OUT}", "z {OVER_AND_OUT}"], laps=3)
+        self.assertEqual(seen, ["a", "b", "c"])
+
+    def test_tag_readds_a_bowed_out_bot(self):
+        # b bows out (turn 2); c tags it back ({OVER: b}) on turn 3 -> b speaks again
+        seen, _, _ = self._run(["a", "b", "c"],
+                               ["1 {OVER}", "2 {OVER_AND_OUT}", "3 {OVER: b}",
+                                "4 {OVER}", "5 {OVER}", "6 {OVER}"], laps=2)
+        self.assertEqual(seen[:4], ["a", "b", "c", "b"])   # b re-added by the tag
+
+    def test_out_terminator_stripped_from_transcript(self):
+        _, _, transcript = self._run(["a"], ["all said {OVER_AND_OUT}"], laps=1)
+        body = "\n".join(transcript[1:])
+        self.assertIn("a: all said", body)
+        self.assertNotIn("OVER_AND_OUT", body)
 
     def test_custom_prompt_fn_used(self):
         captured = []

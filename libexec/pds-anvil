@@ -374,7 +374,9 @@ def main():
             head = ("[You (" + speaker + ") are at the Anvil with " + ", ".join(others)
                     + " and Steve. You are currently leashed but can still edit the todo board ("
                     + TODO_DIR + "). Reply to the messages below; end your turn with {OVER} to "
-                    "yield, or {OVER: name} to hand off to a specific artificer.]")
+                    "yield, {OVER: name} to hand off to a specific artificer, or {OVER_AND_OUT} "
+                    "when you've said all you have — you leave the round (not called again "
+                    "unless someone tags you).]")
             body = "\n".join(delta) if delta else "(no new messages — Steve addressed you; go ahead.)"
             return head + "\n" + body
 
@@ -387,12 +389,14 @@ def main():
                 sys.stdout.flush()
 
         def post(nick, text):
-            # Strip the {OVER} terminator from the human view; a directed handoff
-            # ({OVER: name}) becomes a trailing "@name" tag. parse_over uses the same
-            # rule that routes the turn, so the display matches who actually goes next.
-            content, nxt = convo.parse_over(text, restricted)
+            # Strip the terminator from the human view: {OVER: name} -> a trailing "@name"
+            # tag, {OVER_AND_OUT} -> a trailing "⏏" (bowed out of the rotation). parse_turn
+            # uses the same rule that routes the turn, so the display matches what happens.
+            content, nxt, done = convo.parse_turn(text, restricted)
             if nxt:
                 content = (content + "  @" + nxt).strip()
+            if done:
+                content = (content + "  ⏏").strip()
             log_turn("%s: %s" % (nick, content))          # durable transcript (plain, no color)
             line = "%s: %s" % (colorize(nick), content)
             if _USE_COLOR:
