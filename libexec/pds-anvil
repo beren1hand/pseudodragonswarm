@@ -213,10 +213,11 @@ def dispatch(spk, user_prompt):
 def turn_prompt(speaker, members, transcript):
     # Smart bots need only a light reminder up front, then the thread. Speakers are
     # already labelled in the transcript lines (Steve:, brontes:, ...).
-    return ("[At the Anvil with " + ", ".join(members) + " and Steve. You are " + speaker
-            + ". Reply to the thread below in 1-2 sentences, in character. You may add/edit "
-            "tasks on the shared board (" + TODO_DIR + "/{open,doing,done}). End with {OVER} "
-            "to yield, or {OVER: name} to hand off.]\n" + "\n".join(transcript))
+    others = [m for m in members if m != speaker]
+    return ("[You (" + speaker + ") are at the Anvil with " + ", ".join(others) + " and Steve. "
+            "You are currently leashed but can still edit the todo board (" + TODO_DIR + "). "
+            "Please remember to end your turn with {OVER} to yield, or {OVER: name} to hand "
+            "off to a specific artificer.]\n" + "\n".join(transcript))
 
 
 def main():
@@ -279,7 +280,13 @@ def main():
         print("a post runs 1 lap; add $N for N laps. Keep talking to continue. Ctrl-D to leave.\n")
 
         def post(nick, text):
-            print("%s: %s" % (colorize(nick), text), flush=True)
+            # Strip the {OVER} terminator from the human view; a directed handoff
+            # ({OVER: name}) becomes a trailing "@name" tag. parse_over uses the same
+            # rule that routes the turn, so the display matches who actually goes next.
+            content, nxt = convo.parse_over(text, restricted)
+            if nxt:
+                content = (content + "  @" + nxt).strip()
+            print("%s: %s" % (colorize(nick), content), flush=True)
 
         transcript = []
         first = True
