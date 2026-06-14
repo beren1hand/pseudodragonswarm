@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# test_registry.sh — registry (state/bots.tsv) invariants, with a focus on the
+# col5 "home" relocation field and the bug that re-created default-path brains.
+#
+# THE BUG (2026-06-14): pds_register_bot wrote col5 from "${5:-}", so any caller
+# that re-registered a bot WITHOUT passing the home (the idempotent new-bot
+# branch, re-scaffold, keytab sweeps) silently blanked the relocated home. That
+# pointed pds_brain back at the default brains/<name>, and the next keytab
+# distribute then mkdir'd a stray default-path .claude for every relocated bot.
+# Fix: pds_register_bot PRESERVES an existing col5 when arg5 is omitted.
+#
+# Pure-logic, no root. Sources the real lib/pdlib.sh against a temp swarm.
+set -uo pipefail
+SHTEST_NAME="registry"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(dirname "$HERE")"
+. "$HERE/shtest.sh"
+
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/pds-registry.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+
+export PDS_CONF="$TMP/pds.conf"
+export SWARM_ROOT="$TMP/srv"
+export USER_PREFIX=""
+mkdir -p "$SWARM_ROOT/state"
+
+# shellcheck source=/dev/null
+. "$REPO/lib/pdlib.sh"; pds_load_config
+
+col5(){ awk -F'\t' -v n="$1" '$1==n{print $5; exit}' "$(pds_registry)"; }
+
+# --- baseline: register a fresh bot (no home) -> default brain ---------------
+pds_register_bot hephaestus sysadmin hephaestus core
+assert_eq "fresh register leaves col5 empty" "" "$(col5 hephaestus)"
+assert_eq "pds_brain defaults to brains/<name>" \
+  "$SWARM_ROOT/brains/hephaestus" "$(pds_brain hephaestus)"
+
+# --- relocate (explicit home) -----------------------------------------------
+pds_set_bot_home hephaestus brains/sysadmins/hephaestus_artificer
+assert_eq "set_bot_home writes col5" \
+  "brains/sysadmins/hephaestus_artificer" "$(col5 hephaestus)"
+assert_eq "pds_brain follows col5 after relocate" \
+  "$SWARM_ROOT/brains/sysadmins/hephaestus_artificer" "$(pds_brain hephaestus)"
+
+# --- THE REGRESSION: re-register WITHOUT home must NOT un-relocate -----------
+pds_register_bot hephaestus sysadmin hephaestus core
+assert_eq "re-register (no arg5) PRESERVES relocated home" \
+  "brains/sysadmins/hephaestus_artificer" "$(col5 hephaestus)"
+assert_eq "pds_brain still resolves to relocated path after re-register" \
+  "$SWARM_ROOT/brains/sysadmins/hephaestus_artificer" "$(pds_brain hephaestus)"
+
+# --- explicit home still wins (intentional re-home) -------------------------
+pds_register_bot hephaestus sysadmin hephaestus core brains/elsewhere/heph
+assert_eq "explicit arg5 overrides existing home" \
+  "brains/elsewhere/heph" "$(col5 hephaestus)"
+
+# --- registry stays well-formed: exactly one row, 5 columns -----------------
+assert_eq "exactly one row for the bot" "1" \
+  "$(awk -F'\t' '$1=="hephaestus"' "$(pds_registry)" | wc -l | tr -d ' ')"
+assert_eq "row has 5 tab-separated columns" "5" \
+  "$(awk -F'\t' '$1=="hephaestus"{print NF; exit}' "$(pds_registry)")"
+
+# --- a second bot's home is untouched by the first's re-registration --------
+pds_register_bot jane assistant jane core brains/personal/jane_assistant
+pds_register_bot hephaestus sysadmin hephaestus core   # re-touch heph
+assert_eq "neighbor row preserved across re-register" \
+  "brains/personal/jane_assistant" "$(col5 jane)"
+
+finish

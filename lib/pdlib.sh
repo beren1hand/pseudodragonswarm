@@ -70,10 +70,17 @@ pds_msg_write(){
 # = the default brains/<name>. Set by `pds relocate-brain`; read by pds_brain.
 pds_registry(){ printf '%s/state/bots.tsv\n' "$SWARM_ROOT"; }
 pds_register_bot(){
-  local reg tmp; reg="$(pds_registry)"; mkdir -p "$(dirname "$reg")"; touch "$reg"
+  local reg tmp home; reg="$(pds_registry)"; mkdir -p "$(dirname "$reg")"; touch "$reg"
+  # Preserve an existing relocated home (col5) when the caller passes none, so
+  # re-registration (idempotent new-bot, re-scaffold, keytab sweeps) never
+  # silently un-relocates a bot — which would point pds_brain back at the default
+  # brains/<name> and spawn a stray default-path .claude on the next distribute.
+  # To CHANGE a home, pass arg5 explicitly or use pds_set_bot_home.
+  home="${5:-}"
+  [ -n "$home" ] || home="$(awk -F'\t' -v n="$1" '$1==n{print $5; exit}' "$reg" 2>/dev/null)"
   tmp="$(mktemp "$(dirname "$reg")/.bots.XXXXXX")"
   awk -F'\t' -v n="$1" '$1!=n' "$reg" > "$tmp" 2>/dev/null || true
-  printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-core}" "${5:-}" >> "$tmp"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-core}" "$home" >> "$tmp"
   chmod 0644 "$tmp"; mv -f "$tmp" "$reg"
 }
 # Set/replace a bot's home (col5). Leaves every other row byte-identical.
