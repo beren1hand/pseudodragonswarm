@@ -508,6 +508,22 @@ PY
   fi
   pds_set_bot_home "$name" "$newrel"
   echo "   6/6 restarting session"; pds_systemctl start "pds-remote@$name.service" 2>/dev/null || true
+  # Voice bots: claude re-chmods .claude on first start at the NEW encoded path,
+  # which collapses the nexus traverse-ACL's mask. Re-grant after it settles (the
+  # ACLs themselves rode the mv; only .claude's mask needs restoring). Loop until
+  # it sticks past claude's chmod. Only voice bots need this — anvil/session-ask
+  # for artificers runs as root and traverses regardless.
+  if [ -f "$SWARM_ROOT/state/voice.tsv" ] && awk -F'\t' -v n="$name" '$1==n{f=1} END{exit !f}' "$SWARM_ROOT/state/voice.tsv" 2>/dev/null; then
+    echo "       voice bot — restoring nexus capture ACLs (waiting for claude to settle)"
+    local i
+    for i in $(seq 1 12); do
+      setfacl -m u:nexus:--x "$new" "$new/.claude" 2>/dev/null || true
+      setfacl -R -m u:nexus:r-x "$new/.claude/projects" 2>/dev/null || true
+      setfacl -d -m u:nexus:r-x "$new/.claude/projects" 2>/dev/null || true
+      sudo -u nexus test -x "$new/.claude" 2>/dev/null && { echo "       nexus capture ACLs in place"; break; }
+      sleep 3
+    done
+  fi
   echo ">> done. pds_brain '$name' -> $(pds_brain "$name")"
   echo "   verify: pds attach $name   (confirm the conversation resumed)"
 }
