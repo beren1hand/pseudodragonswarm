@@ -56,7 +56,7 @@ def default_prompt(speaker, members, transcript):
 
 def run_round(topic, laps, members, dispatch, post, *,
               transcript=None, prompt_fn=default_prompt, pause=1.5, shuffle=True,
-              announce=True, label="forge", log=None, retry_markers=("(silence)",)):
+              announce=True, label="forge", log=None, retry_markers=("(silence)",), pre=None):
     """Run one budget-capped, {OVER}-driven conversation round.
 
     `dispatch(speaker, prompt) -> reply` reaches each bot; `post(nick, text)` emits
@@ -78,6 +78,8 @@ def run_round(topic, laps, members, dispatch, post, *,
     idx = 0
     for _ in range(laps * len(members)):
         spk = members[idx % len(members)]
+        if pre:
+            pre(spk)            # signal whose turn is in flight (e.g. show a "name: …" placeholder)
         prompt = prompt_fn(spk, members, transcript)
         reply = dispatch(spk, prompt)
         if not reply or reply.startswith("(forge:") or reply in retry_markers:

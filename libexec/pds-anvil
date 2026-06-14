@@ -59,6 +59,11 @@ def colorize(name):
     return "\033[38;5;%dm%s\033[0m" % (_NICK_COLORS[sum(map(ord, name)) % len(_NICK_COLORS)], name)
 
 
+# `anvil>` in the shell prompt's lead color (bold cyan — matches beren1hand's \u).
+# \001/\002 wrap the escapes so readline measures the prompt width correctly.
+ANVIL_PROMPT = "\001\033[1;36m\002anvil>\001\033[0m\002 " if _USE_COLOR else "anvil> "
+
+
 def conf_get(key, default=""):
     if os.path.exists(CONF):
         for line in open(CONF):
@@ -279,6 +284,14 @@ def main():
         print("\nseated (talk + todo only): %s" % ", ".join(restricted))
         print("a post runs 1 lap; add $N for N laps. Keep talking to continue. Ctrl-D to leave.\n")
 
+        def pre(nick):
+            # The moment a turn is dispatched, show "<name>: …" so it's clear who's
+            # thinking; post() overwrites the … with the reply when it lands. On a
+            # non-TTY there's no overwrite — post just prints the finished line.
+            if _USE_COLOR:
+                sys.stdout.write("%s: …" % colorize(nick))
+                sys.stdout.flush()
+
         def post(nick, text):
             # Strip the {OVER} terminator from the human view; a directed handoff
             # ({OVER: name}) becomes a trailing "@name" tag. parse_over uses the same
@@ -286,7 +299,12 @@ def main():
             content, nxt = convo.parse_over(text, restricted)
             if nxt:
                 content = (content + "  @" + nxt).strip()
-            print("%s: %s" % (colorize(nick), content), flush=True)
+            line = "%s: %s" % (colorize(nick), content)
+            if _USE_COLOR:
+                sys.stdout.write("\r\033[2K" + line + "\n")   # overwrite the "name: …" placeholder
+            else:
+                sys.stdout.write(line + "\n")
+            sys.stdout.flush()
 
         transcript = []
         first = True
@@ -300,7 +318,7 @@ def main():
             except Exception:
                 pass
             try:
-                line = input("anvil> ").strip()
+                line = input(ANVIL_PROMPT).strip()
             except (EOFError, KeyboardInterrupt):
                 break
             if not line:
@@ -321,7 +339,7 @@ def main():
             else:
                 transcript.append("(Steve keeps the floor — %d more lap(s).)" % laps)
             convo.run_round(topic, laps, restricted, dispatch, post,
-                            transcript=transcript, prompt_fn=turn_prompt,
+                            transcript=transcript, prompt_fn=turn_prompt, pre=pre,
                             pause=0, shuffle=False, announce=False, label="anvil", log=None)
             first = False
             print()   # blank line between rounds — no status chatter
