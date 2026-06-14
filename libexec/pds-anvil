@@ -241,6 +241,27 @@ def complete_token(text, names):
     return []
 
 
+def route_post(line, members):
+    """Resolve a human post into (speakers, laps, topic, first_bot). A bot mention
+    ANYWHERE in the line picks who goes FIRST:
+      - "@bot ..."        (no $N)  -> just that one bot, one turn
+      - "@bot ... $N"               -> round-robin of N laps, the tagged bot leading
+      - "... $N" / "..."  (no @)    -> normal round-robin (N laps, default 1)
+    An @mention that isn't a seat is ignored (treated as plain text), so prose can
+    name a non-seated bot without hijacking the turn. first_bot is the matched seat
+    or None (lets the caller label a bare-mention nudge in the transcript)."""
+    first_bot = next((m.group(1).lower() for m in re.finditer(r"@(\w+)", line)
+                      if m.group(1).lower() in members), None)
+    has_budget = re.search(r"\$\d+", line) is not None
+    laps, topic = convo.parse_budget(line, default=1)
+    if first_bot and not has_budget:
+        return [first_bot], 1, topic, first_bot                 # lone mention -> that bot only
+    if first_bot:
+        i = members.index(first_bot)
+        return members[i:] + members[:i], laps, topic, first_bot  # mention + $N -> round-robin, tagged first
+    return members, laps, topic, None                           # no mention -> normal round-robin
+
+
 def catchup(transcript, since, speaker):
     """What `speaker` hasn't seen since transcript index `since` — its OWN lines
     excluded (it knows what it said) — plus the new index to remember. This is the
@@ -308,7 +329,8 @@ def main():
                 raise RuntimeError("could not restrict %s — aborting for safety" % b)
 
         print("\nseated (talk + todo only): %s" % ", ".join(restricted))
-        print("a post runs 1 lap ($N for N laps); '@name ...' talks to one bot. Ctrl-D to leave.\n")
+        print("post = round-robin 1 lap ($N for N); '@name' anywhere makes that bot go first")
+        print("(alone = only them; with $N = they lead the round). Ctrl-D to leave.\n")
 
         # Per-bot read pointer into the shared transcript: each seat is fed only the
         # messages it HASN'T seen since it last spoke (its own lines excluded). So a
@@ -383,32 +405,21 @@ def main():
             if line == "/seated":
                 print("seated: %s" % ", ".join(restricted))
                 continue
-            # "@name ..." addresses ONE seat for a single turn; otherwise round-robin.
-            directed = None
-            mt = re.match(r"@([A-Za-z0-9_]+)\s*(.*)", line, re.S)
-            if mt:
-                cand = mt.group(1).lower()
-                if cand not in restricted:
-                    print("  @%s isn't seated (seated: %s)." % (mt.group(1), ", ".join(restricted)))
-                    continue
-                directed, line = cand, mt.group(2).strip()
-
-            laps, topic = convo.parse_budget(line, default=1)   # a bare post => 1 lap
-            if not directed and laps <= 0:
+            # A bot mention anywhere picks who goes first; "$N" makes it a round-robin.
+            members, rlaps, topic, first_bot = route_post(line, restricted)
+            if rlaps <= 0:
                 continue
 
-            if directed:
-                transcript.append(("Steve: @%s %s" % (directed, topic)).rstrip())  # keep the @tag so others catch up on the routing
-            elif topic:
-                transcript.append("Steve: " + topic)
+            if topic:
+                transcript.append("Steve: " + topic)            # topic keeps the @tag, so others catch up on the routing
+            elif first_bot:
+                transcript.append("Steve: @" + first_bot)        # bare mention -> a nudge to that bot
             elif first:
                 print("  open with a topic.")
                 continue
             else:
-                transcript.append("(Steve keeps the floor — %d more lap(s).)" % laps)
+                transcript.append("(Steve keeps the floor — %d more lap(s).)" % rlaps)
 
-            members = [directed] if directed else restricted
-            rlaps = 1 if directed else laps     # a directed @bot is one interaction
             convo.run_round(topic, rlaps, members, dispatch, post,
                             transcript=transcript, prompt_fn=turn_prompt, pre=pre,
                             pause=0, shuffle=False, announce=False, label="anvil", log=None)

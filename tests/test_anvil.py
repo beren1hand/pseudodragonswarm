@@ -130,5 +130,41 @@ class Complete(unittest.TestCase):
                          ["/exit", "/quit", "/seated"])
 
 
+class Route(unittest.TestCase):
+    SEATS = ["brontes", "steropes", "arges"]
+
+    def test_no_mention_round_robins_all(self):
+        m, l, t, fb = anvil.route_post("what's the plan", self.SEATS)
+        self.assertEqual(m, self.SEATS)
+        self.assertEqual((l, t, fb), (1, "what's the plan", None))
+
+    def test_budget_no_mention(self):
+        m, l, t, fb = anvil.route_post("go deeper $2", self.SEATS)
+        self.assertEqual((m, l, t, fb), (self.SEATS, 2, "go deeper", None))
+
+    def test_lone_mention_one_bot(self):
+        m, l, t, fb = anvil.route_post("@arges your take?", self.SEATS)
+        self.assertEqual((m, l, fb), (["arges"], 1, "arges"))
+
+    def test_mention_anywhere_one_bot(self):
+        m, l, t, fb = anvil.route_post("ok so @steropes what do you think", self.SEATS)
+        self.assertEqual((m, l, fb), (["steropes"], 1, "steropes"))
+
+    def test_mention_plus_budget_round_robin_tagged_first(self):
+        m, l, t, fb = anvil.route_post("@arges kick it off $1", self.SEATS)
+        self.assertEqual(m, ["arges", "brontes", "steropes"])   # rotated so arges leads
+        self.assertEqual((l, fb), (1, "arges"))
+
+    def test_mention_plus_budget_middle_seat(self):
+        m, l, t, fb = anvil.route_post("$3 starting with @steropes", self.SEATS)
+        self.assertEqual(m, ["steropes", "arges", "brontes"])
+        self.assertEqual((l, fb), (3, "steropes"))
+
+    def test_unseated_mention_is_ignored(self):
+        m, l, t, fb = anvil.route_post("we should ask @poppins later", self.SEATS)
+        self.assertEqual(m, self.SEATS)            # not a seat -> plain text, normal round-robin
+        self.assertEqual(fb, None)
+
+
 if __name__ == "__main__":
     unittest.main()
