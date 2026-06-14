@@ -33,8 +33,8 @@ Security.)
 
 - [ ] 3-2-1 is green first: Pool_4T mirror dir + Gitea remotes current; restic
       off-site if available. **Do not start without a restorable copy.**
-- [ ] Inventory what must survive: bot brains (`soul.md`/`directions.md`/palace
-      palaces), the shared wiki, RAG indexes + their source corpora, comms history,
+- [ ] Inventory what must survive: bot brains (`soul.md`/`directions.md`/mindmap
+      mindmaps), the shared wiki, RAG indexes + their source corpora, comms history,
       native-memory dirs, host-service configs (Caddy, voice, systemd, ZFS).
 - [ ] Snapshot the Lair (ZFS snapshot of the relevant datasets).
 - [ ] Note the **host-specific** pieces the framework install does NOT yet manage,
@@ -49,7 +49,7 @@ Security.)
 - [ ] Confirm: `pds doctor` green; a bot answers `pds say
       hephaestus "hello"`; the shared scaffold is at `/opt/pseudodragonswarm/share/
       CLAUDE.md`; each bot home has `CLAUDE.md` (with the scaffold `@import`) +
-      `palace/`.
+      `mindmap/`.
 
 ## Phase 2 — Migrate Lair data → VM (map old bands → FHS)
 
@@ -58,21 +58,21 @@ rsync, preserving content; **map paths, don't dump the old tree in raw:**
 | Lair (band)                                   | Framework (FHS)                                  |
 |-----------------------------------------------|--------------------------------------------------|
 | `00 Brains/<bot>/{soul,directions}.md`        | `/var/lib/pseudodragonswarm/brains/<bot>/` (canon)        |
-| `00 Brains/<bot>/00 MindMap/`                 | `/var/lib/pseudodragonswarm/brains/<bot>/palace/`     |
+| `00 Brains/<bot>/00 MindMap/`                 | `/var/lib/pseudodragonswarm/brains/<bot>/mindmap/`     |
 | `20 Reference/swarm/`                         | `/var/lib/pseudodragonswarm/reference/`                   |
 | `50 Databases/.../rag-indexes/`               | per-bot RAG index dir + `retrieve` hook          |
 | comms / bot-mail history                      | `/var/lib/pseudodragonswarm/comms/` + per-bot `archive/`  |
 | native-memory dirs (`~/.claude/.../memory`)   | each bot user's `~/.claude/.../memory`           |
 
 - [ ] For each migrated bot: re-stamp `CLAUDE.md` if absent (the framework's
-      `new-bot` does this), rename `00 MindMap` → `palace` (+ celebrations/, garden/), re-apply the
+      `new-bot` does this), rename `00 MindMap` → `mindmap` (+ celebrations/, garden/), re-apply the
       least-privilege perms (brain not group-writable; inbox `2770`).
 - [ ] Re-point each RAG bot's `retrieve` hook at its moved index.
 
 ## Phase 3 — Validate in the VM
 
 - [ ] Every bot starts headless and answers; remote-control reaches a bot.
-- [ ] Palaces present + readable; RAG retrieval returns grounded context.
+- [ ] Mindmaps present + readable; RAG retrieval returns grounded context.
 - [ ] Bot-mail flows end to end; Tron sweep runs.
 - [ ] Injection spot-check: a hostile inbox message does **not** change behavior;
       one bot cannot write another bot's `CLAUDE.md`/canon.
@@ -90,7 +90,7 @@ rsync, preserving content; **map paths, don't dump the old tree in raw:**
 
 ## Phase 5 — Pour the validated data back, VM → Lair
 
-- [ ] rsync the `migrated` VM's `/var/lib/pseudodragonswarm/` (brains incl. palaces,
+- [ ] rsync the `migrated` VM's `/var/lib/pseudodragonswarm/` (brains incl. mindmaps,
       reference, comms) onto the cleaned Lair host.
 - [ ] Re-auth (`auth --all` + codex device-auth); re-point voice/router at the
       live bots; re-apply per-bot permission profiles.
