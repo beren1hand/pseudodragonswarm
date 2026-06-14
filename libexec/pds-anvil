@@ -88,6 +88,24 @@ def conf_get(key, default=""):
 SWARM_ROOT = conf_get("SWARM_ROOT", "/var/lib/pseudodragonswarm")
 ANVIL_DIR = os.path.join(SWARM_ROOT, "state", "anvil")
 TODO_DIR = os.path.join(SWARM_ROOT, "comms", "todo")
+# Durable transcript — the in-room conversation is otherwise in-memory only (a power
+# cut / Ctrl-D loses it). Append-only, ISO-stamped, beside nexus.log.
+ANVIL_LOG = os.path.join(SWARM_ROOT, "comms", "transcripts", "anvil.log")
+
+
+def log_turn(line):
+    """Append one ISO-stamped line to the anvil transcript. Best-effort — never let
+    logging break the room. New file gets group rw (matches the comms convention)."""
+    try:
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        fresh = not os.path.exists(ANVIL_LOG)
+        os.makedirs(os.path.dirname(ANVIL_LOG), exist_ok=True)
+        with open(ANVIL_LOG, "a") as f:
+            f.write("%s %s\n" % (ts, line))
+        if fresh:
+            os.chmod(ANVIL_LOG, 0o664)
+    except Exception:
+        pass
 # The leash: read + talk + edit ONLY the shared todo board. Lives in ANVIL_DIR,
 # which is root-owned and NOT group-writable (2755) — so a seated bot can read its
 # own leash but cannot rewrite it. pds-remote-run points --settings here when the
@@ -342,6 +360,7 @@ def main():
         print("\nseated (talk + todo only): %s" % ", ".join(restricted))
         print("post = round-robin 1 lap ($N for N); '@name' anywhere makes that bot go first")
         print("(alone = only them; with $N = they lead the round). Ctrl-D to leave.\n")
+        log_turn("== anvil convened by %s — seated: %s ==" % (_INVOKER, ", ".join(restricted)))
 
         # Per-bot read pointer into the shared transcript: each seat is fed only the
         # messages it HASN'T seen since it last spoke (its own lines excluded). So a
@@ -374,6 +393,7 @@ def main():
             content, nxt = convo.parse_over(text, restricted)
             if nxt:
                 content = (content + "  @" + nxt).strip()
+            log_turn("%s: %s" % (nick, content))          # durable transcript (plain, no color)
             line = "%s: %s" % (colorize(nick), content)
             if _USE_COLOR:
                 sys.stdout.write("\r\033[2K" + line + "\n")   # overwrite the "name: …" placeholder
@@ -431,6 +451,7 @@ def main():
             else:
                 transcript.append("(Steve keeps the floor — %d more lap(s).)" % rlaps)
 
+            log_turn("%s: %s" % (_INVOKER, line))        # the human's turn, then the bots'
             convo.run_round(topic, rlaps, members, dispatch, post,
                             transcript=transcript, prompt_fn=turn_prompt, pre=pre,
                             pause=0, shuffle=False, announce=False, label="anvil", log=None)
@@ -438,6 +459,7 @@ def main():
             print()   # blank line between rounds — no status chatter
     finally:
         # --- always restore, even on crash/Ctrl-C ---
+        log_turn("== anvil closed ==")
         print("\nrestoring sessions...")
         for b in restricted:
             sys.stdout.write("  %s -> bypass ... " % b); sys.stdout.flush()
