@@ -27,7 +27,21 @@ pds_is_root(){ [ "$(id -u)" = 0 ]; }
 pds_need_root(){ pds_is_root || { echo "pds: '$1' needs root (run with sudo)" >&2; exit 1; }; }
 
 pds_user(){  printf '%s%s\n' "$USER_PREFIX" "$1"; }
-pds_brain(){ printf '%s/brains/%s\n' "$SWARM_ROOT" "$1"; }
+# A bot's brain (= its home dir). Default is brains/<name>, but the registry's
+# 5th column (home) can relocate it (e.g. brains/sysadmins/hephaestus_artificer)
+# so the filesystem can be human-legible while the Unix username stays bare. This
+# is the keystone: everything path-wired calls pds_brain, so relocation follows.
+pds_brain(){
+  local reg home; reg="$SWARM_ROOT/state/bots.tsv"
+  if [ -f "$reg" ]; then
+    home="$(awk -F'\t' -v n="$1" '$1==n{print $5; exit}' "$reg" 2>/dev/null)"
+    if [ -n "$home" ]; then
+      case "$home" in /*) printf '%s\n' "$home";; *) printf '%s/%s\n' "$SWARM_ROOT" "$home";; esac
+      return
+    fi
+  fi
+  printf '%s/brains/%s\n' "$SWARM_ROOT" "$1"
+}
 pds_now_iso(){ date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 # pds_msg_write <from> <to> <subject> <reply_to> <thread> <body>  -> prints path
@@ -51,13 +65,22 @@ pds_msg_write(){
   printf '%s\n' "$destdir/$fn"
 }
 
-# registry: name<TAB>role<TAB>user<TAB>plugin
+# registry: name<TAB>role<TAB>user<TAB>plugin<TAB>home
+# home (col5, optional): relative path under SWARM_ROOT to the bot's brain. Empty
+# = the default brains/<name>. Set by `pds relocate-brain`; read by pds_brain.
 pds_registry(){ printf '%s/state/bots.tsv\n' "$SWARM_ROOT"; }
 pds_register_bot(){
   local reg tmp; reg="$(pds_registry)"; mkdir -p "$(dirname "$reg")"; touch "$reg"
   tmp="$(mktemp "$(dirname "$reg")/.bots.XXXXXX")"
   awk -F'\t' -v n="$1" '$1!=n' "$reg" > "$tmp" 2>/dev/null || true
-  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-core}" >> "$tmp"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-core}" "${5:-}" >> "$tmp"
+  chmod 0644 "$tmp"; mv -f "$tmp" "$reg"
+}
+# Set/replace a bot's home (col5). Leaves every other row byte-identical.
+pds_set_bot_home(){
+  local reg tmp; reg="$(pds_registry)"; [ -f "$reg" ] || return 1
+  tmp="$(mktemp "$(dirname "$reg")/.bots.XXXXXX")"
+  awk -F'\t' -v OFS='\t' -v n="$1" -v h="$2" '$1==n{$5=h} {print}' "$reg" > "$tmp"
   chmod 0644 "$tmp"; mv -f "$tmp" "$reg"
 }
 pds_bots(){ local reg; reg="$(pds_registry)"; [ -f "$reg" ] && cut -f1 "$reg" | sed '/^$/d' || true; }

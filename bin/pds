@@ -453,6 +453,65 @@ cmd_attach(){
   exec sudo -n -u "$user" tmux -L "$sock" attach -t "$bot"
 }
 
+# ---------------------------------------------------------------- relocate-brain
+# Move a bot's brain (home dir) to a new path under brains/ — e.g. for a
+# human-legible layout (brains/sysadmins/hephaestus_artificer) while the Unix
+# username stays bare. Same filesystem => instant rename. Handles the whole
+# cascade: move dir, re-home the encoded session-jsonl dir (so --continue keeps
+# history), rewrite .claude.json's project key, best-effort usermod, and record
+# the new path in the registry (col5) so pds_brain + everything path-wired follow.
+# The bot's session is briefly stopped and restarted. Do NOT relocate the brain
+# you're currently running in (you'd move your own session out from under you).
+cmd_relocate_brain(){
+  pds_need_root "relocate-brain"
+  local name="${1:?usage: relocate-brain <bot> <new-rel-path> [--dry-run]}"
+  local newrel="${2:?need new path, e.g. brains/personal/${1}_assistant}"
+  local dry=0; [ "${3:-}" = --dry-run ] && dry=1
+  pds_bot_known "$name" || die "unknown bot '$name' (see: pds bots)"
+  case "$newrel" in brains/*/*) :;; *) die "new path must look like brains/<group>/<dir> (e.g. brains/personal/${name}_assistant)";; esac
+  local user old new oldenc newenc
+  user="$(awk -F'\t' -v n="$name" '$1==n{print $3; exit}' "$(pds_registry)")"; [ -n "$user" ] || user="$(pds_user "$name")"
+  old="$(pds_brain "$name")"; new="$SWARM_ROOT/$newrel"
+  [ -d "$old" ] || die "current brain not found: $old"
+  [ -e "$new" ] && die "destination already exists: $new"
+  oldenc="$(printf '%s' "$old" | sed 's#[/_ ]#-#g')"
+  newenc="$(printf '%s' "$new" | sed 's#[/_ ]#-#g')"
+  echo ">> relocate '$name'  (user=$user)"
+  echo "     brain : $old"
+  echo "          -> $new"
+  echo "     jsonl : $oldenc -> $newenc"
+  if [ "$dry" = 1 ]; then echo "   (dry-run — no changes made)"; return 0; fi
+
+  echo "   1/6 stopping session"; pds_systemctl stop "pds-remote@$name.service" 2>/dev/null || true; sleep 1
+  echo "   2/6 moving brain"
+  mkdir -p "$(dirname "$new")"; chgrp "$GROUP" "$(dirname "$new")" 2>/dev/null || true; chmod 2755 "$(dirname "$new")" 2>/dev/null || true
+  mv "$old" "$new"
+  echo "   3/6 re-homing session jsonl dir"
+  local pjroot="$new/.claude/projects"
+  [ -d "$pjroot/$oldenc" ] && [ ! -e "$pjroot/$newenc" ] && mv "$pjroot/$oldenc" "$pjroot/$newenc"
+  echo "   4/6 rewriting .claude.json project key"
+  local cj="$new/.claude/.claude.json"
+  [ -f "$cj" ] && python3 - "$cj" "$old" "$new" <<'PY' || true
+import json,sys
+p,old,new=sys.argv[1:4]
+try: d=json.load(open(p))
+except Exception: sys.exit(0)
+pr=d.get("projects",{})
+if isinstance(pr,dict) and old in pr: pr[new]=pr.pop(old); d["projects"]=pr; json.dump(d,open(p,"w"),indent=2)
+PY
+  echo "   5/6 passwd home + registry"
+  local cur_home; cur_home="$(getent passwd "$user" | cut -d: -f6)"
+  if [ "$cur_home" = "$old" ]; then
+    usermod -d "$new" "$user" 2>/dev/null && echo "       usermod -d $new $user" || echo "       (usermod failed; HOME is set by the service)"
+  else
+    echo "       passwd home for $user is $cur_home — left as-is (service sets HOME)"
+  fi
+  pds_set_bot_home "$name" "$newrel"
+  echo "   6/6 restarting session"; pds_systemctl start "pds-remote@$name.service" 2>/dev/null || true
+  echo ">> done. pds_brain '$name' -> $(pds_brain "$name")"
+  echo "   verify: pds attach $name   (confirm the conversation resumed)"
+}
+
 # ---------------------------------------------------------------- msg (bot-mail)
 cmd_msg(){
   local from="" to="" subj="" body=""
@@ -862,6 +921,7 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   start|stop|restart|status [name|--all]
   say <bot> "message"       send a message and print the reply
   attach <bot>              open a bot's live session at your terminal (detach: Ctrl-b d)
+  relocate-brain <bot> <brains/group/dir> [--dry-run]   move a bot's brain (legible layout; username unchanged)
   msg --from X --to Y [--subject S] "body"   bot-to-bot mail
   inbox <bot> [--read]      list/read a bot's inbox
   bots                      list bots + service state
@@ -934,6 +994,7 @@ case "$cmd" in
   status) cmd_bots;;
   say) cmd_say "$@";;
   attach) cmd_attach "$@";;
+  relocate-brain) cmd_relocate_brain "$@";;
   msg) cmd_msg "$@";;
   inbox) cmd_inbox "$@";;
   bots) cmd_bots;;

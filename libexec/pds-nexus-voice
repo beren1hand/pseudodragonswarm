@@ -138,6 +138,19 @@ def encode_cwd(path: str) -> str:
     return re.sub(r"[/_ ]", "-", path)
 
 
+def registry_brain(name: str) -> Path:
+    """A bot's brain dir — registry col5 (home) if set, else brains/<name>.
+    Mirrors pds_brain() so a relocated brain (e.g. brains/sysadmins/<b>_artificer)
+    is found here too."""
+    if BOTS_TSV.exists():
+        for line in BOTS_TSV.read_text().splitlines():
+            p = line.split("\t")
+            if p and p[0] == name and len(p) > 4 and p[4].strip():
+                home = p[4].strip()
+                return Path(home) if home.startswith("/") else SWARM_ROOT / home
+    return SWARM_ROOT / "brains" / name
+
+
 # ---------------------------------------------------------------------------
 # Bot — runtime state. Routing fields DERIVED from v2 convention.
 # ---------------------------------------------------------------------------
@@ -150,7 +163,7 @@ class Bot:
         self.tmux_socket = f"pds-{name}"
         self.tmux_session = name
         self.tmux_pane = f"{name}:0.0"
-        brain = SWARM_ROOT / "brains" / name
+        brain = registry_brain(name)
         self.project_dir = brain / ".claude" / "projects" / encode_cwd(str(brain))
         self.jsonl_pos_path = STATE_DIR / f"{name}-jsonl-pos"
         # live tail state
