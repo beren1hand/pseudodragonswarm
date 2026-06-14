@@ -34,6 +34,7 @@ import json
 import os
 import subprocess
 import sys
+import termios
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
@@ -43,6 +44,19 @@ CONF = os.environ.get("PDS_CONF", "/etc/pseudodragonswarm/pds.conf")
 SESSION_ASK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "pds-session-ask")
 ASK_TIMEOUT = int(os.environ.get("PDS_ANVIL_TIMEOUT", "300"))
 MODE_WAIT = int(os.environ.get("PDS_ANVIL_MODE_WAIT", "120"))  # seconds to confirm a mode after restart (a long session's --continue resume can be slow)
+
+
+# One stable 256-color per speaker NAME (name only; the message text stays default
+# white). Distinct hues so a 3-4 seat table reads at a glance; a hash collision is
+# merely cosmetic. Disabled when stdout isn't a TTY (piped/non-interactive).
+_NICK_COLORS = (39, 203, 154, 214, 141, 220, 81)  # cyan, salmon, green, orange, purple, yellow, sky
+_USE_COLOR = sys.stdout.isatty()
+
+
+def colorize(name):
+    if not _USE_COLOR:
+        return name
+    return "\033[38;5;%dm%s\033[0m" % (_NICK_COLORS[sum(map(ord, name)) % len(_NICK_COLORS)], name)
 
 
 def conf_get(key, default=""):
@@ -197,15 +211,12 @@ def dispatch(spk, user_prompt):
 
 
 def turn_prompt(speaker, members, transcript):
-    return ("[anvil] " + "\n".join(transcript) + "\n\n(You are " + speaker + ", an artificer "
-            "at this round-table with Steve PRESENT, among " + ", ".join(members) + ". You are "
-            "LEASHED: you can read, talk, and edit the shared todo board at " + TODO_DIR + " "
-            "(tasks live in open/, doing/, done/ — one short-name file each, details inside) — "
-            "but nothing else (no shell, no other edits). The point of this room is to create "
-            "and assign tasks together: when you and the others agree on work, WRITE it as a "
-            "task file in open/ with an `owner:` field. Anything beyond the board, only Steve "
-            "authorizes. Reply in 1-2 short sentences, in character. End with {OVER} to yield, "
-            "or {OVER: <name>} to hand off.)")
+    # Smart bots need only a light reminder up front, then the thread. Speakers are
+    # already labelled in the transcript lines (Steve:, brontes:, ...).
+    return ("[At the Anvil with " + ", ".join(members) + " and Steve. You are " + speaker
+            + ". Reply to the thread below in 1-2 sentences, in character. You may add/edit "
+            "tasks on the shared board (" + TODO_DIR + "/{open,doing,done}). End with {OVER} "
+            "to yield, or {OVER: name} to hand off.]\n" + "\n".join(transcript))
 
 
 def main():
@@ -268,11 +279,19 @@ def main():
         print("a post runs 1 lap; add $N for N laps. Keep talking to continue. Ctrl-D to leave.\n")
 
         def post(nick, text):
-            print("  %s: %s" % (nick, text), flush=True)
+            print("%s: %s" % (colorize(nick), text), flush=True)
 
         transcript = []
         first = True
         while True:
+            # Drop type-ahead accumulated during the round (scroll-wheel escape
+            # sequences, stray keys) so they don't dump into the prompt. We don't
+            # support scrollback here — just keep the noise out of the floor.
+            try:
+                if sys.stdin.isatty():
+                    termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+            except Exception:
+                pass
             try:
                 line = input("anvil> ").strip()
             except (EOFError, KeyboardInterrupt):
@@ -296,10 +315,9 @@ def main():
                 transcript.append("(Steve keeps the floor — %d more lap(s).)" % laps)
             convo.run_round(topic, laps, restricted, dispatch, post,
                             transcript=transcript, prompt_fn=turn_prompt,
-                            pause=0, shuffle=False, announce=False, label="anvil",
-                            log=lambda m: print("[anvil] " + m, file=sys.stderr, flush=True))
+                            pause=0, shuffle=False, announce=False, label="anvil", log=None)
             first = False
-            print("[anvil] floor is yours.\n")
+            print()   # blank line between rounds — no status chatter
     finally:
         # --- always restore, even on crash/Ctrl-C ---
         print("\nrestoring sessions...")
