@@ -1087,13 +1087,17 @@ cmd_freedom(){
 # Needs the claude engine + a one-time shared login (pds auth <bot>).
 cmd_remote(){
   pds_need_root remote
-  local bot="${1:-}"; [ -n "$bot" ] || die "usage: remote <bot> [--continue|--resume <id>]   (live Claude session, reachable in the Claude app)"
+  local bot="${1:-}"; [ -n "$bot" ] || die "usage: remote <bot> [--project <proj>] [--continue|--resume <id>]   (live Claude session, reachable in the Claude app)"
   shift || true
   # continuous bots resume their prior session; --continue picks up the latest, --resume a specific one.
-  local cont=""
+  # --project <proj>: launch this persona as an INSTANCE on a project — HOME stays the persona
+  # mind, cwd becomes the project desk (see persona-instance-model). The desk must already exist
+  # (pds spawn). Per-project conversation isolation is free: --continue keys to the desk (cwd).
+  local cont="" proj=""
   while [ $# -gt 0 ]; do case "$1" in
     --continue|-c) cont="--continue"; shift;;
     --resume) cont="--resume ${2:-}"; shift 2;;
+    --project|-p) proj="${2:-}"; shift 2;;
     *) shift;; esac
   done
   pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
@@ -1103,6 +1107,16 @@ cmd_remote(){
   brain="$(pds_brain "$bot")"
   if [ "$user" = "$(pds_user "$bot")" ]; then home="$brain"; ccd="$brain/.claude"; else home="$SWARM_ROOT/.shared/$user"; ccd="$home/.claude"; fi
   [ -d "$ccd" ] || die "bot '$bot' isn't authenticated yet — run:  sudo pds auth $bot"
+  # Instance mode (--project): cwd becomes the project DESK and the name becomes persona@project,
+  # but HOME stays the persona mind (canon/mindmap/memory/cred). The desk — with its own CLAUDE.md
+  # (@imports the mind's canon) + .mcp.json (project reading-list) — is created by `pds spawn`.
+  local workdir="$brain" iname="$bot" desk=""
+  if [ -n "$proj" ]; then
+    case "$proj" in *[!a-z0-9_-]*|-*|"") die "project must be lowercase [a-z0-9_-]: '$proj'";; esac
+    desk="$(pds_desk "$bot" "$proj")"
+    [ -d "$desk" ] || die "no desk for '$bot' on project '$proj' — run:  sudo pds spawn $bot --project $proj"
+    workdir="$desk"; iname="$bot@$proj"
+  fi
   # Persona loads natively from the bot's CLAUDE.md (shared scaffold @import + canon).
   # Ensure it exists for bots scaffolded before this became the default; never
   # overwrite an existing one (that would be a write into prompt-embedded state).
@@ -1111,12 +1125,13 @@ cmd_remote(){
     chown "$user:$GROUP" "$brain/CLAUDE.md" 2>/dev/null || true
     chmod 0644 "$brain/CLAUDE.md" 2>/dev/null || true
   fi
-  # Idempotent: ensure onboarding + brain-trust are pre-accepted (covers bots scaffolded
-  # before this was the default), so the session doesn't stall on the welcome/trust dialog.
-  python3 "$PDS_PREFIX/libexec/pds-seed-claude-onboarding" "$ccd/.claude.json" "$brain" 2>/dev/null || true
+  # Idempotent: ensure onboarding + trust pre-accepted for the WORKDIR (cwd) — the desk for an
+  # instance, the brain for a singleton — so the session doesn't stall on the welcome/trust dialog.
+  python3 "$PDS_PREFIX/libexec/pds-seed-claude-onboarding" "$ccd/.claude.json" "$workdir" 2>/dev/null || true
   chown "$user:$GROUP" "$ccd/.claude.json" 2>/dev/null || true
-  echo ">> '$bot' is going live as a Claude remote-control session."
-  echo "   • reach it in your Claude app (claude.ai/code), bot name: $bot"
+  echo ">> '$iname' is going live as a Claude remote-control session."
+  [ -n "$proj" ] && echo "   • instance: persona '$bot' on project '$proj' (mind: $brain, desk: $desk)"
+  echo "   • reach it in your Claude app (claude.ai/code), bot name: $iname"
   echo "   • detach & leave it running: Ctrl-b then d    • stop: type 'exit'"
   # Same shared tmux conf (mouse + tab-title) as the supervisor, guarded on the
   # file (missing -> plain tmux, not a failed launch). World-readable in the bundle.
@@ -1126,6 +1141,9 @@ cmd_remote(){
   # launches never diverge — the bug where `pds attach hephaestus` dropped the sysadmin
   # bypass flag. An explicit --continue/--resume arg overrides only the session part.
   local flags; flags="$(pds_launch_flags "$bot")"
+  # An instance resumes ITS project's conversation: --continue keys to the desk (cwd), so each
+  # paper is its own thread. Persona perms/model still come from the resolver above.
+  if [ -n "$proj" ] && [ -z "$cont" ]; then cont="--continue"; fi
   if [ -n "$cont" ]; then
     flags="$(printf '%s' "$flags" | sed -E 's/(^| )(--continue|--resume [^ ]+)//g')"
     flags="$cont${flags:+ $flags}"
@@ -1135,7 +1153,81 @@ cmd_remote(){
   # (pds-remote-run) sets the same. This is what forced an on-demand interactive bot
   # (e.g. Sangha) to need a bespoke launcher; with this, `pds remote <bot>` just works.
   exec sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" SHELL=/bin/bash \
-    tmux -L "pds-$bot" "${fopt[@]}" new-session -A -s "$bot" "cd '$brain' && exec claude $flags --remote-control '$bot'"
+    tmux -L "pds-$bot" "${fopt[@]}" new-session -A -s "$iname" "cd '$workdir' && exec claude $flags --remote-control '$iname'"
+}
+
+# spawn <persona> --project <proj> [--with p2,p3] — instantiate a persona on a project (a "desk").
+# The persona's MIND (brains/) is shared across all its instances; the desk is its project-local
+# RW workspace. The persona's one Unix user / one login is reused (NO new user, NO new registry
+# row). A project gets a `proj-<proj>` group on its SHARED files (drafts/notes/sources) so a team
+# of personas can collaborate; each persona's own desk stays private. See persona-instance-model.
+cmd_spawn(){
+  pds_need_root spawn
+  local persona="${1:-}" proj="" extra=""
+  shift || true
+  while [ $# -gt 0 ]; do case "$1" in
+    --project|-p) proj="${2:-}"; shift 2;;
+    --with)       extra="${2:-}"; shift 2;;   # additional personas sharing this project (a team)
+    *) shift;; esac
+  done
+  [ -n "$persona" ] && [ -n "$proj" ] || die "usage: spawn <persona> --project <proj> [--with p2,p3]"
+  case "$proj" in *[!a-z0-9_-]*|-*|"") die "project must be lowercase [a-z0-9_-]: '$proj'";; esac
+
+  local pgroup="proj-$proj" projroot="$SWARM_ROOT/projects/$proj"
+  local -a personas=("$persona") _extra=(); local p
+  IFS=',' read -r -a _extra <<<"$extra"; for p in "${_extra[@]}"; do [ -n "$p" ] && personas+=("$p"); done
+  for p in "${personas[@]}"; do pds_bot_known "$p" || die "unknown persona '$p' — create it: pds new-bot $p"; done
+
+  # 1) project group + shared project tree (collaborative: setgid so new files inherit the group, g+rwX)
+  getent group "$pgroup" >/dev/null 2>&1 || groupadd "$pgroup"
+  mkdir -p "$projroot"/{drafts,notes,sources} "$projroot/.bots"
+  chgrp "$pgroup" "$projroot" "$projroot"/{drafts,notes,sources} "$projroot/.bots"
+  chmod 2770 "$projroot" "$projroot"/{drafts,notes,sources} "$projroot/.bots"
+
+  # 2) per-persona desk (PRIVATE to the persona) + its launch artifacts
+  for p in "${personas[@]}"; do
+    local puser pmind desk
+    puser="$(awk -F'\t' -v n="$p" '$1==n{print $3; exit}' "$(pds_registry)")"; puser="${puser:-$(pds_user "$p")}"
+    pmind="$(pds_brain "$p")"
+    desk="$(pds_desk "$p" "$proj")"
+    usermod -aG "$pgroup" "$puser" 2>/dev/null || true     # team membership on the shared files
+    mkdir -p "$desk/work" "$desk/inbox"
+    # The desk's CLAUDE.md @imports the shared scaffold + the persona's canon (ABSOLUTE paths —
+    # cwd is the desk, not the mind) + a project briefing. Project SOURCES are NOT imported here
+    # (untrusted data stays out of the embedded instructions; the bot reads them via tools).
+    if [ ! -f "$desk/CLAUDE.md" ]; then
+      cat > "$desk/CLAUDE.md" <<EOF
+# $(cap "$p") — on project '$proj'
+
+@$PDS_PREFIX/share/CLAUDE.md
+@$pmind/identity.md
+@$pmind/soul.md
+@$pmind/directions.md
+
+## This desk (project: $proj)
+You are $(cap "$p"), instanced on the **$proj** project. Your shared mind — canon, mindmap,
+memory — lives in your home and is shared across all your project instances; deepen it only with
+durable, provenance-tagged insight. THIS directory is your private RW workspace for $proj: keep
+drafts, notes, and ephemera here. Shared team files are in ../../{drafts,notes,sources}. The
+corpus stays read-only via the gateway.
+
+@./briefing.md
+EOF
+    fi
+    [ -f "$desk/briefing.md" ] || printf '# Briefing — %s on %s\n\n(The project, the task, the framing — Steve or the persona fills this in.)\n' "$(cap "$p")" "$proj" > "$desk/briefing.md"
+    # desk .mcp.json: project MCP loads from cwd, so replicate the persona's corpus reading-list
+    # here (the mind's .mcp.json isn't on the cwd path). settings.json (readonly/allow-corpus/
+    # deny-cloud) loads from the mind via HOME=mind, so it governs the instance — no copy needed.
+    [ -f "$pmind/.mcp.json" ] && [ ! -f "$desk/.mcp.json" ] && cp "$pmind/.mcp.json" "$desk/.mcp.json"
+    [ -f "$desk/instance.conf" ] || printf 'PROJECT=%s\nPERSONA=%s\nCONTINUE=1\n' "$proj" "$p" > "$desk/instance.conf"
+    # the desk is the persona's: owner = persona, group = the project group so 2750 gives
+    # TEAMMATES read-not-write (transparency) while only the persona writes. (proj-<proj> exists.)
+    chown -R "$puser:$pgroup" "$desk"; chmod 2750 "$desk"
+    echo ">> desk: $desk"
+  done
+
+  echo ">> spawned $persona on '$proj'. open it:  pds attach $persona --project $proj"
+  [ -n "$extra" ] && echo ">> team project: group '$pgroup' shares drafts/notes/sources; each desk stays private (2750)."
 }
 
 # audit [run] — show the latest security sweep (run = force one now, root)
@@ -1272,6 +1364,7 @@ case "$cmd" in
   migrate) exec bash "$PDS_PREFIX/libexec/pds-migrate" "$@";;
   freedom) cmd_freedom "$@";;
   remote) cmd_remote "$@";;
+  spawn) cmd_spawn "$@";;
   audit) cmd_audit "$@";;
   plugin) cmd_plugin "$@";;
   doctor) cmd_doctor;;

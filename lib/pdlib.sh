@@ -103,6 +103,12 @@ pds_bot_known(){ local b; for b in $(pds_bots); do [ "$b" = "$1" ] && return 0; 
 # read one KEY=VALUE from a bot's engine.conf-style file (trailing # comment + ws trimmed).
 pds_conf_get(){ awk -F= -v k="$2" '$1==k{sub(/^[^=]*=/,"");sub(/[[:space:]]*#.*$/,"");gsub(/^[[:space:]]+|[[:space:]]+$/,"");print;exit}' "$1" 2>/dev/null; }
 
+# pds_desk <persona> <project> — the INSTANCE DESK: a persona's RW workspace ON one project.
+# The shared mind stays in the persona's home (pds_brain — canon/mindmap/memory/cred); the desk
+# is the project-local cwd. A persona instanced on a project = its user pointed here. See
+# persona-instance-model. (No new Unix user — instances reuse the persona's one login.)
+pds_desk(){ printf '%s/projects/%s/.bots/%s\n' "${SWARM_ROOT%/}" "$2" "$1"; }
+
 # pds_launch_flags <bot> — the SINGLE source of truth for a Claude bot's launch flags,
 # used by BOTH launch paths (the supervisor pds-remote-run AND on-demand cmd_remote/attach)
 # so they can never diverge. Reads per-bot "default state" from <brain>/engine.conf:
