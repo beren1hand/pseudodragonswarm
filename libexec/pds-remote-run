@@ -41,7 +41,16 @@ while :; do
     flags="$(pds_safe_continue "$flags" "$brain/.claude" "$brain")"
     # Durable error log (see cmd_remote): tee stderr so a crash survives the pane dying.
     mkdir -p "$brain/.logs" 2>/dev/null
-    inner="cd '$brain' && exec claude $flags --remote-control '$bot' 2> >(tee -a '$brain/.logs/$bot.log' >&2)"
+    log="$brain/.logs/$bot.log"
+    # RESUME FALLBACK (see cmd_remote, the chalmers bug): --continue --remote-control can't resume a
+    # cleanly-ended session ("No deferred tool marker") and would crash-loop here every 30s. Try the
+    # resume; on any nonzero exit relaunch fresh so a supervised bot self-heals instead of dying.
+    fresh="$(printf '%s' "$flags" | sed -E 's/(^| )(--continue|--resume [^ ]+)//g; s/  +/ /g; s/^ +| +$//g')"
+    if [ "$flags" != "$fresh" ]; then
+      inner="cd '$brain' && { claude $flags --remote-control '$bot' 2> >(tee -a '$log' >&2); rc=\$?; [ \$rc -eq 0 ] || { echo \"[pds] resume failed (rc=\$rc) — fresh session\" | tee -a '$log' >&2; exec claude $fresh --remote-control '$bot' 2> >(tee -a '$log' >&2); }; }"
+    else
+      inner="cd '$brain' && exec claude $flags --remote-control '$bot' 2> >(tee -a '$log' >&2)"
+    fi
     # Load the shared session tmux conf (mouse + tab-title) — HOME=brain here, so
     # tmux won't read /home/<bot>/.tmux.conf. Guard on the file so a missing copy
     # degrades to plain tmux rather than a failed `tmux -f`. See pds_tmux_conf.
