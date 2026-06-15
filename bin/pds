@@ -1484,7 +1484,16 @@ case "$cmd" in
   msg) cmd_msg "$@";;
   inbox) cmd_inbox "$@";;
   bots) cmd_bots;;
-  auth) case "${1:-}" in --all|--redistribute|--from|--from-host|--import) cmd_auth_all "$@";; *) cmd_auth "$@";; esac;;
+  auth)
+    # The keytab (shared-cred) model is RETIRED — it fanned ONE rotating refresh token to all
+    # bots, so any run blasted every bot's per-bot login (it happened: arges ran `auth --all`
+    # 2026-06-15 and wiped the fleet). These modes are DISABLED so it can't recur. Per-bot
+    # `pds auth <bot>` (each bot its OWN login) is the only path; `pds authall` is the checker.
+    case "${1:-}" in
+      --all|--redistribute|--from|--from-host|--import)
+        die "keytab auth is RETIRED (it blasts every bot's login). Use per-bot:  pds auth <bot>   ·  check the fleet:  pds authall";;
+      *) cmd_auth "$@";;
+    esac;;
   authall) cmd_authall "$@";;
   auth-status) cmd_auth_status;;
   telegram) cmd_telegram "$@";;
