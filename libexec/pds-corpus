@@ -86,13 +86,36 @@ def fuse(per_leaf_hits, top_k):
     return merged[:top_k]
 
 
-def ollama_embed(text):
-    import urllib.request
+def ollama_embed(text, _attempts=4):
+    """Embed one query via Ollama bge-m3, with a short retry on transient failure.
+
+    bge-m3 (F16) intermittently emits NaN in an embedding; Ollama can't JSON-encode it
+    and returns HTTP 500 ("failed to encode response: json: unsupported value: NaN").
+    It's nondeterministic — the SAME text succeeds on a re-request — so a few retries
+    clear it (the ingest path already retries; the query path used to not, so a single
+    NaN surfaced to the bot as a 500). We also reject any NaN/inf vector that returns
+    as a 200, so a poisoned embedding never reaches Chroma."""
+    import urllib.request, urllib.error, math, time
     body = json.dumps({"model": EMBED_MODEL, "input": [text]}).encode()
-    req = urllib.request.Request(OLLAMA_HOST.rstrip("/") + "/api/embed",
-                                 data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        return json.loads(r.read())["embeddings"][0]
+    last = "unknown"
+    for i in range(_attempts):
+        req = urllib.request.Request(OLLAMA_HOST.rstrip("/") + "/api/embed",
+                                     data=body, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                vec = json.loads(r.read())["embeddings"][0]
+            if vec and all(math.isfinite(x) for x in vec):
+                return vec
+            last = "NaN/inf in embedding"
+        except urllib.error.HTTPError as e:
+            last = f"HTTP {e.code}"
+            if e.code != 500:          # 500 is the transient NaN; other codes won't self-heal
+                raise
+        except urllib.error.URLError as e:
+            last = str(e)
+        if i < _attempts - 1:
+            time.sleep(0.25 * (i + 1))
+    raise RuntimeError(f"ollama embed failed after {_attempts} attempts ({last})")
 
 
 def query(name, qtext, top_k, reg):
