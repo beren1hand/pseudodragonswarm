@@ -4,6 +4,8 @@ proven live; here we cover the pure logic. stdlib unittest only.
 """
 import os
 import tempfile
+import threading
+import time
 import unittest
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -183,6 +185,75 @@ class PromptLabel(unittest.TestCase):
             self.assertTrue(p.endswith("\002: "))      # ends with the visible ": "
         finally:
             anvil._USE_COLOR = anvil.sys.stdout.isatty()
+
+
+class Firey(unittest.TestCase):
+    """The firey anvil's async model: PARALLEL across bots, SERIAL within a bot (next task waits
+    for the prior to report {OVER}), budget caps spend. Mirrors run_firey's worker+queue+budget
+    (same pattern the forge tests use) so the concurrency invariants are pinned without a TTY."""
+
+    def test_firey_prompt_full_power_and_over(self):
+        p = anvil.firey_prompt("brontes", ["hephaestus", "brontes"], [], "do X")
+        self.assertIn("FULL POWER", p)
+        self.assertIn("{OVER}", p)          # the readiness signal is taught
+        self.assertIn("do X", p)
+        self.assertIn("hephaestus", p)      # names the teammates
+
+    def _run_workers(self, seats, tasks_per_bot, budget_n, dispatch_secs=0.15):
+        import queue as Q
+        queues = {b: Q.Queue() for b in seats}
+        budget = {"n": budget_n}
+        windows = []            # (bot, start, end) for each dispatch that actually ran
+        lock, stop = threading.Lock(), threading.Event()
+
+        def fake_dispatch(bot):
+            t0 = time.time()
+            time.sleep(dispatch_secs)       # the bot "works" until {OVER}
+            with lock:
+                windows.append((bot, t0, time.time()))
+
+        def worker(bot):
+            while not stop.is_set():
+                try:
+                    task = queues[bot].get(timeout=0.05)
+                except Q.Empty:
+                    continue
+                if task is None:
+                    break
+                with lock:
+                    funded = budget["n"] > 0
+                    if funded:
+                        budget["n"] -= 1
+                if not funded:
+                    continue
+                fake_dispatch(bot)          # BLOCKS until {OVER} — the readiness gate
+        threads = [threading.Thread(target=worker, args=(b,)) for b in seats]
+        for t in threads:
+            t.start()
+        for b in seats:
+            for _ in range(tasks_per_bot):
+                queues[b].put("task")
+        time.sleep(dispatch_secs * (tasks_per_bot + 2) + 0.3)
+        stop.set()
+        for t in threads:
+            t.join(timeout=2)
+        return windows
+
+    def test_serial_within_a_bot(self):
+        # two tasks for ONE bot must NOT overlap — the 2nd waits for the 1st's {OVER}
+        w = sorted([x for x in self._run_workers(["a"], 2, 5) if x[0] == "a"], key=lambda x: x[1])
+        self.assertEqual(len(w), 2)
+        self.assertGreaterEqual(w[1][1], w[0][2] - 0.01, "next task started before the prior reported")
+
+    def test_parallel_across_bots(self):
+        # two bots each with a task must overlap in time (true parallelism)
+        w = self._run_workers(["a", "b"], 1, 5)
+        a = next(x for x in w if x[0] == "a"); b = next(x for x in w if x[0] == "b")
+        self.assertTrue(a[1] < b[2] and b[1] < a[2], "bots a and b did not run concurrently")
+
+    def test_budget_caps_total_dispatches(self):
+        # 3 tasks/bot x 2 bots = 6 queued, only 4 funded -> at most 4 run
+        self.assertLessEqual(len(self._run_workers(["a", "b"], 3, 4)), 4, "budget did not cap spend")
 
 
 if __name__ == "__main__":

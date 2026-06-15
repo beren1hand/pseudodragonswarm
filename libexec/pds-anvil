@@ -32,10 +32,12 @@ Shares the conversation engine (lib/pds_convo.run_round) with pds-forge.
 """
 import json
 import os
+import queue as _queue
 import re
 import subprocess
 import sys
 import termios
+import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
@@ -247,16 +249,136 @@ def restore_one(bot):
     return wait_unrestricted(bot)
 
 
-def dispatch(spk, user_prompt):
-    """Inject into the artificer's (now plan-mode) LIVE session and capture the
-    reply — their real context, but defanged. Runs pds-session-ask as root."""
+def dispatch(spk, user_prompt, timeout=ASK_TIMEOUT):
+    """Inject into the artificer's LIVE session and capture the reply (pds-session-ask, as
+    root). Blocks until the bot finishes its turn ({OVER}/quiescence) or `timeout`. In the
+    anvil the session is leashed; in the firey anvil it's full-power — same inject/capture."""
     try:
         r = subprocess.run([SESSION_ASK, spk, user_prompt],
-                           capture_output=True, text=True, timeout=ASK_TIMEOUT)
+                           capture_output=True, text=True, timeout=timeout)
         out = (r.stdout or "").strip()
         return out or "(silence)"
     except Exception as e:
         return "(anvil: %s failed: %s)" % (spk, e)
+
+
+# Firey-anvil tasks are real work (building, not chatting) → a generous per-turn wait.
+FIREY_TIMEOUT = int(os.environ.get("PDS_FIREY_TIMEOUT", "1800"))
+
+
+def firey_prompt(bot, team, delta, task):
+    """One dispatched firey task: full power, parallel teammates, report with {OVER} when the
+    unit is done (you're handed the next then — Steve never interrupts you mid-work)."""
+    others = [m for m in team if m != bot]
+    head = ("[You (" + bot + ") are in the FIREY ANVIL with " + ", ".join(others) + " and Steve "
+            "— FULL POWER (run anything, sudo included). You and the others work in PARALLEL; "
+            "Steve coordinates. Do the task below. At a natural stopping point, REPORT what you "
+            "did/found and end with {OVER} — you'll get your next task then (you won't be "
+            "interrupted mid-work). {OVER: name} hands a teammate something; {OVER_AND_OUT} when "
+            "you're fully done and leaving.]")
+    ctx = ("\n\nWhile you worked, the room moved on:\n" + "\n".join(delta)) if delta else ""
+    return head + ctx + "\n\nYour task from Steve:\n" + task
+
+
+def run_firey(seats):
+    """The FIREY anvil — full-power, ASYNC, parallel. Opposite of the (serial, leashed) anvil:
+    seats keep their OWN full-power sessions (no relaunch, no leash). Each runs a worker thread
+    draining a per-bot queue: dispatch ONE task, BLOCK until the bot reports {OVER} (the readiness
+    signal — a working bot is never interrupted), then pull the next queued task. Bots run PARALLEL
+    across, SERIAL within (one task each at a time). Steve is the only coordinator — he dispatches
+    to ready bots and reads report-backs as they land. A shared turn-budget caps spend; '$N' funds it."""
+    print("\n=== the FIREY anvil — full-power parallel workshop ===")
+    print("These seats stay at FULL POWER (execute/sudo) in their OWN live sessions — NOT leashed,")
+    print("NOT relaunched. Each works async; reports land as they finish:\n    %s" % ", ".join(seats))
+    print("Do NOT dispatch into a session you're actively typing in yourself.")
+    try:
+        if input("\nproceed at full power? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("(stood down — nothing changed.)"); return
+    except (EOFError, KeyboardInterrupt):
+        print("(stood down.)"); return
+
+    transcript, queues = [], {b: _queue.Queue() for b in seats}
+    busy = {b: False for b in seats}
+    seen = {b: 0 for b in seats}
+    budget = {"n": 0}
+    plock, state, stop = threading.Lock(), threading.Lock(), threading.Event()
+
+    def out(s):                       # async-safe print: clear Steve's input line, emit, newline
+        with plock:
+            sys.stdout.write(("\r\033[2K" if _USE_COLOR else "") + s + "\n"); sys.stdout.flush()
+
+    def worker(bot):
+        while not stop.is_set():
+            try:
+                task = queues[bot].get(timeout=0.5)
+            except _queue.Empty:
+                continue
+            if task is None:
+                break
+            with state:                                   # budget gate — hold, don't drop, if unfunded
+                funded = budget["n"] > 0
+                if funded:
+                    budget["n"] -= 1
+            if not funded:
+                queues[bot].put(task); time.sleep(1.0); continue
+            busy[bot] = True
+            out("%s  …working" % colorize(bot))
+            with state:
+                delta, seen[bot] = catchup(transcript, seen.get(bot, 0), bot)
+            reply = dispatch(bot, firey_prompt(bot, seats, delta, task), timeout=FIREY_TIMEOUT)
+            content, nxt, done = convo.parse_turn(reply, seats)
+            with state:
+                transcript.append(bot + ": " + content)
+            log_turn("%s: %s" % (bot, content))
+            out("%s: %s%s%s" % (colorize(bot), content, ("  @" + nxt) if nxt else "", "  ⏏" if done else ""))
+            if nxt and nxt in queues:                     # {OVER: teammate} hands them the thread
+                queues[nxt].put("(%s handed you this:) %s" % (bot, content))
+            busy[bot] = False
+            if done:
+                break                                     # {OVER_AND_OUT} — this seat leaves
+
+    for b in seats:
+        threading.Thread(target=worker, args=(b,), daemon=True).start()
+    log_turn("== FIREY anvil convened by %s — seats: %s ==" % (_INVOKER, ", ".join(seats)))
+    print("\ndispatch '@bot <task>'  ·  '$N' funds N turns  ·  /seated  ·  Ctrl-D to leave\n")
+
+    try:
+        while True:
+            try:
+                line = input(ANVIL_PROMPT).strip()
+            except (EOFError, KeyboardInterrupt):
+                break
+            if not line:
+                continue
+            if line in ("/quit", "/exit"):
+                break
+            if line == "/seated":
+                with state:
+                    out("seats: %s  ·  budget: %d turn(s)" % (
+                        "  ".join("%s[%s%s]" % (b, "busy" if busy[b] else "idle",
+                                                "+%d" % queues[b].qsize() if queues[b].qsize() else "")
+                                  for b in seats), budget["n"]))
+                continue
+            laps, topic = convo.parse_budget(line, default=0)
+            if laps > 0:
+                with state:
+                    budget["n"] += laps
+                out("(budget funded: +%d  →  %d turn(s))" % (laps, budget["n"]))
+            target = next((m.group(1).lower() for m in re.finditer(r"@(\w+)", line)
+                           if m.group(1).lower() in seats), None)
+            if target:
+                with state:
+                    transcript.append("Steve -> @%s: %s" % (target, topic))
+                queues[target].put(topic or line)
+                out("(→ %s%s)" % (target, "  [queued — busy]" if busy[target] else ""))
+            elif laps == 0:
+                out("(address a seat: '@name <task>'  ·  '$N' to fund budget  ·  /seated  ·  Ctrl-D)")
+    finally:
+        stop.set()
+        for q in queues.values():
+            q.put(None)
+        log_turn("== FIREY anvil closed ==")
+        print("\n(firey anvil closed — the seats remain at full power in their own sessions.)")
 
 
 def complete_token(text, names):
@@ -303,11 +425,15 @@ def catchup(transcript, since, speaker):
 def main():
     args = sys.argv[1:]
     members_arg = None
+    firey = False
     i = 0
     while i < len(args):
         if args[i] == "--members":
             members_arg = [x.strip() for x in args[i + 1].split(",") if x.strip()]
             i += 2
+        elif args[i] == "--firey":
+            firey = True
+            i += 1
         else:
             i += 1
 
@@ -330,6 +456,13 @@ def main():
     if not seats:
         sys.stderr.write("pds-anvil: no live artificer sessions to seat.\n")
         sys.exit(1)
+
+    # FIREY: full-power, async, parallel — the OTHER engine. Same roster guard (sysadmin-only,
+    # the hard safety wall — full power never goes to a corpus-facing bot), but no leash, no
+    # relaunch, and a concurrent driver instead of the serial round-robin.
+    if firey:
+        run_firey(seats)
+        return
 
     print("\n=== the anvil — artificer round-table ===")
     print("Convening will RESTART these sessions into restricted mode (talk + edit the")
