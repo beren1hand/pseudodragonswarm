@@ -233,7 +233,7 @@ pds_mount_enclave(){
 
 cmd_new_bot(){
   pds_need_root new-bot
-  local plugin="core" eng="" model="" sharuser="" private=0 readonly=0 nostart=0 importdir="" readinglist=""; local -a pos=()
+  local plugin="core" eng="" model="" sharuser="" private=0 readonly=0 nostart=0 importdir="" readinglist="" mind=""; local -a pos=()
   while [ $# -gt 0 ]; do case "$1" in
     --engine) eng="$2"; shift 2;;
     --model)  model="$2"; shift 2;;
@@ -244,10 +244,16 @@ cmd_new_bot(){
     --no-start) nostart=1; shift;;
     --import) importdir="$2"; shift 2;;
     --reading-list) readinglist="$2"; shift 2;;
+    --mind) mind="$2"; shift 2;;        # universal|threaded|episodic (the bot's continuity scope)
     *) pos+=("$1"); shift;;
   esac; done
   local name="${pos[0]:-}" role="${pos[1]:-assistant}"
-  [ -n "$name" ] || die "usage: new-bot <name> [role] [--engine claude|ollama|codex] [--model M]"
+  [ -n "$name" ] || die "usage: new-bot <name> [role] [--engine claude|ollama|codex] [--model M] [--mind universal|threaded|episodic]"
+  case "$mind" in ""|universal|threaded|episodic) ;; *) die "--mind must be universal|threaded|episodic: '$mind'";; esac
+  # the EFFECTIVE mind for a fresh bot: explicit --mind, else a corpus persona (--reading-list) is
+  # THREADED (one mind per project), else UNIVERSAL (one system-wide mind). (For the idempotent
+  # re-register branch we pass the RAW $mind, so an existing bot's mind is preserved unless --mind.)
+  local mind_eff="$mind"; [ -n "$mind_eff" ] || { [ -n "$readinglist" ] && mind_eff=threaded || mind_eff=universal; }
   eng="${eng:-$ENGINE}"   # default to the swarm's configured engine so the claude setup (creds dir,
                           # settings, onboarding seed) runs even when --engine isn't given explicitly
   # validate at ingress: name/role flow into Unix usernames, file paths, sudoers
@@ -279,7 +285,7 @@ cmd_new_bot(){
     # group-writable, only the inbox is, canon files locked.
     chmod 2750 "$brain" 2>/dev/null || true; chmod 2770 "$brain/inbox" 2>/dev/null || true
     chmod g-w "$brain/CLAUDE.md" "$brain/soul.md" "$brain/directions.md" "$brain/identity.md" 2>/dev/null || true
-    pds_register_bot "$name" "$role" "$user" "$plugin" 2>/dev/null || true
+    pds_register_bot "$name" "$role" "$user" "$plugin" "" "$mind" 2>/dev/null || true   # raw $mind: preserve unless --mind
     [ "$nostart" = 1 ] || pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 || true
     pds_make_launcher "$name"; pds_make_attach_grant "$user"
     echo ">> bot '$name' already present — kept its brain (PDS_FORCE=1 to re-scaffold)"
@@ -370,7 +376,7 @@ Environment=CLAUDE_CONFIG_DIR=$ccd
 EOF
     pds_systemctl daemon-reload
   fi
-  pds_register_bot "$name" "$role" "$user" "$plugin"
+  pds_register_bot "$name" "$role" "$user" "$plugin" "" "$mind_eff"   # mind_eff: explicit, else reading-list->threaded, else universal
   if [ "$private" = 1 ]; then                          # persistent marker so rm-bot always WIPES this one
     mkdir -p "$SWARM_ROOT/state/private"; : > "$SWARM_ROOT/state/private/$name"
     echo ">> 🔒 private bot: RAM enclave (tmpfs), 2700, no bot-mail. Destroy with:  pds rm-bot $name"
@@ -533,20 +539,20 @@ cmd_attach(){
   # cwd-inference: if no project was named and you're standing INSIDE a project tree, launch that
   # project's instance of this bot. The desk lives in a group-only dir the human can't stat, so we
   # confirm/act via the passwordless `sudo pds` grant. So: `cd` into a project, type the bot name:
-  #   - desk already there        -> attach it (the project's persistent session).
-  #   - NO desk yet, ON-DEMAND bot -> CREATE the desk (a NEW project gets a new, persistent session).
-  #   - NO desk yet, CONTINUOUS bot (always-on artificer / jane) -> the SINGLETON (one universal
-  #     mind; never a per-project clone).
+  #   - desk already there      -> attach it (the project's persistent session).
+  #   - NO desk yet, THREADED bot -> CREATE the desk (a new project gets a new persistent session).
+  #   - UNIVERSAL bot (one mind for the whole system) -> the SINGLETON; never a per-project clone.
+  # The behavior is keyed off the bot's DECLARED mind (registry col6), not a runtime proxy.
   if [ -z "$proj" ]; then
     local iproj; iproj="$(pds_project_from_cwd)"
     if [ -n "$iproj" ]; then
       if sudo -n pds has-desk "$bot" "$iproj" >/dev/null 2>&1; then
         proj="$iproj"                                          # existing project session
-      elif ! systemctl is-enabled "pds-remote@$bot" >/dev/null 2>&1; then
+      elif [ "$(pds_bot_mind "$bot")" = threaded ]; then
         echo ">> new project '$iproj' — creating $bot's desk (its session persists for this project)…" >&2
         if sudo -n pds spawn "$bot" --project "$iproj" >/dev/null 2>&1; then proj="$iproj"; fi
       fi
-      # else: a continuous always-on bot -> proj stays empty -> the singleton
+      # else: a universal (or episodic) bot -> proj stays empty -> the singleton
     fi
   fi
   local sock="pds-$bot" user target="$bot"
@@ -1291,6 +1297,19 @@ EOF
   return 0   # the line above is a bare test that returns 1 with no --with; spawn must report success
 }
 
+# mind <bot> [universal|threaded|episodic] — view or set a bot's declared continuity scope.
+cmd_mind(){
+  local bot="${1:?usage: mind <bot> [universal|threaded|episodic]}"
+  pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
+  if [ -n "${2:-}" ]; then
+    pds_need_root mind
+    case "$2" in universal|threaded|episodic) ;; *) die "mind must be universal|threaded|episodic";; esac
+    pds_set_bot_mind "$bot" "$2"; echo ">> $bot mind -> $2"
+  else
+    pds_bot_mind "$bot"
+  fi
+}
+
 # instances — list spawned persona-instances. Instances are NOT registry rows; they live as
 # projects/<proj>/.bots/<persona> desks. Shows whether each has a live session.
 cmd_instances(){
@@ -1534,6 +1553,7 @@ case "$cmd" in
   logs) cmd_logs "$@";;
   threads) cmd_threads "$@";;
   spawn) cmd_spawn "$@";;
+  mind) cmd_mind "$@";;
   instances) cmd_instances "$@";;
   has-desk) [ -d "$(pds_desk "${1:?bot}" "${2:?proj}")" ];;   # internal: exit 0 if <bot> has a desk on <proj> (cwd-inference)
   archive-project) cmd_archive_project "$@";;

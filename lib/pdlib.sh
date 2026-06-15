@@ -75,18 +75,25 @@ pds_msg_write(){
 # home (col5, optional): relative path under SWARM_ROOT to the bot's brain. Empty
 # = the default brains/<name>. Set by `pds relocate-brain`; read by pds_brain.
 pds_registry(){ printf '%s/state/bots.tsv\n' "$SWARM_ROOT"; }
+# registry row: name<TAB>role<TAB>user<TAB>plugin<TAB>home<TAB>mind
+#   mind = universal | threaded | episodic  — the SCOPE of the bot's continuous self:
+#     universal = one mind for the whole system (artificers, Jane);
+#     threaded  = one mind per project (a session per project, persistent — sangha-per-paper);
+#     episodic  = no persistent thread (fresh each conversation).
+#   It drives launch behavior (singleton vs per-project instance vs fresh) — see cmd_attach.
 pds_register_bot(){
-  local reg tmp home; reg="$(pds_registry)"; mkdir -p "$(dirname "$reg")"; touch "$reg"
-  # Preserve an existing relocated home (col5) when the caller passes none, so
-  # re-registration (idempotent new-bot, re-scaffold, keytab sweeps) never
-  # silently un-relocates a bot — which would point pds_brain back at the default
-  # brains/<name> and spawn a stray default-path .claude on the next distribute.
-  # To CHANGE a home, pass arg5 explicitly or use pds_set_bot_home.
+  local reg tmp home mind; reg="$(pds_registry)"; mkdir -p "$(dirname "$reg")"; touch "$reg"
+  # Preserve an existing relocated home (col5) AND mind (col6) when the caller passes none, so
+  # re-registration (idempotent new-bot, re-scaffold, sweeps) never silently un-relocates a bot
+  # or resets its declared mind. To CHANGE either, pass the arg explicitly (or pds_set_bot_*).
   home="${5:-}"
   [ -n "$home" ] || home="$(awk -F'\t' -v n="$1" '$1==n{print $5; exit}' "$reg" 2>/dev/null)"
+  mind="${6:-}"
+  [ -n "$mind" ] || mind="$(awk -F'\t' -v n="$1" '$1==n{print $6; exit}' "$reg" 2>/dev/null)"
+  [ -n "$mind" ] || mind=universal                 # safe default: never auto-clones per project
   tmp="$(mktemp "$(dirname "$reg")/.bots.XXXXXX")"
   awk -F'\t' -v n="$1" '$1!=n' "$reg" > "$tmp" 2>/dev/null || true
-  printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-core}" "$home" >> "$tmp"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-core}" "$home" "$mind" >> "$tmp"
   chmod 0644 "$tmp"; mv -f "$tmp" "$reg"
 }
 # Set/replace a bot's home (col5). Leaves every other row byte-identical.
@@ -94,6 +101,15 @@ pds_set_bot_home(){
   local reg tmp; reg="$(pds_registry)"; [ -f "$reg" ] || return 1
   tmp="$(mktemp "$(dirname "$reg")/.bots.XXXXXX")"
   awk -F'\t' -v OFS='\t' -v n="$1" -v h="$2" '$1==n{$5=h} {print}' "$reg" > "$tmp"
+  chmod 0644 "$tmp"; mv -f "$tmp" "$reg"
+}
+# Read/set a bot's declared mind (col6). Reader defaults to 'universal' for a legacy row that
+# predates the column (the conservative behavior — a singleton, never a surprise per-project clone).
+pds_bot_mind(){ local reg m; reg="$(pds_registry)"; m="$(awk -F'\t' -v n="$1" '$1==n{print $6; exit}' "$reg" 2>/dev/null)"; printf '%s' "${m:-universal}"; }
+pds_set_bot_mind(){
+  local reg tmp; reg="$(pds_registry)"; [ -f "$reg" ] || return 1
+  tmp="$(mktemp "$(dirname "$reg")/.bots.XXXXXX")"
+  awk -F'\t' -v OFS='\t' -v n="$1" -v m="$2" '$1==n{$5=$5; $6=m} {print}' "$reg" > "$tmp"
   chmod 0644 "$tmp"; mv -f "$tmp" "$reg"
 }
 pds_bots(){ local reg; reg="$(pds_registry)"; [ -f "$reg" ] && cut -f1 "$reg" | sed '/^$/d' || true; }

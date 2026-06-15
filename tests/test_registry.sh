@@ -57,7 +57,7 @@ assert_eq "explicit arg5 overrides existing home" \
 # --- registry stays well-formed: exactly one row, 5 columns -----------------
 assert_eq "exactly one row for the bot" "1" \
   "$(awk -F'\t' '$1=="hephaestus"' "$(pds_registry)" | wc -l | tr -d ' ')"
-assert_eq "row has 5 tab-separated columns" "5" \
+assert_eq "row has 6 tab-separated columns" "6" \
   "$(awk -F'\t' '$1=="hephaestus"{print NF; exit}' "$(pds_registry)")"
 
 # --- a second bot's home is untouched by the first's re-registration --------
@@ -119,5 +119,16 @@ assert_eq "outside projects/ (a brain) -> empty (singleton)" "" \
   "$(cd "$SWARM_ROOT/brains/sangha" && pds_project_from_cwd)"
 assert_eq "at projects/ itself (no project component) -> empty" "" \
   "$(cd "$SWARM_ROOT/projects" && pds_project_from_cwd)"
+
+# --- mind (col6): declared continuity scope, preserved across re-register ---------------------
+pds_register_bot mira assistant mira core brains/m sangha-ish 2>/dev/null  # arg6 bad? no, it is the mind
+pds_set_bot_mind mira threaded
+assert_eq "pds_bot_mind reads col6" "threaded" "$(pds_bot_mind mira)"
+pds_register_bot mira assistant mira core   # re-register WITHOUT mind -> must preserve
+assert_eq "re-register (no arg6) PRESERVES mind" "threaded" "$(pds_bot_mind mira)"
+assert_eq "re-register also preserved home" "brains/m" "$(col5 mira)"
+pds_register_bot mira assistant mira core "" universal   # explicit arg6 overrides
+assert_eq "explicit arg6 overrides mind" "universal" "$(pds_bot_mind mira)"
+assert_eq "legacy/unknown bot defaults to universal" "universal" "$(pds_bot_mind nobody)"
 
 finish
