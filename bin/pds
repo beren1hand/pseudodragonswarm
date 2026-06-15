@@ -281,6 +281,7 @@ cmd_new_bot(){
     chmod g-w "$brain/CLAUDE.md" "$brain/soul.md" "$brain/directions.md" "$brain/identity.md" 2>/dev/null || true
     pds_register_bot "$name" "$role" "$user" "$plugin" 2>/dev/null || true
     [ "$nostart" = 1 ] || pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 || true
+    pds_make_launcher "$name"
     echo ">> bot '$name' already present — kept its brain (PDS_FORCE=1 to re-scaffold)"
     return 0
   fi
@@ -372,6 +373,7 @@ EOF
   if [ "$nostart" = 1 ]; then echo ">> pds-bot@$name created (not started — --no-start; cutover will start it)"
   else pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 \
     && echo ">> pds-bot@$name started" || echo ">> WARN: could not start pds-bot@$name"; fi
+  pds_make_launcher "$name"
   [ "$eng" = claude ] && echo ">> claude bot — authenticate it:  sudo pds auth $name"
   if [ "$role" = security ]; then                   # the watchman: hourly sweep + a narrow verdict grant
     # The sweep runs AS this bot (whatever its friendly name) — stamp its real user
@@ -460,6 +462,31 @@ cmd_say(){
 # can talk to it at the keyboard (local or mosh). Each bot runs as its own user on
 # socket `pds-<bot>`, session `<bot>` (pds-remote-run). You need a sudo grant to
 # reach the bot's user: `beren1hand ALL=(<bot>) NOPASSWD: /usr/bin/tmux`.
+# Create a human CLI shortcut so `<name>` opens the bot in one word (it just execs
+# `pds attach <name>`, which is type-aware: interactive -> live session, headless ->
+# how-to-reach). Lives in the INVOKING human's ~/bin (SUDO_USER); no-op without a human
+# (cron/root run). CREATE-ONLY-IF-ABSENT: never clobbers an existing launcher (a bot may
+# hand-craft a bespoke one for on-demand/nologin gotchas — e.g. Sangha), and that's also
+# why we don't `cat >` over a symlink. Called on new-bot + relocate-brain so every new
+# bot gets a default launcher automatically.
+pds_make_launcher(){
+  local name="$1" u="${SUDO_USER:-}" home bindir f
+  [ -n "$u" ] && [ "$u" != root ] || return 0
+  home="$(getent passwd "$u" 2>/dev/null | cut -d: -f6)"; [ -n "$home" ] && [ -d "$home" ] || return 0
+  bindir="$home/bin"; f="$bindir/$name"
+  if [ -e "$f" ] || [ -L "$f" ]; then return 0; fi   # respect any existing launcher (incl. custom/symlink)
+  mkdir -p "$bindir" 2>/dev/null || return 0
+  cat > "$f" 2>/dev/null <<EOF || return 0
+#!/usr/bin/env bash
+# pds launcher for '$name' — open/reach this bot. Auto-created by pds; edit freely.
+exec pds attach "$name"
+EOF
+  chmod 0755 "$f" 2>/dev/null || true
+  chown "$u:$u" "$f" 2>/dev/null || true
+  chown "$u" "$bindir" 2>/dev/null || true
+  echo ">> launcher: $f  (run '$name' to open it)"
+}
+
 cmd_attach(){
   local bot="${1:?usage: attach <bot>}"
   pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
@@ -467,6 +494,14 @@ cmd_attach(){
   user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"
   [ -n "$user" ] || user="$(pds_user "$bot")"
   if ! sudo -n -u "$user" tmux -L "$sock" has-session -t "$bot" 2>/dev/null; then
+    # No interactive session. If this is a HEADLESS bot (inbox poller, no tmux to
+    # attach), say how to reach it instead of a misleading "start pds-remote@" hint —
+    # so the uniform per-bot launcher does the right thing for every bot type.
+    if systemctl is-active "pds-bot@$bot.service" >/dev/null 2>&1; then
+      echo "$bot is a headless bot (no live session to attach to)." >&2
+      echo "Reach it by message:   pds say $bot \"<your message>\"" >&2
+      exit 0
+    fi
     die "$bot is not running — start it: sudo systemctl start pds-remote@$bot.service"
   fi
   # Leash guard: if an anvil restrict marker is set, this session is leashed (or will
@@ -570,6 +605,7 @@ PY
       sleep 3
     done
   fi
+  pds_make_launcher "$name"
   echo ">> done. pds_brain '$name' -> $(pds_brain "$name")"
   echo "   verify: pds attach $name   (confirm the conversation resumed)"
 }
@@ -860,40 +896,81 @@ cmd_auth_all(){
   echo ">> one login, whole forge lit. status:  pds auth-status"
 }
 
-# authall: the one command to re-light the swarm when bots start 401'ing.
-# The keytab's OAuth credential can expire (and if it was captured without a
-# refresh token, the renew can't refresh it) — every keytab bot then 401s with
-# "Please run /login". This FORCES a fresh interactive keytab login (unlike
-# `auth --all`, which skips login when a stale cred is present), redistributes
-# it, and restarts the keytab bots so they drop the dead in-memory token.
-# The operator's own session (PDS_OPERATOR_BOT, default hephaestus) runs its own
-# login and is left untouched so this never kills the session you run it from.
+# _cred_health <credfile> -> prints "FP|REFRESH|EXP" (token fingerprint hash, has-refresh
+# yes/no, expired/valid). Never prints the token itself. "-|no|-" when absent/unreadable.
+_cred_health(){
+  [ -f "$1" ] || { echo "-|no|-"; return; }
+  python3 - "$1" <<'PY' 2>/dev/null || echo "err|no|-"
+import json,sys,hashlib,time
+try:
+    o=json.load(open(sys.argv[1])).get("claudeAiOauth",{})
+    at=o.get("accessToken","") or ""
+    fp=hashlib.sha256(at.encode()).hexdigest()[:8] if at else "none"
+    ref="yes" if o.get("refreshToken") else "no"
+    e=o.get("expiresAt")
+    exp="expired" if (e and e/1000 < time.time()) else ("valid" if e else "-")
+    print("%s|%s|%s" % (fp, ref, exp))
+except Exception:
+    print("err|no|-")
+PY
+}
+
+# authall: per-bot auth health check + guided re-login. Each claude bot should hold
+# its OWN login (its own refresh token) so it self-heals and no shared token can rotate
+# the others out. This SCANS every claude bot, flags the ones that need a login —
+# missing cred, no refresh token, OR a token SHARED with another bot (the old keytab
+# state) — and walks you through `pds auth <bot>` for just those. No keytab, no renew
+# timer: a per-bot login auto-refreshes itself.
 cmd_authall(){
   pds_need_root authall
   command -v claude >/dev/null 2>&1 || die "claude not installed"
-  local cred="$PDS_KEYTAB/.credentials.json" self="${PDS_OPERATOR_BOT:-hephaestus}"
-  mkdir -p "$PDS_KEYTAB/.claude"; chmod 700 "$PDS_KEYTAB"
-  echo ">> Re-login the swarm keytab. A login opens — run /login, finish, then Ctrl-D to exit."
-  # force a fresh login: move any stale cred aside so claude prompts anew
-  [ -f "$cred" ] && mv -f "$cred" "$cred.stale"
-  rm -f "$PDS_KEYTAB/.claude/.credentials.json"
-  HOME="$PDS_KEYTAB" CLAUDE_CONFIG_DIR="$PDS_KEYTAB/.claude" claude || true
-  if [ ! -f "$PDS_KEYTAB/.claude/.credentials.json" ]; then
-    [ -f "$cred.stale" ] && mv -f "$cred.stale" "$cred"   # restore on abort
-    die "login did not complete (no credential captured) — nothing changed"
-  fi
-  install -m 600 "$PDS_KEYTAB/.claude/.credentials.json" "$cred"
-  rm -f "$cred.stale"
-  _distribute_keytab
-  _install_keytab_renew
-  echo ">> restarting keytab bots (skipping operator '$self')"
-  local b
-  for b in $(pds_bots); do
-    [ "$b" = "$self" ] && { echo "   - $b (operator — left running)"; continue; }
+  local self="${PDS_OPERATOR_BOT:-hephaestus}"
+  # --- pass 1: gather health + detect shared (duplicate-fingerprint) tokens ---
+  local -a bots=() ; local -A FP REF EXP CCD ; local -A fpcount=()
+  local b ; for b in $(pds_bots); do
     [ "$(_bot_engine "$b")" = claude ] || continue
-    pds_systemctl restart "pds-remote@$b.service" 2>/dev/null && echo "   restarted $b" || echo "   (could not restart $b)"
+    _resolve_ccd "$b"
+    local h fp; h="$(_cred_health "$R_CCD/.credentials.json")"
+    fp="${h%%|*}"; local rest="${h#*|}"
+    bots+=("$b"); FP[$b]="$fp"; REF[$b]="${rest%%|*}"; EXP[$b]="${rest#*|}"; CCD[$b]="$R_CCD"
+    case "$fp" in -|none|err) ;; *) fpcount[$fp]=$(( ${fpcount[$fp]:-0} + 1 )) ;; esac
   done
-  echo ">> done. the swarm is re-lit. check: pds auth-status"
+  # --- report + decide who needs auth ---
+  local -a need=()
+  printf '  %-14s %-10s %-9s %s\n' BOT TOKEN STATUS REASON
+  for b in "${bots[@]}"; do
+    local why="" status="ok"
+    if [ "${FP[$b]}" = "-" ]; then why="no login yet"; status="NEEDS-AUTH"
+    elif [ "${REF[$b]}" = "no" ]; then why="no refresh token (can't self-heal)"; status="NEEDS-AUTH"
+    elif [ "${fpcount[${FP[$b]}]:-0}" -gt 1 ]; then why="SHARED token (rotation risk)"; status="NEEDS-AUTH"
+    elif [ "${EXP[$b]}" = "expired" ]; then why="expired (will self-heal on use)"; status="ok"
+    fi
+    [ "$status" = "NEEDS-AUTH" ] && need+=("$b")
+    printf '  %-14s %-10s %-9s %s\n' "$b" "${FP[$b]}" "$status" "$why"
+  done
+  echo
+  if [ "${#need[@]}" -eq 0 ]; then
+    echo ">> every claude bot has its own healthy login. Nothing to do."
+    return 0
+  fi
+  echo ">> ${#need[@]} bot(s) need their own login: ${need[*]}"
+  echo "   I'll open a /login for each in turn — run /login, finish OAuth, then Ctrl-D."
+  for b in "${need[@]}"; do
+    printf "   re-auth %s now? [Y/n] " "$b"
+    local ans=""; [ -t 0 ] && read -r ans || ans="n"
+    case "$ans" in n|N|no|NO) echo "   - skipped $b"; continue;; esac
+    cmd_auth "$b"
+    local h2; h2="$(_cred_health "${CCD[$b]}/.credentials.json")"
+    case "$h2" in *"|yes|"*) echo "   ✓ $b: own login captured (has refresh token)";;
+      *) echo "   ⚠ $b: still no refresh token — re-run /login (don't skip the browser step)";; esac
+    # apply the new cred: restart the bot's runtime, but NEVER the operator (that's the
+    # session you may be running this from — it picks up the new cred on its next restart).
+    if [ "$b" = "$self" ]; then echo "   - $b (operator) left running; new cred applies on next restart"
+    elif systemctl is-active "pds-remote@$b.service" >/dev/null 2>&1; then pds_systemctl restart "pds-remote@$b.service" && echo "   restarted $b"
+    elif systemctl is-active "pds-bot@$b.service" >/dev/null 2>&1; then pds_systemctl restart "pds-bot@$b.service" && echo "   restarted $b"
+    fi
+  done
+  echo ">> done. re-check anytime:  sudo pds authall   (or  pds auth-status)"
 }
 
 
