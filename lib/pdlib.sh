@@ -180,6 +180,24 @@ pds_launch_flags(){
   echo "$out"
 }
 
+# pds_safe_continue <flags> <claude_config_dir> <cwd> — return <flags> but STRIP `--continue` if
+# claude has NO real conversation for <cwd>. THE universal guard against the recurring "session
+# dies on launch" bug: interactive `claude --continue` with nothing to resume ERRORS ("No
+# conversation found to continue") and the tmux session dies. A fresh launch ALWAYS works, so when
+# in doubt we drop --continue (fresh) — never die. Source of truth is claude's own session store
+# (`<ccd>/projects/<encoded-cwd>/*.jsonl`), NOT a marker file that can lie. Encoding: claude maps the
+# absolute cwd to a dir name by turning `/`, `.`, `_` into `-` (verified against live session dirs).
+pds_safe_continue(){
+  local flags="$1" ccd="$2" cwd="$3" enc
+  case " $flags " in *" --continue "*) ;; *) printf '%s' "$flags"; return 0;; esac   # nothing to guard
+  enc="$(printf '%s' "$cwd" | sed 's![/._]!-!g')"
+  if ls "$ccd/projects/$enc/"*.jsonl >/dev/null 2>&1; then
+    printf '%s' "$flags"                                   # a real conversation exists -> keep --continue
+  else
+    printf '%s' "$flags" | sed -E 's/(^| )--continue( |$)/\1/g; s/  +/ /g; s/^ +| +$//g'
+  fi
+}
+
 # The anvil leash: a bot is "leashed" while its restrict marker is present (its
 # remote-control session runs/relaunches in dontAsk talk+edit-comms/todo-only mode).
 # True iff the marker exists. Lets attach/recovery offer to clear a stranded leash

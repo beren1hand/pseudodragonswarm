@@ -1191,17 +1191,18 @@ cmd_remote(){
   # launches never diverge — the bug where `pds attach hephaestus` dropped the sysadmin
   # bypass flag. An explicit --continue/--resume arg overrides only the session part.
   local flags; flags="$(pds_launch_flags "$bot")"
-  # An instance resumes ITS project's conversation — but ONLY if the desk has been opened before.
-  # A fresh desk has no conversation, and interactive `claude --continue` ERRORS ("No conversation
-  # found to continue") and exits. So: first open = fresh (mark it); resume thereafter. --continue
-  # keys to the desk (cwd), so each paper stays its own thread.
-  if [ -n "$proj" ] && [ -z "$cont" ]; then
-    if [ -f "$desk/.opened" ]; then cont="--continue"; else : > "$desk/.opened"; chown "$user:$GROUP" "$desk/.opened" 2>/dev/null || true; fi
-  fi
+  # An instance resumes ITS project's conversation (--continue keys to the desk cwd, so each paper
+  # is its own thread). An explicit --continue/--resume arg wins; otherwise an instance wants --continue.
+  if [ -n "$proj" ] && [ -z "$cont" ]; then cont="--continue"; fi
   if [ -n "$cont" ]; then
     flags="$(printf '%s' "$flags" | sed -E 's/(^| )(--continue|--resume [^ ]+)//g')"
     flags="$cont${flags:+ $flags}"
   fi
+  # UNIVERSAL guard: never `--continue` into a conversation that doesn't exist — it errors ("No
+  # conversation found to continue") and the tmux session dies (the recurring sangha/autosteve bug).
+  # Drops --continue when claude has no real session for the cwd; a fresh launch always works.
+  # Replaces the old `.opened` marker, which lied when a first launch failed before a session existed.
+  flags="$(pds_safe_continue "$flags" "$ccd" "$workdir")"
   # Durable error log: tee the engine's STDERR (where launch/auth crashes land) to a per-session
   # log so a failure survives the pane dying and survives nobody being attached. Combined with
   # remain-on-exit OFF (a clean exit closes the pane -> restart is never wedged), this is the

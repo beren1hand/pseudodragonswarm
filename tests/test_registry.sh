@@ -131,4 +131,16 @@ pds_register_bot mira assistant mira core "" universal   # explicit arg6 overrid
 assert_eq "explicit arg6 overrides mind" "universal" "$(pds_bot_mind mira)"
 assert_eq "legacy/unknown bot defaults to universal" "universal" "$(pds_bot_mind nobody)"
 
+# --- pds_safe_continue: never --continue into a nonexistent conversation -----
+TCWD="$SWARM_ROOT/projects/foo/.bots/bar"; TCCD="$SWARM_ROOT/brains/bar/.claude"
+enc="$(printf '%s' "$TCWD" | sed 's![/._]!-!g')"
+assert_eq "no session -> --continue dropped, rest kept" "--dangerously-skip-permissions" \
+  "$(pds_safe_continue "--continue --dangerously-skip-permissions" "$TCCD" "$TCWD")"
+assert_eq "no session, only --continue -> empty" "" "$(pds_safe_continue "--continue" "$TCCD" "$TCWD")"
+mkdir -p "$TCCD/projects/$enc"; : > "$TCCD/projects/$enc/sess.jsonl"
+assert_eq "real session exists -> --continue kept" "--continue --model x" \
+  "$(pds_safe_continue "--continue --model x" "$TCCD" "$TCWD")"
+assert_eq "no --continue in flags -> untouched" "--dangerously-skip-permissions" \
+  "$(pds_safe_continue "--dangerously-skip-permissions" "$TCCD" "$TCWD")"
+
 finish

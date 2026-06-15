@@ -36,6 +36,9 @@ while :; do
     # the ONE shared resolver so this path and on-demand `pds remote` can never diverge.
     # Per-bot "default state" lives in <brain>/engine.conf; see pds_launch_flags.
     flags="$(pds_launch_flags "$bot")"
+    # UNIVERSAL guard (see pds_safe_continue): drop --continue if there's no real conversation for
+    # the cwd, so a brand-new bot's first launch doesn't die on "No conversation found to continue".
+    flags="$(pds_safe_continue "$flags" "$brain/.claude" "$brain")"
     # Durable error log (see cmd_remote): tee stderr so a crash survives the pane dying.
     mkdir -p "$brain/.logs" 2>/dev/null
     inner="cd '$brain' && exec claude $flags --remote-control '$bot' 2> >(tee -a '$brain/.logs/$bot.log' >&2)"
