@@ -282,23 +282,23 @@ def firey_prompt(bot, team, delta, task):
 
 
 def firey_route(line, seats):
-    """Resolve a firey console line into (targets, task, budget_add). EXPLICIT routing only —
-    a task with no target is NOT auto-broadcast (the caller reminds you); broadcast must be asked
-    for by name. This keeps a full-power room from going off half-cocked.
-      '@bot <task>'         -> ([bot], task, 0)        one seat
-      '@a @b <task>'        -> ([a, b], task, 0)       several seats
-      '@everyone <task>'    -> (all seats, task, 0)    explicit broadcast (or @all)
-      '<task>'  (no @)      -> ([], task, 0)           NO target -> caller shows a reminder
-      '$N'      (alone)     -> ([], '', N)             just fund the budget, no task
+    """Resolve a firey console line into (targets, task). EXPLICIT routing only — a task with no
+    target is NOT auto-broadcast (the caller reminds you); broadcast must be asked for by name.
+    NO budget: firey has no autonomy (you dispatch every task), so YOUR dispatch IS the throttle —
+    there is nothing to 'fund'. A stray '$N' is just stripped from the task text.
+      '@bot <task>'         -> ([bot], task)        one seat
+      '@a @b <task>'        -> ([a, b], task)       several seats
+      '@everyone <task>'    -> (all seats, task)    explicit broadcast (or @all)
+      '<task>'  (no @)      -> ([], task)           NO target -> caller shows a reminder
     @mentions that aren't seats/everyone are dropped (prose can name a non-seat without dispatching)."""
-    budget_add, topic = convo.parse_budget(line, default=0)
+    _, topic = convo.parse_budget(line, default=0)        # strip a habitual '$N' from the task text
     mentions = [m.group(1).lower() for m in re.finditer(r"@(\w+)", line)]
     task = re.sub(r"@\w+\s*", "", topic).strip()
     if not task:
-        return [], "", budget_add
+        return [], ""
     if "everyone" in mentions or "all" in mentions:      # explicit broadcast ONLY
-        return list(seats), task, budget_add
-    return [m for m in mentions if m in seats], task, budget_add   # [] if none named -> reminder
+        return list(seats), task
+    return [m for m in mentions if m in seats], task     # [] if none named -> reminder
 
 
 def run_firey(seats):
@@ -307,7 +307,9 @@ def run_firey(seats):
     draining a per-bot queue: dispatch ONE task, BLOCK until the bot reports {OVER} (the readiness
     signal — a working bot is never interrupted), then pull the next queued task. Bots run PARALLEL
     across, SERIAL within (one task each at a time). Steve is the only coordinator — he dispatches
-    to ready bots and reads report-backs as they land. A shared turn-budget caps spend; '$N' funds it."""
+    to ready bots and reads report-backs as they land. NO budget: firey has no autonomy (nothing
+    runs unless Steve dispatches it, and bots don't trigger each other), so his explicit dispatch
+    IS the throttle — there's nothing to fund."""
     print("\n=== the FIREY anvil — full-power parallel workshop ===")
     print("These seats stay at FULL POWER (execute/sudo) in their OWN live sessions — NOT leashed,")
     print("NOT relaunched. Each works async; reports land as they finish:\n    %s" % ", ".join(seats))
@@ -321,7 +323,7 @@ def run_firey(seats):
     transcript, queues = [], {b: _queue.Queue() for b in seats}
     busy = {b: False for b in seats}
     seen = {b: 0 for b in seats}
-    budget = {"n": 0}
+    dispatched = {"n": 0}                          # informational: tasks dispatched this session
     plock, state, stop = threading.Lock(), threading.Lock(), threading.Event()
 
     def out(s):                       # async-safe print: clear Steve's input line, emit, newline
@@ -336,12 +338,6 @@ def run_firey(seats):
                 continue
             if task is None:
                 break
-            with state:                                   # budget gate — hold, don't drop, if unfunded
-                funded = budget["n"] > 0
-                if funded:
-                    budget["n"] -= 1
-            if not funded:
-                queues[bot].put(task); time.sleep(1.0); continue
             busy[bot] = True
             out("%s  …working" % colorize(bot))
             with state:
@@ -365,7 +361,7 @@ def run_firey(seats):
     print("\nDISPATCH   '@bot <task>' → one bot     '@everyone <task>' → all bots in parallel")
     print("           '@a @b <task>' → several     a busy bot QUEUES it (runs at its next {OVER})")
     print("           a task with NO @target is NOT sent — you'll get a reminder (explicit only).")
-    print("BUDGET     '$N' funds N turns (caps spend)     STATUS  /seated     LEAVE  Ctrl-D")
+    print("STATUS  /seated     LEAVE  Ctrl-D     (no budget — your dispatch is the throttle)")
     print("Reports land as each bot finishes; bots do NOT task each other — you're the sole dispatcher.")
     print("A bot catches up on the others' reports when you next dispatch to it (not mid-work).\n")
 
@@ -391,27 +387,24 @@ def run_firey(seats):
                 break
             if line == "/seated":
                 with state:
-                    out("seats: %s  ·  budget: %d turn(s)" % (
+                    out("seats: %s  ·  %d task(s) dispatched" % (
                         "  ".join("%s[%s%s]" % (b, "busy" if busy[b] else "idle",
                                                 "+%d" % queues[b].qsize() if queues[b].qsize() else "")
-                                  for b in seats), budget["n"]))
+                                  for b in seats), dispatched["n"]))
                 continue
-            targets, task, budget_add = firey_route(line, seats)
-            if budget_add > 0:
-                with state:
-                    budget["n"] += budget_add
-                out("(budget funded: +%d  →  %d turn(s))" % (budget_add, budget["n"]))
+            targets, task = firey_route(line, seats)
             if task and targets:
                 with state:
                     transcript.append("Steve -> %s: %s" % (", ".join("@" + t for t in targets), task))
+                    dispatched["n"] += len(targets)
                 for t in targets:
                     queues[t].put(task)
                 kind = "@everyone" if len(targets) == len(seats) and len(seats) > 1 else ", ".join(targets)
                 out("(→ %s%s)" % (kind, "  [queued where busy]" if any(busy[t] for t in targets) else ""))
             elif task:        # a task but NO @target -> gentle reminder, dispatch NOTHING
                 out("(↯ where to? add '@bot' (one), '@a @b' (several), or '@everyone' (all). nothing sent.)")
-            elif budget_add == 0:
-                out("(dispatch: '@bot <task>' · '@a @b' · '@everyone' · '$N' fund · /seated · Ctrl-D)")
+            else:
+                out("(dispatch: '@bot <task>' · '@a @b' · '@everyone' · /seated · Ctrl-D)")
     finally:
         stop.set()
         for q in queues.values():
