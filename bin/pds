@@ -509,6 +509,18 @@ pds_make_attach_grant(){
   rm -f "$tmp"
 }
 
+# logs <bot|persona@proj> [-f] — show a session's durable error log (tee'd stderr). The whole
+# point: a crash is readable AFTER the fact, even if the session died and nobody was attached.
+cmd_logs(){
+  local name="${1:?usage: logs <bot|persona@proj> [-f]}"; shift || true
+  local follow=""; [ "${1:-}" = -f ] && follow="-f"
+  local base="$name"; case "$name" in *@*) base="${name%@*}";; esac
+  pds_bot_known "$base" || die "unknown bot '$base' (see: pds bots)"
+  local log; log="$(pds_brain "$base")/.logs/$name.log"
+  [ -e "$log" ] || die "no log yet for '$name' — it logs on its next launch ($log)"
+  exec tail ${follow:+-f} -n 300 "$log"
+}
+
 cmd_attach(){
   local bot="${1:?usage: attach <bot> | attach <persona>@<project> | attach <persona> --project <proj>}"
   shift || true
@@ -1154,19 +1166,29 @@ cmd_remote(){
   # launches never diverge — the bug where `pds attach hephaestus` dropped the sysadmin
   # bypass flag. An explicit --continue/--resume arg overrides only the session part.
   local flags; flags="$(pds_launch_flags "$bot")"
-  # An instance resumes ITS project's conversation: --continue keys to the desk (cwd), so each
-  # paper is its own thread. Persona perms/model still come from the resolver above.
-  if [ -n "$proj" ] && [ -z "$cont" ]; then cont="--continue"; fi
+  # An instance resumes ITS project's conversation — but ONLY if the desk has been opened before.
+  # A fresh desk has no conversation, and interactive `claude --continue` ERRORS ("No conversation
+  # found to continue") and exits. So: first open = fresh (mark it); resume thereafter. --continue
+  # keys to the desk (cwd), so each paper stays its own thread.
+  if [ -n "$proj" ] && [ -z "$cont" ]; then
+    if [ -f "$desk/.opened" ]; then cont="--continue"; else : > "$desk/.opened"; chown "$user:$GROUP" "$desk/.opened" 2>/dev/null || true; fi
+  fi
   if [ -n "$cont" ]; then
     flags="$(printf '%s' "$flags" | sed -E 's/(^| )(--continue|--resume [^ ]+)//g')"
     flags="$cont${flags:+ $flags}"
   fi
+  # Durable error log: tee the engine's STDERR (where crashes land) to a per-session log so a
+  # failure survives the pane dying AND survives nobody being attached — observability must not
+  # depend on catching it live. stdout/the TUI is untouched. Pairs with remain-on-exit (live).
+  local log="$brain/.logs/$iname.log"
+  mkdir -p "$brain/.logs" 2>/dev/null; chown "$user:$GROUP" "$brain/.logs" 2>/dev/null || true
   # SHELL=/bin/bash: bot users are nologin, so without it tmux runs the pane command
   # through /usr/sbin/nologin and the session exits instantly ("[exited]"). The supervisor
   # (pds-remote-run) sets the same. This is what forced an on-demand interactive bot
   # (e.g. Sangha) to need a bespoke launcher; with this, `pds remote <bot>` just works.
   exec sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" SHELL=/bin/bash \
-    tmux -L "pds-$bot" "${fopt[@]}" new-session -A -s "$iname" "cd '$workdir' && exec claude $flags --remote-control '$iname'"
+    tmux -L "pds-$bot" "${fopt[@]}" new-session -A -s "$iname" \
+      "cd '$workdir' && exec claude $flags --remote-control '$iname' 2> >(tee -a '$log' >&2)"
 }
 
 # spawn <persona> --project <proj> [--with p2,p3] — instantiate a persona on a project (a "desk").
@@ -1233,6 +1255,10 @@ EOF
     # deny-cloud) loads from the mind via HOME=mind, so it governs the instance — no copy needed.
     [ -f "$pmind/.mcp.json" ] && [ ! -f "$desk/.mcp.json" ] && cp "$pmind/.mcp.json" "$desk/.mcp.json"
     [ -f "$desk/instance.conf" ] || printf 'PROJECT=%s\nPERSONA=%s\nCONTINUE=1\n' "$proj" "$p" > "$desk/instance.conf"
+    # Pre-trust the desk + pre-accept onboarding in the persona's config so the interactive open
+    # NEVER stalls on claude's "trust this folder?" dialog (the desk is a brand-new dir to claude).
+    python3 "$PDS_PREFIX/libexec/pds-seed-claude-onboarding" "$pmind/.claude/.claude.json" "$desk" 2>/dev/null || true
+    chown "$puser:$GROUP" "$pmind/.claude/.claude.json" 2>/dev/null || true
     # the desk is the persona's: owner = persona, group = the project group so 2750 gives
     # TEAMMATES read-not-write (transparency) while only the persona writes. (proj-<proj> exists.)
     chown -R "$puser:$pgroup" "$desk"; chmod 2750 "$desk"
@@ -1459,6 +1485,7 @@ case "$cmd" in
   migrate) exec bash "$PDS_PREFIX/libexec/pds-migrate" "$@";;
   freedom) cmd_freedom "$@";;
   remote) cmd_remote "$@";;
+  logs) cmd_logs "$@";;
   spawn) cmd_spawn "$@";;
   instances) cmd_instances "$@";;
   archive-project) cmd_archive_project "$@";;
