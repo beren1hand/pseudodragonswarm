@@ -1420,11 +1420,10 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   msg --from X --to Y [--subject S] "body"   bot-to-bot mail
   inbox <bot> [--read]      list/read a bot's inbox
   bots                      list bots + service state
-  auth <bot> | auth --all [--from-host | --import <file>]
-                            authenticate claude bots (sudo). --all shares one login;
-                            --from-host / --import seed from an existing login (no browser)
-  authall                   bots 401'ing ("Please run /login")? FORCE a fresh keytab login,
-                            redistribute, and restart the keytab bots. The fix-it button.
+  auth <bot>                authenticate ONE claude bot (sudo) — its own login, its own
+                            0600 credential. (keytab --all/--redistribute/--from*/--import: RETIRED)
+  authall                   read-only fleet health: each bot's own login present, distinct,
+                            non-expired; walks you through `pds auth <bot>` for the unhealthy.
   auth-status               which claude bots are authenticated
   telegram add <bot> <token> | telegram list | telegram remove <bot>   (bot=council for the moderated front door)
   remote <bot>              talk to a bot live via the Claude app (remote-control; claude engine)

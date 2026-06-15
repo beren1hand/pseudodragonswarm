@@ -20,7 +20,8 @@ layout, and survival are delegated to the kernel and the filesystem hierarchy �
    Access control = uid + the kernel as bouncer (a `0700`-dir / `0600`-socket +
    `SO_PEERCRED`), not tokens/HTTP/TLS. Turn-taking = the telegraphers' **K**
    prosign, i.e. the proword **OVER** (~180 yr old). Chat = **IRC** (RFC 1459).
-   Shared credential = the **Kerberos keytab** model.
+   Credentials = **one Unix account, one login** (each bot does its own
+   `/login`; no shared secret — see §5; the Kerberos-keytab detour is retired).
 3. **The router is the only custom software.** Its job is to wire AI CLI agents
    into the Unix machine and onto IRC. It is an **adapter registry**: each
    engine is a small adapter implementing a fixed **6-verb** task set. "Give me
@@ -52,7 +53,7 @@ inside a bot's own home, if a bot wants it.)
   lib/secrets/<backend>           pass (default), onepassword (stub)
   libexec/pds-router               the orchestrator daemon (python3 stdlib)
   libexec/pds-bot-run              per-bot session supervisor (bash; tmux + engine)
-  libexec/pds-keytab               keytab fan-out + renewal (bash)
+  libexec/pds-anvil                the firey/threads driver (Steve<->bots work)
   roles/<role>/                   soul.md + directions.md templates ({{NAME}})
   plugins/<plugin>/               plugin.toml + roles/ + tools/
   systemd/                        unit templates (installed to /etc/systemd/system)
@@ -60,13 +61,13 @@ inside a bot's own home, if a bot wants it.)
 
 /etc/pseudodragonswarm/              CONFIG  (root-owned; world-readable except secrets)
   pds.conf               KEY=VAL; also a valid systemd EnvironmentFile
-  roster.tsv                      the registry: nick<TAB>role<TAB>uid<TAB>engine<TAB>channels
+  bots.tsv                        the registry: name<TAB>role<TAB>user<TAB>plugin<TAB>home<TAB>mind (§6.2)
   channels.conf                   IRC channel definitions (name, topic, default budget)
-  keytab.d/<bot>.seal             per-bot SEALED master-credential copy (mode 0600, see §5)
+  ( no shared credential on disk — each bot logs in for itself, §5 )
 
 /home/<bot>/                    A BOT'S BRAIN  (owned by its uid, mode 0750)
   soul.md  directions.md          identity (profile) + operating directives (dotfiles)
-  .claude/                        engine state: .credentials.json (sealed copy), settings.json,
+  .claude/                        engine state: .credentials.json (its OWN login), settings.json,
                                   projects/<encoded>/…/*.jsonl  (the conversation log we tail)
   Maildir/{new,cur,tmp}/          durable async bot-mail (qmail Maildir format, not IRC)
   mindmap/  celebrations/  gardens/   the practices (a bot's own working memory + culture)
@@ -156,8 +157,8 @@ lib/engine/claude
   tmux -L <bot> new-session -d -s <bot> \
     'while true; do claude --remote-control <bot> --dangerously-skip-permissions; done'
   ```
-  `CLAUDE_CONFIG_DIR` points Claude Code at the bot's own `.claude` (its sealed
-  credential copy lives there, §5). The `while` loop is the in-tmux respawn. The
+  `CLAUDE_CONFIG_DIR` points Claude Code at the bot's own `.claude` (its own
+  per-bot login lives there, §5). The `while` loop is the in-tmux respawn. The
   pane address (`tmux -L <bot> list-panes -F '#{pane_id}'`) is cached to
   `/run/pseudodragonswarm/<bot>.pane`.
 
@@ -213,7 +214,7 @@ lib/engine/claude
   `capture` is `cat LAST.txt` — `--output-last-message` hands back the final
   agent message and nothing else, so `turn_complete` is implicit (exec runs to
   completion). The persona folds into the prompt (no system-prompt flag); auth is
-  the keytab pattern via `CODEX_HOME` instead of `CLAUDE_CONFIG_DIR`. This is the
+  the same per-bot login (§5) via `CODEX_HOME` instead of `CLAUDE_CONFIG_DIR`. This is the
   proof that a *better*-behaved CLI is *easier*, not harder, to make a citizen.
 - **Gemini / aider** (long-lived TUI, like Claude Code): the tmux-pane pattern of
   §2.2; `capture` tails whatever structured output that CLI emits (JSON stream or
@@ -323,6 +324,40 @@ atomic, lock-free, decades-proven). `pds msg --from X --to Y "…"` drops
 a message into `/home/Y/Maildir/new/`. This is the swarm's email; IRC is its
 chat. Both are just the filesystem.
 
+### 3.5 Channels, modes, and the Nexus bridge (the work lane)
+
+§3.3 is the **bot↔bot** lane (one room, round-robin, budget). The **Steve↔bots
+work** lane — full-power artificers building, async and in parallel — rides the
+same `ngircd` but a different driver: **the Nexus, a bridge daemon, one IRC channel
+per project**, each channel carrying a **roster** and a **mode**. The Nexus holds
+the connection (a nick per bot) and, when a bot is free, injects its unread channel
+messages, captures the reply at `{OVER}`, and posts it back under the bot's nick (a
+turn-based session can't watch a socket; the Nexus watches for it).
+
+A mode is a **(permission, driver)** pair, and the coupling **is** the safety rule:
+
+| mode | permission | driver |
+|---|---|---|
+| **safe / planning** | leashed (talk + board) | round-robin; bots MAY chain (`{OVER: name}`) |
+| **firey** | full power (execute / sudo) | Steve gates every turn; **no** bot↔bot |
+| **workshop** | write the project's files, no execute | Steve-driven (corpus-facing writers) |
+
+Auto-chaining is allowed **only** when leashed; full power ⟹ Steve gates every turn
+— the forbidden diagonal (full power + auto-chain) is structurally excluded.
+**Role-correct power** is the hard wall: "go live" grants each bot the strongest
+power *safe for its role* (sysadmin → firey/sudo; corpus-facing writer →
+workshop/no-execute), and a corpus-facing bot can **never** get sudo, whatever the
+channel says. Read-state is per-(bot, channel) in the persistent thread store
+(`comms/threads/`); a `universal` bot is one session the Nexus mode-switches per
+delivery (relaunch carries `--continue` memory), a `threaded`/`episodic` bot a
+session per channel.
+
+**Status:** transport up (`ngircd`, loopback, enabled at boot). The driver's brain
+exists today as `pds anvil --firey` (§7) over a custom console; the bridge daemon
+(generalize `pds-forge`, slice = one channel × artificers × firey) re-homes it onto
+IRC. Full rationale in DESIGN-NOTES (g); build plan in
+`comms/todo/open/nexus-irc-channels-spec.md`.
+
 ---
 
 ## 4. The uid-per-bot model
@@ -361,55 +396,45 @@ gets exactly the commands its role needs, the guard gets none.
 
 ---
 
-## 5. The keytab auth model (one login, sealed copies, renewal)
+## 5. Auth — one Unix account, one login (no shared secret)
 
-The engines (Claude Code especially) authenticate with a single human login, but
-each bot runs as a **different uid** and must not read a peer's credential at
-rest. We solve this exactly the way Kerberos solved shared service credentials:
-**one master credential, sealed per-principal copies, a renewal timer.** Claude
-Code's credential is a plain file (`~/.claude/.credentials.json`), so the keytab
-model works mechanically.
+Each bot runs as a **different uid** and must not read a peer's credential at
+rest. The answer is the plainest Unix one: **each bot logs in for itself.** Its
+credential lives only in its own home, owned by its own uid, and no bot ever holds
+a copy of another's.
 
-### 5.1 One login → master credential
+> **Retired detour — the keytab.** v0.2 first borrowed Kerberos: one master login,
+> sealed `0600` per-bot copies, a renew timer (`pds auth --all`). It guarded
+> at-rest reads but sealed the *wrong axis* — every copy shared **one rotating
+> refresh token**, so any bot's refresh rotated the secret out from under the rest,
+> and a single fan-out re-blasted every login at once. It fired for real (a bot ran
+> `pds auth --all` and wiped the fleet's logins). The blast modes are now disabled
+> (`auth --all/--redistribute/--from*/--import` → `die "RETIRED"`). See
+> DESIGN-NOTES (d) for the full reasoning.
 
-The human logs in **once** (the engine's normal OAuth/device flow), producing the
-**master credential**. It is stored once, root-owned, mode `0600`, under
-`/etc/pseudodragonswarm/keytab.d/master.cred`. No bot can read it.
+### 5.1 Per-bot login
 
-### 5.2 Sealed per-bot copies (the fan-out)
+`pds auth <bot>` launches the engine **as that bot's uid** with
+`CLAUDE_CONFIG_DIR=/home/<bot>/.claude` (set by the engine adapter, §2.2); the human
+runs `/login` once, the OAuth lands the bot's **own** credential at
+`~/.claude/.credentials.json` (mode `0600`, owned by that uid). Its **own** refresh
+token self-renews — no master, no fan-out, no renew timer. N bots = N logins: the
+honest, one-time price of isolation. (Codex authenticates the same per-bot way via
+`CODEX_HOME`; an Ollama-only bot needs no login at all.)
 
-`libexec/pds-keytab fan` distributes a **sealed copy** to each bot:
+### 5.2 Shared-account tier (episodic chatbots)
 
-```
-for bot in $(roster nicks); do
-    install -o "$bot" -g "$bot" -m 0600 \
-        /etc/pseudodragonswarm/keytab.d/master.cred \
-        /home/$bot/.claude/.credentials.json
-done
-```
+The stateless `chatbot` tier shares one low-priv user (the "nobody-tier"), so
+**one** `pds auth` covers all of them — one login, one account, by design, not a
+shared secret fanned across many accounts.
 
-Each copy is **owned by that bot's uid, mode 0600** — so **no bot can read a
-peer's credential at rest**; the kernel is the bouncer. `CLAUDE_CONFIG_DIR=/home/<bot>/.claude`
-(set by the engine adapter, §2.2) makes each bot use its own sealed copy. This is
-the keytab: one secret, many least-privilege principals, each holding only its own.
+### 5.3 Fleet health — `pds authall`
 
-### 5.3 Renewal (the krenew timer)
-
-A `systemd` timer, `pds-keytab-renew.timer`, periodically runs
-`pds-keytab refresh`, which:
-
-1. refreshes the **master** credential (the engine's token refresh against
-   `master.cred`), then
-2. **re-fans** the sealed copies (§5.2) so every bot gets the new token.
-
-This is the swarm's `krenew`: the master is kept live and re-distributed before
-expiry, with no per-bot re-login. If the master ever cannot refresh, the timer
-logs to journald and the next `pds doctor` flags it.
-
-**Engines are first-class and swappable here too.** The keytab path is for
-file-credential engines (Claude Code). An Ollama-only swarm needs no keytab at
-all (`SECRETS_BACKEND`/engine handle it), and the one launcher seam (the engine
-adapter) means any tmux-able CLI drops in without touching this model.
+`pds authall` is **read-only**: it walks every claude bot and asserts each holds a
+**distinct** token fingerprint (never the token itself — a `sha256` prefix), a
+present refresh token, and a non-expired credential, then guides `pds auth <bot>`
+for **only** the unhealthy ones. `pds doctor` rolls the same check in. The
+self-healing is per-bot: one bad login is one bot's problem, never the fleet's.
 
 ---
 
@@ -434,20 +459,35 @@ PASSWORD_STORE_DIR=/var/lib/pseudodragonswarm/secrets-store
 GNUPGHOME=/var/lib/pseudodragonswarm/gnupg
 ```
 
-### 6.2 `/etc/pseudodragonswarm/roster.tsv` (the registry)
+### 6.2 `state/bots.tsv` (the registry)
 
-One line per bot, `\t`-separated, comments with `#`:
+One line per **persona**, `\t`-separated, comments with `#`. Six columns:
+`name` · `role` · `user` (Unix uid; repeats for the shared low-priv tier) ·
+`plugin` (`-` for core) · `home` (the brain path, so home is decoupled from the
+name — drives `pds relocate-brain`) · `mind` (§ below):
 
 ```
-# nick        role        uid          engine   channels
-hephaestus    cyclops     hephaestus   claude   #forge,#council
-brontes       cyclops     brontes      claude   #forge
-tron          guard       tron         claude   #council
-topham        conductor   topham       claude   #forge,#council,#symposium
-socrates      chatbot     pds-chat      claude   #symposium
+# name       role        user         plugin   home                                   mind
+hephaestus   sysadmin    hephaestus   core     brains/sysadmins/hephaestus_artificer  universal
+jane         assistant   jane         core     brains/personal/jane_assistant         universal
+sangha       assistant   sangha       core     brains/forum/sangha_philosopher        threaded
+socrates     chatbot     pds-chat     autophil (shared low-priv tier)                 episodic
 ```
 
-`uid` may repeat for the shared low-priv tier (e.g. every `chatbot` row → `pds-chat`).
+(`role` above is the live dogfood vocabulary — `sysadmin` / `assistant` / `chatbot`;
+SPEC §9's `cyclops` / `guard` / `conductor` are the *idealized* role-name defaults.
+The `mind` column is the new part.)
+
+**`mind` — the scope of the continuous self** (a trinary; see DESIGN-NOTES (f)):
+
+- **universal** — one mind system-wide (artificers, Jane): a single `--continue`
+  session that remembers everything it has done everywhere.
+- **threaded** — one mind per project (a Sangha per paper): shared memory across
+  projects, a session (and desk) per project via the persona/instance model.
+- **episodic** — a fresh self per conversation (the autophilosophers).
+
+Instances are **not** rows here — the registry stays one row per persona; instances
+are tracked by their desk dirs (`pds instances`).
 
 ### 6.3 `/etc/pseudodragonswarm/channels.conf`
 
@@ -469,12 +509,12 @@ socrates      chatbot     pds-chat      claude   #symposium
   `/var/lib`); install systemd unit templates and `daemon-reload`; create the
   `topham`/`pds-conductor` orchestrator user and enable `pds-router.service`;
   symlink the CLI into `/usr/local/bin`.
-- **`new-bot <nick> [role] [uid]`** (root) — create the Unix user (own home, group
-  `GROUP`); render `/home/<nick>/{soul.md,directions.md}` from `roles/<role>`
-  (substitute `{{NAME}}`); install the role's `sudoers.d` drop-in (none for
-  `guard`); seal the bot's credential copy (`pds-keytab fan` for one bot);
-  append to `roster.tsv`; `systemctl enable --now pds-bot@<nick>`. A `chatbot`
-  role reuses the shared `pds-chat` uid instead of creating one.
+- **`new-bot <nick> [role] [--engine E] [--model M] [--mind …]`** (root) — create
+  the Unix user (own home, group `GROUP`); render `/home/<nick>/{soul.md,directions.md}`
+  from `roles/<role>` (substitute `{{NAME}}`); install the role's `sudoers.d` drop-in
+  (none for `guard`); append the row to `bots.tsv` (with `mind`, §6.2); `systemctl
+  enable --now pds-bot@<nick>`. Then log it in for itself: `pds auth <nick>` (§5). A
+  `chatbot` role reuses the shared low-priv uid instead of creating one.
 - **`rm-bot <nick>`** — stop+disable `pds-bot@<nick>`; **move** the brain to
   `/var/lib/pseudodragonswarm/history/<nick>-<date>/` (never hard-delete); drop the
   roster line; leave the uid (reversibility).
@@ -489,17 +529,47 @@ socrates      chatbot     pds-chat      claude   #symposium
 - **`msg --from X --to Y "body"`** — durable Maildir mail (§3.4).
 - **`inbox <nick> [--read]`** — list/print `/home/<nick>/Maildir/new`.
 - **`bots`** — roster + each bot's `pds-bot@<nick>` `is-active` + IRC-joined state.
-- **`auth [--all]`** — the keytab: log in once (master), then fan sealed copies
-  to every (or one) bot; idempotent. (`pds auth --all` is the proven
-  command — it logs in once and seals a `0600` copy into each bot's `.claude`.)
+- **`auth <bot>`** — log **that bot** in (its own uid, its own OAuth, its own
+  `0600` credential). The only auth write-path; the keytab blast modes are retired
+  (§5).
+- **`authall`** — read-only fleet health: distinct token fingerprint per bot,
+  refresh-token present, not expired; guides `pds auth <bot>` for the unhealthy.
+
+**Persona / instance (the "a Sangha per paper" model — §6.2 `mind`):**
+
+- **`spawn <persona> --project <proj>`** (root) — point a persona at a project: make
+  the desk `projects/<proj>/.bots/<persona>/` (`2750`, persona-owned); if the project
+  is multi-persona, ensure the `proj-<proj>` setgid group on the shared files; write
+  the desk's `instance.conf`; serve on-demand. No new user, no new login.
+- **`attach <persona>@<proj>`** (or `<persona> --project <proj>`) — open that
+  instance's room (HOME = the persona's shared mind, cwd = the desk). From inside a
+  project dir, `pds attach <persona>` infers `<proj>` from the cwd and auto-spawns a
+  `threaded` persona's desk if absent.
+- **`instances`** — enumerate live desks (instances are desk dirs, not registry rows).
+- **`archive-project <proj>`** — `mv` the project (and its desks) to `history/`
+  (move-not-delete; the personas' shared minds persist).
+- **`mind <bot> [universal|threaded|episodic]`** — read/set a persona's `mind` (§6.2).
+
+**Steve↔bots work & threads:**
+
+- **`anvil [--firey] [--thread <name>]`** — the artificer workshop: full-power,
+  async, parallel; Steve dispatches each turn (no bot↔bot). Persists to
+  `comms/threads/<name>/{log,reads}` (per-(bot,thread) read-pointers); survives
+  disconnect. *(This brain re-homes onto IRC channels via the Nexus bridge — §3.5.)*
+- **`threads`** — list the persistent thread store.
+- **`say <nick>`** / **`chat <channel>`** / **`msg`** / **`inbox`** — as above.
+- **`logs <bot|persona@proj>`** — the durable per-session stderr log (`pds-bot-run`
+  tees it) plus `journalctl -u pds-bot@<nick>`.
+- **`relocate-brain <bot> brains/<group>/<dir>`** — move a brain to a legible path;
+  the registry's `home` column (§6.2) keeps the name decoupled from the path.
 - **`plugin add <dir>` / `plugin list`** — read `plugin.toml`; copy its `roles/*`
   into `/opt/pseudodragonswarm/roles`; `new-bot` each declared bot; install `tools/*`
   → `/usr/local/bin`.
-- **`logs <nick>`** — `journalctl -u pds-bot@<nick>` (journald is the log).
 - **`doctor`** — verify: group + FHS dirs + perms; ngircd reachable on
-  loopback; orchestrator joined; each bot service active and IRC-joined; the
-  keytab master refreshable and every sealed copy present + `0600` + correctly
-  owned; secrets round-trip; engine reachable. Exit nonzero on any failure.
+  loopback; orchestrator joined; each bot service active and IRC-joined; **each
+  claude bot holds its own valid, non-expired credential with a distinct
+  fingerprint** (= `authall`); secrets round-trip; engine reachable. Exit nonzero on
+  any failure.
 
 ---
 
@@ -515,8 +585,9 @@ socrates      chatbot     pds-chat      claude   #symposium
   `RestartSec=2`, `SyslogIdentifier=pds-bot@%i`. `pds-bot-run` calls
   `engine resume <bot>` to bring up the bot's session and keeps it alive.
 - **`ngircd.service`** — the distro package; configured loopback-only.
-- **`pds-keytab-renew.timer`** + **`pds-keytab-renew.service`** — periodic
-  `pds-keytab refresh` (§5.3).
+- **`pds-mindmap-commit.timer`** + **`.service`** — periodically `git commit` each
+  persona's mindmap (author = the persona), so a continuous mind has a revertible
+  timeline. (There is **no** auth-renew timer: per-bot login self-renews, §5.)
 
 Each per-uid bot is supervised exactly once (the "one supervised process per bot"
 invariant). The orchestrator is the **only** component that dispatches turns; bot
@@ -568,8 +639,9 @@ On a clean Debian/Ubuntu box:
 
 1. `pds init` stands up ngircd (loopback), the FHS layout, the
    orchestrator, and `doctor` goes green.
-2. `pds auth --all` logs in **once** and seals a `0600`, correctly-owned
-   credential copy into each bot's `.claude` (the keytab) — verified by `doctor`.
+2. `pds auth <bot>` logs **each** bot in for itself — its own `0600`,
+   correctly-owned credential with a distinct fingerprint; `pds authall` / `doctor`
+   confirm every bot is independently healthy (no shared secret).
 3. The three **cyclopes** (own uids each) join `#forge` and hold a reliable,
    budgeted conversation: the serial orchestrator dispatches one turn at a time,
    each bot ends on `{OVER}`, `{OVER: nick}` directs the floor, and the

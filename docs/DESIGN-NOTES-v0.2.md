@@ -158,23 +158,40 @@ on a **shared config dir** so multiple bots could share one credential by readin
 the same files. The first doesn't scale (N logins for N bots); the second leaks
 (every bot can read the shared credential at rest).
 
-**NOW** — **One login, intelligently shared — the keytab model.** A single OAuth
-login lands **one master credential**. From it, **sealed per-bot copies** are
-fanned out into each bot's *own* `.claude` (mode `600`, owned by that bot's uid),
-so **no bot can read a peer's credential at rest.** A **renewal timer** refreshes
-the master and re-fans the sealed copies — the swarm's equivalent of Kerberos
-`krenew`. This works because Claude Code's credential is a plain file
-(`~/.claude/.credentials.json`), so the keytab pattern applies directly. Engines
-stay first-class and pluggable (Claude Code **or** Ollama), behind one launcher
-seam; any tmux-able CLI drops in via a new adapter.
+**A detour we took and retired — the keytab (2026-06-15).** We *did* adopt the
+Kerberos keytab model for a while: one master login → **sealed `0600` per-bot
+copies** fanned into each bot's own `.claude` → a renew timer (`pds auth --all` /
+`--redistribute`). It guarded at-rest reads correctly — but it sealed the *wrong
+axis*. The copies all carried **one shared rotating refresh token**, so any single
+bot's token-refresh rotated the secret out from under every other bot, and one
+fan-out command re-blasted every bot's login at once. That failure mode fired for
+real: **arges ran `pds auth --all` on 2026-06-15 and wiped the whole fleet's
+logins** in a single stroke. Sealing made each copy unreadable by peers; it did
+nothing about the shared secret being a single point of fleet-wide failure.
 
-**WHY** — This takes the *one login* convenience of the shared-dir approach and
-the *per-bot isolation* of separate logins, and keeps both, by borrowing the
-oldest proven answer to "one credential, many principals": Kerberos's keytab,
-distributing sealed, per-identity copies rather than a shared blob. One human
-login; N sealed copies the kernel keeps separated; a timer that re-fans on
-renewal. *Proven in the VM this session: `pds auth --all` mechanically
-verified, producing sealed `pds-sage:600` copies.*
+**NOW** — **Per-bot login, full stop.** Each bot's uid does its **own**
+`claude /login`: its own OAuth dance, its own refresh token, in its own `0600`
+`~/.claude/.credentials.json` owned by that uid. N bots = N logins — accepted as
+the honest price of isolation, paid once per bot (the refresh token self-renews;
+no fan-out, no shared master, no renew timer). `pds auth <bot>` is the **only**
+write path; the keytab blast modes (`--all` / `--redistribute` / `--from*` /
+`--import`) are disabled and `die` with a RETIRED message so the arges incident
+can't recur. `pds authall` is now a **read-only fleet health check** — it asserts
+each claude bot holds a *distinct* token fingerprint, a present refresh token, and
+a non-expired credential, and walks you through `pds auth <bot>` for only the
+unhealthy ones. Engines stay first-class and pluggable behind the one launcher
+seam (Codex authenticates the same per-bot way via `CODEX_HOME`).
+
+**WHY** — The keytab optimized for *one login* and paid for it with a shared
+rotating secret; the right invariant turned out to be the opposite. Each principal
+holding **its own** credential means each bot **self-heals** independently and no
+single action — a bug, a fat-finger, or a confused bot following a stray
+instruction — can take down more than one login. That is just the older, plainer
+Unix answer (one account, one credential, the kernel keeps them apart) winning
+over the cleverer shared-secret one. The convenience we gave up (a single human
+login) was worth far less than the blast-radius we bought back. *Lesson banked:
+when "intelligently shared" and "isolated" pull apart, isolation wins — the clever
+sharing was a liability hiding as a convenience.*
 
 ---
 
@@ -207,6 +224,109 @@ Framing it as conventions-over-Unix means the OS carries the weight and our
 maintained surface shrinks to one well-defined adapter contract. Smaller custom
 surface, more durable system, and a clean extensibility story: new engines are
 new adapters, not new subsystems.
+
+---
+
+## (f) Personas, instances, and the *mind* — the scope of a continuous self
+
+*Added 2026-06-15.*
+
+**WAS** — One shape of bot: a uid whose home **is** its brain **is** its single
+`--continue` session. Fine for a sysadmin (one mind, everywhere) — but it had no
+first-class way to express *"a Sangha per paper."* Wanting one philosopher to work
+on three of Steve's papers without bleeding context between them left two bad
+options: cram all three into one undifferentiated session, or fork a whole new bot
+(new uid, new home) per paper — and post-keytab, **a new uid = a new browser
+login**, so "a fresh bot per paper" had just become genuinely expensive.
+
+**NOW** — Split **persona** from **instance**, and make **mind** a declared
+property of the roster.
+
+- A **persona** is one Unix user / one login / one home = the **shared mind**
+  (canon + git-backed mindmap + memory). The persona is the *continuous self*.
+- An **instance** is that same persona **pointed at a project desk**:
+  `cwd = projects/<proj>/.bots/<persona>/`, a per-project room (session), the
+  project's sources ensembled onto the persona's base reading-list. Spawning an
+  instance is `mkdir`+`chown` a desk and starting a project-room session — **no new
+  user, no new login.**
+- **`mind`** (roster column) names *the scope of the continuous self*, a trinary:
+  **universal** = one mind system-wide (artificers, Jane); **threaded** = one mind
+  per project (a Sangha per paper — shared memory across papers, isolated
+  conversation per paper); **episodic** = a fresh self per conversation (the
+  stateless forum autophilosophers — Socrates / Aristotle, who wake fresh per
+  question; distinct from the *threaded* project-personas that keep a per-paper mind).
+- Verbs: `pds spawn <persona> --project <proj>`, `pds attach <persona>@<proj>`,
+  `pds instances`, `pds archive-project` (move-to-`history/`, not delete).
+- **Group algebra:** a single-persona project needs no group (the persona owns its
+  desk and the shared files); a multi-persona *team* (e.g. sangha + autosteve on one
+  paper) gets one `proj-<proj>` setgid group on the shared `drafts/ notes/ sources/`
+  (`g+rwX`), while each `.bots/<persona>/` desk stays `2750` persona-private.
+
+**WHY** — Once a uid costs a login, isolation-by-uid is the wrong knob for
+"same mind, different desk." The persona/instance split makes per-paper isolation
+**free**: same user, same login, same memory; only the cwd (desk) and the room
+(session) differ, and Claude Code already keys `--continue` per-cwd, so the
+conversation isolation falls out for nothing. The `mind` trinary names the one
+thing that actually varies between bot *kinds* — the **scope of the continuous
+self** — instead of conflating "what kind of bot" with "how its sessions are cut."
+And provenance (which project a thought came from) rides in the mindmap's
+`projects/<proj>/` annex + the git commit, **not** in the uid — so attribution is a
+property of the note, and the un-poisonable-corpus invariant (corpus stays
+gateway-only, read-only) holds regardless of how coarse the uid grain is. *Proven
+this session: sangha spawned @ ai_mindfulness — desk `2750`, in `proj-ai_mindfulness`,
+shared mind git-backed and committed as the persona, corpus wired read-only.*
+
+---
+
+## (g) The Nexus over IRC — channels, modes, and role-correct power
+
+*Added 2026-06-15. Builds on (a) chat/transport; supersedes the custom anvil
+console (keeps its brain).*
+
+**WAS** — (a) settled the **bot↔bot** lane: one room, a serial orchestrator,
+round-robin, a `$N` budget, `{OVER}`. But **Steve↔bots WORK** — full-power
+artificers building in parallel ("the firey anvil") — doesn't fit round-robin (it's
+async, human-gated, no bot-to-bot chaining), and the first cut hand-rolled a custom
+console whose two rough edges (async-print-while-typing, a clean abort) were
+ballooning the UI.
+
+**NOW** — **The Nexus is a bridge daemon over the same local `ngircd`: one IRC
+channel per project, each with a roster and a MODE.** A claude session is
+turn-based, not an event loop, so it can't "sit in IRC and watch" — the Nexus holds
+the connection (a nick per bot), and when a bot is *free* it injects that bot's
+unread channel messages, captures the reply at `{OVER}`, and posts it back under the
+bot's nick. Modes are a **(permission, driver)** pair:
+
+| mode | permission | driver |
+|---|---|---|
+| **safe / planning** | leashed (talk + board) | round-robin; bots MAY chain (`{OVER: name}`) |
+| **firey** | full power (execute / sudo) | Steve gates every turn; **no** bot↔bot |
+| **workshop** | write the project's files, no execute | Steve-driven; for corpus-facing writers |
+
+**The coupling is the safety rule:** auto-chaining (bots triggering each other) is
+allowed **only** when leashed; full power ⟹ Steve gates every turn. The forbidden
+diagonal — **full power + auto-chain** — is exactly "this gets out of hand," and the
+modes structurally exclude it. **Role-correct power** is the hard wall: the channel
+command "go live" grants each bot the strongest power *safe for its role* — a
+sysadmin → firey (sudo); a corpus-facing writer → workshop (write files, never
+execute) — and a corpus-facing bot can **never** be handed sudo, whatever the
+channel says. Read-state is **per-(bot, channel)** (persistent read-pointers in the
+thread store). A **universal** bot runs ONE session the Nexus mode-switches per
+delivery (relaunch; `--continue` carries the universal memory); a **threaded /
+episodic** bot gets a session per project channel.
+
+**WHY** — IRC is the OS-native multi-user chat — a room *is* a socket, the purest
+form of "a swarm is a Unix machine." It dissolves the console's two rough edges for
+free and throws in scrollback, notifications, logging, and **Steve's phone**;
+channels *are* the per-project threads, natively. So we keep the brain we already
+built (the firey scheduler, the anvil's leash/restore = the mode switch, the
+per-room sessions = episodic channels, the persistent read-pointers, the roster) and
+swap only the **face** (custom console → IRC). And the `(permission, driver)` modes
+encode the swarm's one non-negotiable safety invariant — *full power and
+bots-triggering-each-other must never coexist* — as a **structural property of the
+room**, not a runtime check that could be forgotten. *Status: transport up (`ngircd`,
+loopback, enabled at boot); the bridge daemon (generalize `pds-forge`) is the next
+build, sliced as one channel × the artificers × firey end-to-end.*
 
 ---
 
