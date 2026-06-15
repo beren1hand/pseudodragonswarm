@@ -109,6 +109,19 @@ pds_conf_get(){ awk -F= -v k="$2" '$1==k{sub(/^[^=]*=/,"");sub(/[[:space:]]*#.*$
 # persona-instance-model. (No new Unix user — instances reuse the persona's one login.)
 pds_desk(){ printf '%s/projects/%s/.bots/%s\n' "${SWARM_ROOT%/}" "$2" "$1"; }
 
+# pds_project_from_cwd — if the current directory is anywhere inside a project tree
+# (`$SWARM_ROOT/projects/<name>/...`), echo <name> (the FIRST component under projects/, so any
+# depth of subdirectory resolves to the one project). Empty otherwise. Pure path logic — no stat,
+# so it works for an unprivileged caller who can't see into a project's group-only desks.
+pds_project_from_cwd(){
+  local cwd root rest
+  cwd="$(pwd -P 2>/dev/null)" || return 0
+  root="$(cd "${SWARM_ROOT%/}/projects" 2>/dev/null && pwd -P)" || return 0
+  case "$cwd/" in
+    "$root/"*) rest="${cwd#"$root/"}"; printf '%s' "${rest%%/*}";;
+  esac
+}
+
 # pds_launch_flags <bot> — the SINGLE source of truth for a Claude bot's launch flags,
 # used by BOTH launch paths (the supervisor pds-remote-run AND on-demand cmd_remote/attach)
 # so they can never diverge. Reads per-bot "default state" from <brain>/engine.conf:

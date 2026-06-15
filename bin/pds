@@ -530,6 +530,17 @@ cmd_attach(){
   case "$bot" in *@*) proj="${bot#*@}"; bot="${bot%@*}";; esac
   while [ $# -gt 0 ]; do case "$1" in --project|-p) proj="${2:-}"; shift 2;; *) shift;; esac; done
   pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
+  # cwd-inference: if no project was named and you're standing INSIDE a project tree, launch that
+  # project's instance of this bot — but only if a desk actually exists there (else fall back to
+  # the singleton). The desk lives in a group-only dir the human can't stat, so we confirm it via
+  # the passwordless `pds has-desk` (covered by the existing `sudo pds` grant). So: `cd` into a
+  # project, type the bot name, and it just opens the project one.
+  if [ -z "$proj" ]; then
+    local iproj; iproj="$(pds_project_from_cwd)"
+    if [ -n "$iproj" ] && sudo -n pds has-desk "$bot" "$iproj" >/dev/null 2>&1; then
+      proj="$iproj"
+    fi
+  fi
   local sock="pds-$bot" user target="$bot"
   [ -n "$proj" ] && target="$bot@$proj"
   user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"
@@ -1515,6 +1526,7 @@ case "$cmd" in
   threads) cmd_threads "$@";;
   spawn) cmd_spawn "$@";;
   instances) cmd_instances "$@";;
+  has-desk) [ -d "$(pds_desk "${1:?bot}" "${2:?proj}")" ];;   # internal: exit 0 if <bot> has a desk on <proj> (cwd-inference)
   archive-project) cmd_archive_project "$@";;
   mindmap-commit) cmd_mindmap_commit "$@";;
   audit) cmd_audit "$@";;

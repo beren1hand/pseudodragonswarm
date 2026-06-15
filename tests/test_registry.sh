@@ -107,4 +107,17 @@ rm -f "$SWARM_ROOT/state/anvil/hephaestus.restrict"
 assert_eq "pds_desk -> projects/<proj>/.bots/<persona>" \
   "$SWARM_ROOT/projects/emptiness/.bots/sangha" "$(pds_desk sangha emptiness)"
 
+# --- pds_project_from_cwd: cwd anywhere in a project tree -> the FIRST child of projects/ ------
+mkdir -p "$SWARM_ROOT/projects/emptiness/drafts/deep/sub" "$SWARM_ROOT/projects/emptiness/.bots/sangha/work" "$SWARM_ROOT/brains/sangha"
+assert_eq "at the project root -> project name" "emptiness" \
+  "$(cd "$SWARM_ROOT/projects/emptiness" && pds_project_from_cwd)"
+assert_eq "deep subdir -> still the project (first child of projects/)" "emptiness" \
+  "$(cd "$SWARM_ROOT/projects/emptiness/drafts/deep/sub" && pds_project_from_cwd)"
+assert_eq "inside a desk -> still the project" "emptiness" \
+  "$(cd "$SWARM_ROOT/projects/emptiness/.bots/sangha/work" && pds_project_from_cwd)"
+assert_eq "outside projects/ (a brain) -> empty (singleton)" "" \
+  "$(cd "$SWARM_ROOT/brains/sangha" && pds_project_from_cwd)"
+assert_eq "at projects/ itself (no project component) -> empty" "" \
+  "$(cd "$SWARM_ROOT/projects" && pds_project_from_cwd)"
+
 finish
