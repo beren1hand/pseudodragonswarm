@@ -125,17 +125,24 @@ pds_conf_get(){ awk -F= -v k="$2" '$1==k{sub(/^[^=]*=/,"");sub(/[[:space:]]*#.*$
 # persona-instance-model. (No new Unix user — instances reuse the persona's one login.)
 pds_desk(){ printf '%s/projects/%s/.bots/%s\n' "${SWARM_ROOT%/}" "$2" "$1"; }
 
-# pds_project_from_cwd — if the current directory is anywhere inside a project tree
-# (`$SWARM_ROOT/projects/<name>/...`), echo <name> (the FIRST component under projects/, so any
-# depth of subdirectory resolves to the one project). Empty otherwise. Pure path logic — no stat,
-# so it works for an unprivileged caller who can't see into a project's group-only desks.
+# pds_project_from_cwd — if the current directory is anywhere inside a project tree, echo the
+# project name (the FIRST component under projects/, so any depth resolves to the one project).
+# Empty otherwise. Resolves by DEVICE:INODE, not by string-matching the path: `~/pseudodragonswarm`
+# is a BIND MOUNT of `$SWARM_ROOT` (same inode, different path) and `pwd -P` does NOT resolve bind
+# mounts, so a string compare against $SWARM_ROOT/projects silently misses (autosteve hit this from
+# ~/pseudodragonswarm/projects/...). Instead, walk up from cwd until a dir whose PARENT is the real
+# projects/ dir (same dev:inode) — works through the bind mount, symlinks, and the real path alike.
 pds_project_from_cwd(){
-  local cwd root rest
-  cwd="$(pwd -P 2>/dev/null)" || return 0
-  root="$(cd "${SWARM_ROOT%/}/projects" 2>/dev/null && pwd -P)" || return 0
-  case "$cwd/" in
-    "$root/"*) rest="${cwd#"$root/"}"; printf '%s' "${rest%%/*}";;
-  esac
+  local d parent want pid
+  d="$(pwd -P 2>/dev/null)" || return 0
+  want="$(stat -c '%d:%i' "${SWARM_ROOT%/}/projects" 2>/dev/null)" || return 0
+  [ -n "$want" ] || return 0
+  while [ -n "$d" ] && [ "$d" != "/" ]; do
+    parent="${d%/*}"; [ -z "$parent" ] && parent="/"
+    pid="$(stat -c '%d:%i' "$parent" 2>/dev/null)"
+    if [ -n "$pid" ] && [ "$pid" = "$want" ]; then printf '%s' "${d##*/}"; return 0; fi
+    d="$parent"
+  done
 }
 
 # pds_launch_flags <bot> — the SINGLE source of truth for a Claude bot's launch flags,
