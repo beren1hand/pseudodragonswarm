@@ -531,14 +531,22 @@ cmd_attach(){
   while [ $# -gt 0 ]; do case "$1" in --project|-p) proj="${2:-}"; shift 2;; *) shift;; esac; done
   pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
   # cwd-inference: if no project was named and you're standing INSIDE a project tree, launch that
-  # project's instance of this bot — but only if a desk actually exists there (else fall back to
-  # the singleton). The desk lives in a group-only dir the human can't stat, so we confirm it via
-  # the passwordless `pds has-desk` (covered by the existing `sudo pds` grant). So: `cd` into a
-  # project, type the bot name, and it just opens the project one.
+  # project's instance of this bot. The desk lives in a group-only dir the human can't stat, so we
+  # confirm/act via the passwordless `sudo pds` grant. So: `cd` into a project, type the bot name:
+  #   - desk already there        -> attach it (the project's persistent session).
+  #   - NO desk yet, ON-DEMAND bot -> CREATE the desk (a NEW project gets a new, persistent session).
+  #   - NO desk yet, CONTINUOUS bot (always-on artificer / jane) -> the SINGLETON (one universal
+  #     mind; never a per-project clone).
   if [ -z "$proj" ]; then
     local iproj; iproj="$(pds_project_from_cwd)"
-    if [ -n "$iproj" ] && sudo -n pds has-desk "$bot" "$iproj" >/dev/null 2>&1; then
-      proj="$iproj"
+    if [ -n "$iproj" ]; then
+      if sudo -n pds has-desk "$bot" "$iproj" >/dev/null 2>&1; then
+        proj="$iproj"                                          # existing project session
+      elif ! systemctl is-enabled "pds-remote@$bot" >/dev/null 2>&1; then
+        echo ">> new project '$iproj' — creating $bot's desk (its session persists for this project)…" >&2
+        if sudo -n pds spawn "$bot" --project "$iproj" >/dev/null 2>&1; then proj="$iproj"; fi
+      fi
+      # else: a continuous always-on bot -> proj stays empty -> the singleton
     fi
   fi
   local sock="pds-$bot" user target="$bot"
@@ -1280,6 +1288,7 @@ EOF
 
   echo ">> spawned $persona on '$proj'. open it:  pds attach $persona --project $proj"
   [ -n "$extra" ] && echo ">> team project: group '$pgroup' shares drafts/notes/sources; each desk stays private (2750)."
+  return 0   # the line above is a bare test that returns 1 with no --with; spawn must report success
 }
 
 # instances — list spawned persona-instances. Instances are NOT registry rows; they live as
