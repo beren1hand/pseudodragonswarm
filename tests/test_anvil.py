@@ -199,21 +199,22 @@ class Firey(unittest.TestCase):
         self.assertIn("do X", p)
         self.assertIn("hephaestus", p)      # names the teammates
 
-    def test_route_one_several_broadcast_budget(self):
+    def test_route_explicit_one_several_everyone_reminder(self):
         S = ["hephaestus", "brontes", "steropes"]
         self.assertEqual(anvil.firey_route("@brontes fix the weld", S), (["brontes"], "fix the weld", 0))
         self.assertEqual(anvil.firey_route("@brontes @steropes split it", S),
                          (["brontes", "steropes"], "split it", 0))
-        # no @seat -> broadcast to ALL (the "everyone" / round-robin-feel case)
-        self.assertEqual(anvil.firey_route("everyone audit the gateway", S),
-                         (S, "everyone audit the gateway", 0))
+        # EXPLICIT broadcast only — @everyone (or @all)
+        self.assertEqual(anvil.firey_route("@everyone audit your lane", S), (S, "audit your lane", 0))
+        self.assertEqual(anvil.firey_route("@all audit your lane", S), (S, "audit your lane", 0))
+        # bare task, NO @target -> EMPTY targets (caller reminds), task preserved, NOTHING broadcast
+        self.assertEqual(anvil.firey_route("audit the gateway", S), ([], "audit the gateway", 0))
         # $N alone -> just fund, no task
         self.assertEqual(anvil.firey_route("$5", S), ([], "", 5))
         # @seat + $N -> targeted task + budget add
-        t, task, b = anvil.firey_route("@hephaestus ship it $3", S)
-        self.assertEqual((t, task, b), (["hephaestus"], "ship it", 3))
-        # a non-seat @mention is dropped, not a dispatch target -> falls to broadcast
-        self.assertEqual(anvil.firey_route("ask @jane later, but build X", S), (S, "ask later, but build X", 0))
+        self.assertEqual(anvil.firey_route("@hephaestus ship it $3", S), (["hephaestus"], "ship it", 3))
+        # a non-seat @mention is dropped and does NOT trigger broadcast -> empty (reminder)
+        self.assertEqual(anvil.firey_route("ask @jane later but build X", S), ([], "ask later but build X", 0))
 
     def _run_workers(self, seats, tasks_per_bot, budget_n, dispatch_secs=0.15):
         import queue as Q
