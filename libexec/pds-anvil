@@ -32,7 +32,6 @@ Shares the conversation engine (lib/pds_convo.run_round) with pds-forge.
 """
 import json
 import os
-import queue as _queue
 import re
 import subprocess
 import sys
@@ -266,19 +265,18 @@ def dispatch(spk, user_prompt, timeout=ASK_TIMEOUT):
 FIREY_TIMEOUT = int(os.environ.get("PDS_FIREY_TIMEOUT", "1800"))
 
 
-def firey_prompt(bot, team, delta, task):
-    """One dispatched firey task: full power, parallel teammates, report with {OVER} when the
-    unit is done (you're handed the next then — Steve never interrupts you mid-work)."""
+def firey_prompt(bot, team, thread):
+    """The unread firey THREAD served to a bot when Steve tags it AND it's free: full power,
+    parallel teammates, respond to EVERYTHING new since you last spoke, then report with {OVER}."""
     others = [m for m in team if m != bot]
     head = ("[You (" + bot + ") are in the FIREY ANVIL with " + ", ".join(others) + " and Steve "
-            "— FULL POWER (run anything, sudo included). You and the others work in PARALLEL; "
-            "Steve is the SOLE dispatcher — you do NOT task teammates directly. Do the task below. "
-            "At a natural stopping point, REPORT what you did/found and end with {OVER} — Steve "
-            "gives you the next then (you won't be interrupted mid-work). If a teammate should pick "
-            "something up, just SAY so ({OVER: name} flags the suggestion for Steve to route — it "
-            "does NOT hand off). {OVER_AND_OUT} when you're fully done and leaving.]")
-    ctx = ("\n\nWhile you worked, the room moved on:\n" + "\n".join(delta)) if delta else ""
-    return head + ctx + "\n\nYour task from Steve:\n" + task
+            "— FULL POWER (run anything, sudo included). You and the others work in PARALLEL; Steve "
+            "is the SOLE dispatcher — you do NOT task teammates ({OVER: name} only flags a suggestion "
+            "for Steve to route, it does NOT hand off). Below is EVERYTHING in the thread since you "
+            "last responded — read it all and act/answer the lot. At a natural stopping point, REPORT "
+            "what you did/found and end with {OVER} — Steve gives you the next then (you won't be "
+            "interrupted mid-work). {OVER_AND_OUT} when you're fully done and leaving.]")
+    return head + "\n\nThread since you last responded:\n" + "\n".join(thread)
 
 
 def firey_route(line, seats):
@@ -303,13 +301,14 @@ def firey_route(line, seats):
 
 def run_firey(seats):
     """The FIREY anvil — full-power, ASYNC, parallel. Opposite of the (serial, leashed) anvil:
-    seats keep their OWN full-power sessions (no relaunch, no leash). Each runs a worker thread
-    draining a per-bot queue: dispatch ONE task, BLOCK until the bot reports {OVER} (the readiness
-    signal — a working bot is never interrupted), then pull the next queued task. Bots run PARALLEL
-    across, SERIAL within (one task each at a time). Steve is the only coordinator — he dispatches
-    to ready bots and reads report-backs as they land. NO budget: firey has no autonomy (nothing
-    runs unless Steve dispatches it, and bots don't trigger each other), so his explicit dispatch
-    IS the throttle — there's nothing to fund."""
+    seats keep their OWN full-power sessions (no relaunch, no leash). It's a group CONVERSATION:
+    one shared thread; each seat has a read-pointer + a 'tagged' flag. A worker thread per seat,
+    when its seat is tagged AND free, serves it the WHOLE unread thread (everything since it last
+    spoke), it answers the lot, reports with {OVER}, then waits. A working seat is NEVER interrupted;
+    tags that arrive while it's busy collapse into ONE batched serve when it frees up. Bots run
+    PARALLEL across, SERIAL within. Steve is the only coordinator — he tags, reads report-backs as
+    they land, and routes. NO budget: nothing runs unless Steve tags it (bots don't trigger each
+    other), so his dispatch IS the throttle."""
     print("\n=== the FIREY anvil — full-power parallel workshop ===")
     print("These seats stay at FULL POWER (execute/sudo) in their OWN live sessions — NOT leashed,")
     print("NOT relaunched. Each works async; reports land as they finish:\n    %s" % ", ".join(seats))
@@ -320,10 +319,16 @@ def run_firey(seats):
     except (EOFError, KeyboardInterrupt):
         print("(stood down.)"); return
 
-    transcript, queues = [], {b: _queue.Queue() for b in seats}
+    # The shared THREAD (transcript) is the one conversation; each seat keeps a read-pointer (seen)
+    # into it + a 'tagged' flag (pending). Tagging a seat marks it pending; its worker, when FREE,
+    # serves it the WHOLE unread thread at once (everything since it last spoke) and it answers the
+    # lot — like a human conversation. Multiple tags while busy collapse into ONE batched serve when
+    # it frees up (not N turns). Parallel across seats, serial within.
+    transcript = []
     busy = {b: False for b in seats}
+    pending = {b: False for b in seats}
     seen = {b: 0 for b in seats}
-    dispatched = {"n": 0}                          # informational: tasks dispatched this session
+    served = {"n": 0}                               # informational: deliveries this session
     plock, state, stop = threading.Lock(), threading.Lock(), threading.Event()
 
     def out(s):                       # async-safe print: clear Steve's input line, emit, newline
@@ -332,38 +337,39 @@ def run_firey(seats):
 
     def worker(bot):
         while not stop.is_set():
-            try:
-                task = queues[bot].get(timeout=0.5)
-            except _queue.Empty:
+            with state:
+                go = pending[bot]
+                if go:
+                    pending[bot] = False
+                    delta, seen[bot] = catchup(transcript, seen.get(bot, 0), bot)
+            if not go:
+                time.sleep(0.3); continue
+            if not delta:                              # nothing new since it last spoke -> skip
                 continue
-            if task is None:
-                break
             busy[bot] = True
             out("%s  …working" % colorize(bot))
-            with state:
-                delta, seen[bot] = catchup(transcript, seen.get(bot, 0), bot)
-            reply = dispatch(bot, firey_prompt(bot, seats, delta, task), timeout=FIREY_TIMEOUT)
+            reply = dispatch(bot, firey_prompt(bot, seats, delta), timeout=FIREY_TIMEOUT)
             content, nxt, done = convo.parse_turn(reply, seats)
             with state:
                 transcript.append(bot + ": " + content)
+                served["n"] += 1
             log_turn("%s: %s" % (bot, content))
-            # bots do NOT trigger each other in firey — Steve is the sole dispatcher. A {OVER: name}
-            # is shown as a SUGGESTION for Steve to route, never an auto-handoff into a queue.
+            # bots do NOT trigger each other — {OVER: name} is shown as a SUGGESTION for Steve to route.
             sugg = ("  (suggests @" + nxt + ")") if nxt else ""
             out("%s: %s%s%s" % (colorize(bot), content, sugg, "  ⏏" if done else ""))
             busy[bot] = False
             if done:
-                break                                     # {OVER_AND_OUT} — this seat leaves
+                break                                  # {OVER_AND_OUT} — this seat leaves firey
 
     for b in seats:
         threading.Thread(target=worker, args=(b,), daemon=True).start()
     log_turn("== FIREY anvil convened by %s — seats: %s ==" % (_INVOKER, ", ".join(seats)))
     print("\nDISPATCH   '@bot <task>' → one bot     '@everyone <task>' → all bots in parallel")
-    print("           '@a @b <task>' → several     a busy bot QUEUES it (runs at its next {OVER})")
+    print("           '@a @b <task>' → several     a busy bot catches up + answers when it's free")
     print("           a task with NO @target is NOT sent — you'll get a reminder (explicit only).")
     print("STATUS  /seated     LEAVE  Ctrl-D     (no budget — your dispatch is the throttle)")
-    print("Reports land as each bot finishes; bots do NOT task each other — you're the sole dispatcher.")
-    print("A bot catches up on the others' reports when you next dispatch to it (not mid-work).\n")
+    print("When you tag a seat (and it's free) it gets the WHOLE thread since it last spoke and answers")
+    print("all of it — like a conversation. Bots do NOT task each other — you're the sole dispatcher.\n")
 
     try:                                  # tab-completes @seat / @everyone / /commands
         import readline
@@ -387,28 +393,25 @@ def run_firey(seats):
                 break
             if line == "/seated":
                 with state:
-                    out("seats: %s  ·  %d task(s) dispatched" % (
+                    out("seats: %s  ·  %d delivery(s)" % (
                         "  ".join("%s[%s%s]" % (b, "busy" if busy[b] else "idle",
-                                                "+%d" % queues[b].qsize() if queues[b].qsize() else "")
-                                  for b in seats), dispatched["n"]))
+                                                " •tagged" if pending[b] else "")
+                                  for b in seats), served["n"]))
                 continue
             targets, task = firey_route(line, seats)
             if task and targets:
                 with state:
                     transcript.append("Steve -> %s: %s" % (", ".join("@" + t for t in targets), task))
-                    dispatched["n"] += len(targets)
-                for t in targets:
-                    queues[t].put(task)
+                    for t in targets:
+                        pending[t] = True              # tag -> served the WHOLE unread thread when free
                 kind = "@everyone" if len(targets) == len(seats) and len(seats) > 1 else ", ".join(targets)
-                out("(→ %s%s)" % (kind, "  [queued where busy]" if any(busy[t] for t in targets) else ""))
-            elif task:        # a task but NO @target -> gentle reminder, dispatch NOTHING
+                out("(→ %s%s)" % (kind, "  [will catch up when free]" if any(busy[t] for t in targets) else ""))
+            elif task:        # a task but NO @target -> gentle reminder, deliver to NOBODY
                 out("(↯ where to? add '@bot' (one), '@a @b' (several), or '@everyone' (all). nothing sent.)")
             else:
                 out("(dispatch: '@bot <task>' · '@a @b' · '@everyone' · /seated · Ctrl-D)")
     finally:
-        stop.set()
-        for q in queues.values():
-            q.put(None)
+        stop.set()                    # workers poll stop (0.3s) and exit; no queue to drain
         log_turn("== FIREY anvil closed ==")
         print("\n(firey anvil closed — the seats remain at full power in their own sessions.)")
 

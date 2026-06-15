@@ -188,15 +188,17 @@ class PromptLabel(unittest.TestCase):
 
 
 class Firey(unittest.TestCase):
-    """The firey anvil's async model: PARALLEL across bots, SERIAL within a bot (next task waits
-    for the prior to report {OVER}), budget caps spend. Mirrors run_firey's worker+queue+budget
-    (same pattern the forge tests use) so the concurrency invariants are pinned without a TTY."""
+    """firey's model: ONE shared thread, per-seat read-pointer + 'tagged' flag; a tagged+free seat
+    is served the WHOLE unread thread (multiple tags BATCH into one delivery), parallel across seats.
+    Mirrors run_firey's pending/catchup loop (the forge-test pattern) so it's pinned without a TTY."""
 
-    def test_firey_prompt_full_power_and_over(self):
-        p = anvil.firey_prompt("brontes", ["hephaestus", "brontes"], [], "do X")
+    def test_firey_prompt_full_power_and_thread(self):
+        p = anvil.firey_prompt("brontes", ["hephaestus", "brontes"],
+                               ["Steve -> @brontes: do X", "steropes: did Y"])
         self.assertIn("FULL POWER", p)
         self.assertIn("{OVER}", p)          # the readiness signal is taught
-        self.assertIn("do X", p)
+        self.assertIn("do X", p)            # the WHOLE unread thread is delivered
+        self.assertIn("did Y", p)
         self.assertIn("hephaestus", p)      # names the teammates
 
     def test_route_explicit_one_several_everyone_reminder(self):
@@ -215,52 +217,62 @@ class Firey(unittest.TestCase):
         # a non-seat @mention is dropped and does NOT trigger broadcast -> empty (reminder)
         self.assertEqual(anvil.firey_route("ask @jane later but build X", S), ([], "ask later but build X"))
 
-    def _run_workers(self, seats, tasks_per_bot, dispatch_secs=0.15):
-        # mirrors run_firey's worker (no budget — every dispatched task runs): each bot drains its
-        # queue, dispatching ONE task at a time (BLOCKS until {OVER}), bots running concurrently.
-        import queue as Q
-        queues = {b: Q.Queue() for b in seats}
-        windows = []            # (bot, start, end) for each dispatch
+    def _serves(self, seats, preload, dispatch_secs=0.12):
+        """Mirror run_firey's pending/catchup worker. `preload` = {bot: [task strings]} tagged into
+        the shared thread before the workers run. Returns serves: [(bot, delivered_lines, start, end)]."""
+        transcript, seen = [], {b: 0 for b in seats}
+        pending = {b: False for b in seats}
+        serves = []
         lock, stop = threading.Lock(), threading.Event()
+        for b, tasks in preload.items():            # tag(s) land in the one shared thread
+            for tk in tasks:
+                transcript.append("Steve -> @%s: %s" % (b, tk))
+            pending[b] = True
 
-        def fake_dispatch(bot):
-            t0 = time.time()
-            time.sleep(dispatch_secs)       # the bot "works" until {OVER}
-            with lock:
-                windows.append((bot, t0, time.time()))
+        def catchup(bot):                            # the per-seat unread delta (own lines excluded)
+            d = [ln for ln in transcript[seen[bot]:] if not ln.startswith(bot + ":")]
+            seen[bot] = len(transcript)
+            return d
 
         def worker(bot):
             while not stop.is_set():
-                try:
-                    task = queues[bot].get(timeout=0.05)
-                except Q.Empty:
+                with lock:
+                    go = pending[bot]
+                    if go:
+                        pending[bot] = False
+                        delta = catchup(bot)
+                if not go:
+                    time.sleep(0.02); continue
+                if not delta:
                     continue
-                if task is None:
-                    break
-                fake_dispatch(bot)          # BLOCKS until {OVER} — the readiness gate
+                t0 = time.time()
+                time.sleep(dispatch_secs)            # the bot "works" the whole batch until {OVER}
+                with lock:
+                    transcript.append("%s: done" % bot)
+                    serves.append((bot, delta, t0, time.time()))
         threads = [threading.Thread(target=worker, args=(b,)) for b in seats]
         for t in threads:
             t.start()
-        for b in seats:
-            for _ in range(tasks_per_bot):
-                queues[b].put("task")
-        time.sleep(dispatch_secs * (tasks_per_bot + 2) + 0.3)
+        time.sleep(dispatch_secs * 2 + 0.3)
         stop.set()
         for t in threads:
             t.join(timeout=2)
-        return windows
+        return serves
 
-    def test_serial_within_a_bot(self):
-        # two tasks for ONE bot must NOT overlap — the 2nd waits for the 1st's {OVER}
-        w = sorted([x for x in self._run_workers(["a"], 2) if x[0] == "a"], key=lambda x: x[1])
-        self.assertEqual(len(w), 2)
-        self.assertGreaterEqual(w[1][1], w[0][2] - 0.01, "next task started before the prior reported")
+    def test_batches_multiple_tags_into_one_serve(self):
+        # three tags for ONE seat before it serves -> a SINGLE delivery with all three (not 3 turns)
+        serves = self._serves(["a"], {"a": ["do A", "also B", "and C"]})
+        a = [s for s in serves if s[0] == "a"]
+        self.assertEqual(len(a), 1, "tags were not batched into one delivery")
+        delivered = "\n".join(a[0][1])
+        for t in ("do A", "also B", "and C"):
+            self.assertIn(t, delivered)
 
     def test_parallel_across_bots(self):
-        # two bots each with a task must overlap in time (true parallelism)
-        w = self._run_workers(["a", "b"], 1)
-        a = next(x for x in w if x[0] == "a"); b = next(x for x in w if x[0] == "b")
-        self.assertTrue(a[1] < b[2] and b[1] < a[2], "bots a and b did not run concurrently")
+        # two seats each tagged must serve concurrently (true parallelism)
+        serves = self._serves(["a", "b"], {"a": ["x"], "b": ["y"]})
+        a = next(s for s in serves if s[0] == "a"); b = next(s for s in serves if s[0] == "b")
+        self.assertTrue(a[2] < b[3] and b[2] < a[3], "seats a and b did not run concurrently")
 
 
 if __name__ == "__main__":
