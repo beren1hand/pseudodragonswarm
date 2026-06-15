@@ -1177,15 +1177,17 @@ cmd_remote(){
     flags="$(printf '%s' "$flags" | sed -E 's/(^| )(--continue|--resume [^ ]+)//g')"
     flags="$cont${flags:+ $flags}"
   fi
-  # Durable error log: tee the engine's STDERR (where crashes land) to a per-session log so a
-  # failure survives the pane dying AND survives nobody being attached — observability must not
-  # depend on catching it live. stdout/the TUI is untouched. Pairs with remain-on-exit (live).
+  # Durable error log: tee the engine's STDERR (where launch/auth crashes land) to a per-session
+  # log so a failure survives the pane dying and survives nobody being attached. Combined with
+  # remain-on-exit OFF (a clean exit closes the pane -> restart is never wedged), this is the
+  # verified, simple observability path. (stdout/the TUI can't be tee'd without breaking the
+  # display; richer full-pane capture is a separate follow-up — see session-observability task.)
   local log="$brain/.logs/$iname.log"
   mkdir -p "$brain/.logs" 2>/dev/null; chown "$user:$GROUP" "$brain/.logs" 2>/dev/null || true
-  # SHELL=/bin/bash: bot users are nologin, so without it tmux runs the pane command
-  # through /usr/sbin/nologin and the session exits instantly ("[exited]"). The supervisor
-  # (pds-remote-run) sets the same. This is what forced an on-demand interactive bot
-  # (e.g. Sangha) to need a bespoke launcher; with this, `pds remote <bot>` just works.
+  # SHELL=/bin/bash: bot users are nologin, so without it tmux runs the pane command through
+  # /usr/sbin/nologin and the session exits instantly ("[exited]"). `new-session -A` = attach the
+  # existing session or create it. This is what let an on-demand interactive bot (Sangha) drop its
+  # bespoke launcher.
   exec sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" SHELL=/bin/bash \
     tmux -L "pds-$bot" "${fopt[@]}" new-session -A -s "$iname" \
       "cd '$workdir' && exec claude $flags --remote-control '$iname' 2> >(tee -a '$log' >&2)"
