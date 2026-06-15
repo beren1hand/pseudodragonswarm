@@ -281,7 +281,7 @@ cmd_new_bot(){
     chmod g-w "$brain/CLAUDE.md" "$brain/soul.md" "$brain/directions.md" "$brain/identity.md" 2>/dev/null || true
     pds_register_bot "$name" "$role" "$user" "$plugin" 2>/dev/null || true
     [ "$nostart" = 1 ] || pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 || true
-    pds_make_launcher "$name"
+    pds_make_launcher "$name"; pds_make_attach_grant "$user"
     echo ">> bot '$name' already present — kept its brain (PDS_FORCE=1 to re-scaffold)"
     return 0
   fi
@@ -373,7 +373,7 @@ EOF
   if [ "$nostart" = 1 ]; then echo ">> pds-bot@$name created (not started — --no-start; cutover will start it)"
   else pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 \
     && echo ">> pds-bot@$name started" || echo ">> WARN: could not start pds-bot@$name"; fi
-  pds_make_launcher "$name"
+  pds_make_launcher "$name"; pds_make_attach_grant "$user"
   [ "$eng" = claude ] && echo ">> claude bot — authenticate it:  sudo pds auth $name"
   if [ "$role" = security ]; then                   # the watchman: hourly sweep + a narrow verdict grant
     # The sweep runs AS this bot (whatever its friendly name) — stamp its real user
@@ -487,6 +487,22 @@ EOF
   echo ">> launcher: $f  (run '$name' to open it)"
 }
 
+# Grant the invoking human a NOPASSWD sudo->tmux for the bot's Unix user, so they can
+# `pds attach <bot>` (and on-demand start) without a password. One file per bot-user,
+# validated by visudo before install. This is the third piece (with the launcher and the
+# SHELL fix) that lets an on-demand interactive bot work WITHOUT a bespoke launcher.
+pds_make_attach_grant(){
+  local user="$1" human="${SUDO_USER:-}" f tmp
+  [ -n "$human" ] && [ "$human" != root ] || return 0
+  command -v visudo >/dev/null 2>&1 || return 0
+  f="/etc/sudoers.d/pds-attach-$user"
+  tmp="$(mktemp)" || return 0
+  printf '# pds attach: let %s reach %s'"'"'s tmux sessions (terminal launcher + on-demand start).\n%s ALL=(%s) NOPASSWD: /usr/bin/tmux\n' \
+    "$human" "$user" "$human" "$user" > "$tmp"
+  if visudo -cf "$tmp" >/dev/null 2>&1; then install -m 0440 -o root -g root "$tmp" "$f"; fi
+  rm -f "$tmp"
+}
+
 cmd_attach(){
   local bot="${1:?usage: attach <bot>}"
   pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
@@ -501,6 +517,14 @@ cmd_attach(){
       echo "$bot is a headless bot (no live session to attach to)." >&2
       echo "Reach it by message:   pds say $bot \"<your message>\"" >&2
       exit 0
+    fi
+    # Not running and not headless: an ON-DEMAND interactive bot (e.g. Sangha — kept off
+    # the always-on slots). Start + attach via `pds remote`, which needs root, so
+    # self-elevate through the passwordless `sudo pds` path. This is what makes the
+    # uniform `pds attach <bot>` launcher work for on-demand bots — no bespoke launcher.
+    if [ "$(_bot_engine "$bot")" = claude ]; then
+      if [ "$(id -u)" = 0 ]; then cmd_remote "$bot"; else exec sudo pds remote "$bot"; fi
+      return
     fi
     die "$bot is not running — start it: sudo systemctl start pds-remote@$bot.service"
   fi
@@ -1092,7 +1116,11 @@ cmd_remote(){
   # Same shared tmux conf (mouse + tab-title) as the supervisor, guarded on the
   # file (missing -> plain tmux, not a failed launch). World-readable in the bundle.
   local conf; conf="$(pds_tmux_conf)"; local -a fopt=(); [ -f "$conf" ] && fopt=(-f "$conf")
-  exec sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" \
+  # SHELL=/bin/bash: bot users are nologin, so without it tmux runs the pane command
+  # through /usr/sbin/nologin and the session exits instantly ("[exited]"). The supervisor
+  # (pds-remote-run) sets the same. This is what forced an on-demand interactive bot
+  # (e.g. Sangha) to need a bespoke launcher; with this, `pds remote <bot>` just works.
+  exec sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" SHELL=/bin/bash \
     tmux -L "pds-$bot" "${fopt[@]}" new-session -A -s "$bot" "cd '$brain' && exec claude $cont --remote-control '$bot'"
 }
 
