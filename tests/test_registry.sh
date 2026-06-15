@@ -76,4 +76,31 @@ check "leashed when marker present" pds_is_leashed hephaestus
 rm -f "$SWARM_ROOT/state/anvil/hephaestus.restrict"
 not_check "unleashed again after marker removed" pds_is_leashed hephaestus
 
+# --- pds_launch_flags: the ONE resolver both launch paths use ----------------
+mkdir -p "$SWARM_ROOT/brains/sysadmins/hephaestus_artificer" "$SWARM_ROOT/brains/personal/jane_assistant"
+pds_register_bot hephaestus sysadmin hephaestus core brains/sysadmins/hephaestus_artificer
+pds_register_bot jane assistant jane core brains/personal/jane_assistant
+HCONF="$SWARM_ROOT/brains/sysadmins/hephaestus_artificer/engine.conf"
+JCONF="$SWARM_ROOT/brains/personal/jane_assistant/engine.conf"
+printf 'ENGINE=claude\nPERMS=skip\n' > "$HCONF"
+printf 'ENGINE=claude\nPERMS=profile\n' > "$JCONF"
+assert_eq "sysadmin -> continue + bypass" \
+  "--continue --dangerously-skip-permissions" "$(pds_launch_flags hephaestus)"
+assert_eq "profile bot -> continue, no bypass" "--continue" "$(pds_launch_flags jane)"
+printf 'ENGINE=claude\nPERMS=profile\nCONTINUE=0\n' > "$JCONF"
+assert_eq "CONTINUE=0 on-demand -> empty flags" "" "$(pds_launch_flags jane)"
+printf 'ENGINE=claude\nPERMS=skip\nSESSION=abc-123\n' > "$HCONF"
+assert_eq "SESSION -> resume + bypass" \
+  "--resume abc-123 --dangerously-skip-permissions" "$(pds_launch_flags hephaestus)"
+printf 'ENGINE=claude\nPERMS=profile\nCLAUDE_MODEL=claude-opus-4-8\n' > "$JCONF"
+assert_eq "CLAUDE_MODEL -> --model" "--continue --model claude-opus-4-8" "$(pds_launch_flags jane)"
+# anvil leash overrides everything — bypass is NEVER applied while leashed
+printf 'ENGINE=claude\nPERMS=skip\n' > "$HCONF"
+: > "$SWARM_ROOT/state/anvil/hephaestus.restrict"
+printf '{}' > "$SWARM_ROOT/state/anvil/restricted.settings.json"
+assert_eq "leash overrides bypass" \
+  "--continue --permission-mode dontAsk --settings $SWARM_ROOT/state/anvil/restricted.settings.json" \
+  "$(pds_launch_flags hephaestus)"
+rm -f "$SWARM_ROOT/state/anvil/hephaestus.restrict"
+
 finish
