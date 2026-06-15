@@ -1,0 +1,10 @@
+[Unit]
+Description=pseudodragon — commit persona mindmap changes periodically (the "commit on writes")
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

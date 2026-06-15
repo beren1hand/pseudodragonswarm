@@ -379,6 +379,7 @@ EOF
   else pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 \
     && echo ">> pds-bot@$name started" || echo ">> WARN: could not start pds-bot@$name"; fi
   pds_make_launcher "$name"; pds_make_attach_grant "$user"
+  pds_mindmap_git_init "$name"     # git-back the shared mind from the start (no-op if no mindmap/)
   [ "$eng" = claude ] && echo ">> claude bot — authenticate it:  sudo pds auth $name"
   if [ "$role" = security ]; then                   # the watchman: hourly sweep + a narrow verdict grant
     # The sweep runs AS this bot (whatever its friendly name) — stamp its real user
@@ -1284,6 +1285,46 @@ cmd_archive_project(){
   echo "   restore with:  sudo mv '$dest' '$projroot'"
 }
 
+# pds_mindmap_git_init <persona> — make the persona's SHARED mindmap a git repo so concurrent
+# instances' edits are attributable + revertible (poison = one `git revert`). Idempotent. Runs
+# AS the persona (owner — avoids git's dubious-ownership guard); author identity = the persona.
+pds_mindmap_git_init(){
+  local persona="$1" puser pmind mm
+  command -v git >/dev/null 2>&1 || return 0
+  puser="$(awk -F'\t' -v n="$persona" '$1==n{print $3; exit}' "$(pds_registry)")"; puser="${puser:-$(pds_user "$persona")}"
+  pmind="$(pds_brain "$persona")"; mm="$pmind/mindmap"
+  [ -d "$mm" ] || return 0
+  [ -d "$mm/.git" ] && return 0
+  local g; g(){ sudo -u "$puser" env HOME="$pmind" git -C "$mm" "$@"; }
+  g init -q 2>/dev/null || return 0
+  g config user.name "$(cap "$persona")"
+  g config user.email "$persona@pseudodragonswarm.local"
+  g add -A 2>/dev/null; g commit -q -m "mindmap: initial snapshot" 2>/dev/null || true
+  echo ">> mindmap git-backed: $mm"
+}
+
+# mindmap-commit [<persona>|--all] — snapshot dirty persona mindmaps as attributable commits
+# (author = the persona). The "commit on writes" mechanism, batched — run by hand or by the
+# pds-mindmap-commit.timer. Lazily git-inits any mindmap that isn't a repo yet (backfill).
+cmd_mindmap_commit(){
+  pds_need_root mindmap-commit
+  local who="${1:-}" personas p
+  if [ -z "$who" ] || [ "$who" = --all ]; then personas="$(pds_bots)"; else personas="$who"; fi
+  for p in $personas; do
+    local puser pmind mm
+    puser="$(awk -F'\t' -v n="$p" '$1==n{print $3; exit}' "$(pds_registry)")"; puser="${puser:-$(pds_user "$p")}"
+    pmind="$(pds_brain "$p")"; mm="$pmind/mindmap"
+    [ -d "$mm" ] || continue
+    [ -d "$mm/.git" ] || pds_mindmap_git_init "$p"
+    [ -d "$mm/.git" ] || continue
+    local g; g(){ sudo -u "$puser" env HOME="$pmind" git -C "$mm" "$@"; }
+    if [ -n "$(g status --porcelain 2>/dev/null)" ]; then
+      g add -A; g commit -q -m "mindmap: snapshot $(date -u +%Y-%m-%dT%H:%MZ)" 2>/dev/null \
+        && echo ">> $p: mindmap snapshot committed"
+    fi
+  done
+}
+
 # audit [run] — show the latest security sweep (run = force one now, root)
 cmd_audit(){
   if [ "${1:-}" = run ]; then pds_need_root "audit run"; "$PDS_PREFIX/libexec/pds-security-sweep" --now; return $?; fi
@@ -1421,6 +1462,7 @@ case "$cmd" in
   spawn) cmd_spawn "$@";;
   instances) cmd_instances "$@";;
   archive-project) cmd_archive_project "$@";;
+  mindmap-commit) cmd_mindmap_commit "$@";;
   audit) cmd_audit "$@";;
   plugin) cmd_plugin "$@";;
   doctor) cmd_doctor;;

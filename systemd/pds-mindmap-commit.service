@@ -1,0 +1,11 @@
+[Unit]
+Description=pseudodragon — snapshot persona mindmaps to git (attributable, revertible)
+After=pds-nexus.service
+
+[Service]
+Type=oneshot
+Environment=PDS_PREFIX=/opt/pseudodragonswarm
+# runs as root: it commits each persona's mindmap AS that persona (sudo -u), so the author
+# identity is the persona and git's dubious-ownership guard stays happy.
+ExecStart=/opt/pseudodragonswarm/bin/pds mindmap-commit --all
+Nice=15
