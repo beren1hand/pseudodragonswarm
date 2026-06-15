@@ -103,4 +103,8 @@ assert_eq "leash overrides bypass" \
   "$(pds_launch_flags hephaestus)"
 rm -f "$SWARM_ROOT/state/anvil/hephaestus.restrict"
 
+# --- pds_desk resolver (instance desk = persona on a project) -----------------
+assert_eq "pds_desk -> projects/<proj>/.bots/<persona>" \
+  "$SWARM_ROOT/projects/emptiness/.bots/sangha" "$(pds_desk sangha emptiness)"
+
 finish
