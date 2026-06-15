@@ -100,6 +100,44 @@ pds_bots(){ local reg; reg="$(pds_registry)"; [ -f "$reg" ] && cut -f1 "$reg" | 
 pds_bot_role(){ local reg; reg="$(pds_registry)"; [ -f "$reg" ] && awk -F'\t' -v n="$1" '$1==n{print $2; exit}' "$reg"; }
 pds_bot_known(){ local b; for b in $(pds_bots); do [ "$b" = "$1" ] && return 0; done; return 1; }
 
+# read one KEY=VALUE from a bot's engine.conf-style file (trailing # comment + ws trimmed).
+pds_conf_get(){ awk -F= -v k="$2" '$1==k{sub(/^[^=]*=/,"");sub(/[[:space:]]*#.*$/,"");gsub(/^[[:space:]]+|[[:space:]]+$/,"");print;exit}' "$1" 2>/dev/null; }
+
+# pds_launch_flags <bot> — the SINGLE source of truth for a Claude bot's launch flags,
+# used by BOTH launch paths (the supervisor pds-remote-run AND on-demand cmd_remote/attach)
+# so they can never diverge. Reads per-bot "default state" from <brain>/engine.conf:
+#   CLAUDE_MODEL=<alias|id> -> --model   (empty = account default)
+#   PERMS=skip|profile|auto  -> skip = --dangerously-skip-permissions; profile = rely on
+#                              settings.json; auto/empty = skip iff role is a full-power tier
+#   CONTINUE=1|0       -> 1 (default) = --continue; 0 = fresh each open (on-demand bots)
+#   SESSION=<id>       -> --resume <id> (a pinned main session; overrides --continue)
+# The anvil leash marker overrides everything (relaunch the SAME session, leashed).
+# (Note: there is no Claude CLI flag for "effort" — that lives in settings.json, not here.)
+pds_launch_flags(){
+  local bot="$1" brain role conf out="" MODEL PERMS CONTINUE SESSION
+  brain="$(pds_brain "$bot")"; role="$(pds_bot_role "$bot")"; conf="$brain/engine.conf"
+  # anvil leash: stateful override, always wins (see pds-anvil)
+  local adir="${SWARM_ROOT:-/var/lib/pseudodragonswarm}/state/anvil"
+  if [ -f "$adir/$bot.restrict" ]; then
+    if [ -f "$adir/restricted.settings.json" ]; then echo "--continue --permission-mode dontAsk --settings $adir/restricted.settings.json"
+    else echo "--continue --permission-mode plan"; fi   # fail SAFE: marker but no leash file
+    return
+  fi
+  MODEL="$(pds_conf_get "$conf" CLAUDE_MODEL)"; PERMS="$(pds_conf_get "$conf" PERMS)"
+  CONTINUE="$(pds_conf_get "$conf" CONTINUE)"; SESSION="$(pds_conf_get "$conf" SESSION)"
+  # session continuity: a pinned session id beats --continue ("most recent"); CONTINUE=0 = fresh
+  if [ -n "$SESSION" ]; then out="--resume $SESSION"
+  elif [ "${CONTINUE:-1}" != 0 ]; then out="--continue"; fi
+  # permissions: full-power tiers bypass (their Unix user IS the sandbox); others use settings.json
+  case "${PERMS:-auto}" in
+    skip)        out="$out --dangerously-skip-permissions";;
+    profile)     ;;
+    auto|*)      [ "$role" = sysadmin ] && out="$out --dangerously-skip-permissions";;
+  esac
+  [ -n "$MODEL" ] && out="$out --model $MODEL"
+  echo "$out"
+}
+
 # The anvil leash: a bot is "leashed" while its restrict marker is present (its
 # remote-control session runs/relaunches in dontAsk talk+edit-comms/todo-only mode).
 # True iff the marker exists. Lets attach/recovery offer to clear a stranded leash

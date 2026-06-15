@@ -30,38 +30,13 @@ export HOME="$brain" CLAUDE_CONFIG_DIR="$brain/.claude" SHELL=/bin/bash
 # a sysadmin bot carries the op token for vault access (same as the old inner.sh)
 [ -r "$HOME/.config/op/token" ] && export OP_SERVICE_ACCOUNT_TOKEN="$(cat "$HOME/.config/op/token")"
 
-# honor the swarm's pinned model (else a session falls back to the account default,
-# which may be an unavailable/gated model). A bot's settings.json can still override.
-model=""; [ -n "${CLAUDE_MODEL:-}" ] && model="--model $CLAUDE_MODEL"
-role="$(pds_bot_role "$bot")"
-# Anvil restricted mode: while this per-bot marker is set, relaunch the SAME session
-# (context preserved via --continue) LEASHED instead of bypass-permissions — at the
-# artificer round-table the bot can only read, talk, and edit the shared todo board.
-# `dontAsk` fails closed (unmatched tools auto-denied, no hang); the settings file
-# (root-owned in state/anvil, bot can't rewrite its own leash) scopes Write/Edit to
-# comms/todo and denies Bash/network. pds-anvil sets/clears the marker + leash file
-# and restarts us on convene/leave; we re-read on every (re)launch, so the mode is
-# deterministic (CLI flag + settings, not a screen-scrape).
-adir="${SWARM_ROOT:-/var/lib/pseudodragonswarm}/state/anvil"
-restrict="$adir/$bot.restrict"
-leash="$adir/restricted.settings.json"
 while :; do
   if ! tmux -L "$sock" has-session -t "$bot" 2>/dev/null; then
-    if [ -f "$restrict" ]; then
-      if [ -f "$leash" ]; then
-        flags="--permission-mode dontAsk --settings $leash"
-      else
-        # fail SAFE: marker set but no leash file -> strictest mode, never bypass
-        flags="--permission-mode plan"
-      fi
-    elif [ "$role" = sysadmin ]; then
-      # full-power tiers run with bypass-permissions (their Unix user IS the sandbox);
-      # the consent is pre-seeded. Other roles rely on their settings.json profile.
-      flags="--dangerously-skip-permissions"
-    else
-      flags=""
-    fi
-    inner="cd '$brain' && exec claude --continue $flags $model --remote-control '$bot'"
+    # ALL launch flags (continue/resume, model, bypass-vs-profile, anvil leash) come from
+    # the ONE shared resolver so this path and on-demand `pds remote` can never diverge.
+    # Per-bot "default state" lives in <brain>/engine.conf; see pds_launch_flags.
+    flags="$(pds_launch_flags "$bot")"
+    inner="cd '$brain' && exec claude $flags --remote-control '$bot'"
     # Load the shared session tmux conf (mouse + tab-title) — HOME=brain here, so
     # tmux won't read /home/<bot>/.tmux.conf. Guard on the file so a missing copy
     # degrades to plain tmux rather than a failed `tmux -f`. See pds_tmux_conf.

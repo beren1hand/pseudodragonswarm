@@ -293,12 +293,17 @@ cmd_new_bot(){
 # $Name
 You are $Name, the $role bot in a pseudodragon swarm. Stay in your role. Be concise.
 EOF
-  if [ -n "$eng" ] || [ -n "$model" ]; then
-    : > "$brain/engine.conf"
-    [ -n "$eng" ] && echo "ENGINE=$eng" >> "$brain/engine.conf"
-    if [ -n "$model" ]; then
-      case "${eng:-claude}" in ollama) echo "OLLAMA_MODEL=$model";; codex) echo "CODEX_MODEL=$model";; *) echo "CLAUDE_MODEL=$model";; esac >> "$brain/engine.conf"
-    fi
+  # engine.conf = the bot's "default launch state", read by pds_launch_flags (both launch
+  # paths). PERMS: full-power tiers (sysadmin) bypass permissions — their Unix user IS the
+  # sandbox; everyone else relies on their settings.json profile. (CONTINUE/SESSION default
+  # to --continue; set CONTINUE=0 by hand for an on-demand interactive bot like Sangha.)
+  : > "$brain/engine.conf"
+  echo "ENGINE=${eng:-claude}" >> "$brain/engine.conf"
+  if [ -n "$model" ]; then
+    case "${eng:-claude}" in ollama) echo "OLLAMA_MODEL=$model";; codex) echo "CODEX_MODEL=$model";; *) echo "CLAUDE_MODEL=$model";; esac >> "$brain/engine.conf"
+  fi
+  if [ "${eng:-claude}" = claude ]; then
+    case "$role" in sysadmin) echo "PERMS=skip";; *) echo "PERMS=profile";; esac >> "$brain/engine.conf"
   fi
   if [ "$eng" = claude ]; then
     mkdir -p "$ccd"
@@ -1116,12 +1121,21 @@ cmd_remote(){
   # Same shared tmux conf (mouse + tab-title) as the supervisor, guarded on the
   # file (missing -> plain tmux, not a failed launch). World-readable in the bundle.
   local conf; conf="$(pds_tmux_conf)"; local -a fopt=(); [ -f "$conf" ] && fopt=(-f "$conf")
+  # Launch flags come from the SAME resolver the supervisor uses (engine.conf-driven:
+  # continue/resume, model, bypass-vs-profile, anvil leash) so on-demand and supervised
+  # launches never diverge — the bug where `pds attach hephaestus` dropped the sysadmin
+  # bypass flag. An explicit --continue/--resume arg overrides only the session part.
+  local flags; flags="$(pds_launch_flags "$bot")"
+  if [ -n "$cont" ]; then
+    flags="$(printf '%s' "$flags" | sed -E 's/(^| )(--continue|--resume [^ ]+)//g')"
+    flags="$cont${flags:+ $flags}"
+  fi
   # SHELL=/bin/bash: bot users are nologin, so without it tmux runs the pane command
   # through /usr/sbin/nologin and the session exits instantly ("[exited]"). The supervisor
   # (pds-remote-run) sets the same. This is what forced an on-demand interactive bot
   # (e.g. Sangha) to need a bespoke launcher; with this, `pds remote <bot>` just works.
   exec sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" SHELL=/bin/bash \
-    tmux -L "pds-$bot" "${fopt[@]}" new-session -A -s "$bot" "cd '$brain' && exec claude $cont --remote-control '$bot'"
+    tmux -L "pds-$bot" "${fopt[@]}" new-session -A -s "$bot" "cd '$brain' && exec claude $flags --remote-control '$bot'"
 }
 
 # audit [run] — show the latest security sweep (run = force one now, root)
