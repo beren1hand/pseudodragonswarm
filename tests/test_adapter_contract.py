@@ -163,5 +163,48 @@ class TestRealEngineSeamShape(unittest.TestCase):
                         "unauth/uninstalled must yield a documented fallback line, got: %r" % out)
 
 
+class TestClaudePerRoomSessions(unittest.TestCase):
+    """Per-room conversational memory: the claude adapter reads session_id+resume and
+    keeps/resumes a Claude session so context persists within a room (thread) while
+    rooms stay isolated. Offline: source-grep + flag-construction (no claude needed)."""
+
+    ENGINE = os.path.join(REPO, "lib", "engine", "claude")
+    RUNTIME = os.path.join(REPO, "libexec", "pds-bot-run")
+
+    def test_adapter_reads_session_keys(self):
+        with open(self.ENGINE) as f:
+            src = f.read()
+        self.assertIn('"session_id"', src, "adapter must read session_id")
+        self.assertIn('"resume"', src, "adapter must read resume")
+        self.assertIn("--resume", src, "adapter must resume an existing room session")
+        self.assertIn("--session-id", src, "adapter must create a room session by id")
+
+    def test_resume_skips_reapplying_persona(self):
+        # On --resume the persona already lives in the session; --append-system-prompt
+        # must only fire when CREATING (the no-session-id / new-session branches).
+        with open(self.ENGINE) as f:
+            lines = f.read().splitlines()
+        resume_i = next(i for i, l in enumerate(lines) if "--resume" in l and "args+=" in l)
+        # the resume branch line itself must not append the system prompt
+        self.assertNotIn("append-system-prompt", lines[resume_i])
+
+    def test_runtime_keys_session_per_thread(self):
+        with open(self.RUNTIME) as f:
+            src = f.read()
+        self.assertIn(".sessions", src, "runtime must store per-thread session ids")
+        self.assertIn("session_id=sid", src, "runtime must pass the room session to the engine")
+        self.assertIn("uuid.uuid4()", src, "runtime must mint a session id for a new room")
+        self.assertIn("resume", src, "runtime must resume an existing room session")
+
+    def test_engine_reply_signature_accepts_session(self):
+        # engine_reply must accept session_id+resume so the runtime can thread memory.
+        import inspect
+        from importlib.machinery import SourceFileLoader
+        mod = SourceFileLoader("pds_bot_run", self.RUNTIME).load_module()
+        sig = inspect.signature(mod.engine_reply)
+        self.assertIn("session_id", sig.parameters)
+        self.assertIn("resume", sig.parameters)
+
+
 if __name__ == "__main__":
     unittest.main()

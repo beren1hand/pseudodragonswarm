@@ -6,7 +6,7 @@ asks the engine for a reply, delivers per the message's reply_to, archives the
 message, loops. stdlib only. Engine: Ollama native (ENGINE=ollama), or exec a
 drop-in engine script (/opt/pseudodragonswarm/lib/engine/<ENGINE>) for anything else.
 """
-import glob, json, os, secrets, subprocess, sys, time, urllib.request, re
+import glob, json, os, secrets, subprocess, sys, time, urllib.request, re, uuid
 
 CONF = "/etc/pseudodragonswarm/pds.conf"
 
@@ -80,13 +80,17 @@ def ollama_generate(host, model, system, prompt):
         return json.load(r).get("response", "").strip()
 
 
-def engine_reply(conf, system, prompt):
+def engine_reply(conf, system, prompt, session_id="", resume=False):
     eng = conf["ENGINE"]
     try:
         if eng == "ollama":
             return ollama_generate(conf["OLLAMA_HOST"], conf["OLLAMA_MODEL"], system, prompt)
+        payload = {"system": system, "prompt": prompt}
+        if session_id:                      # per-room conversational memory (claude engine)
+            payload["session_id"] = session_id
+            payload["resume"] = "1" if resume else ""
         p = subprocess.run([os.path.join(conf["PDS_PREFIX"], "lib", "engine", eng)],
-                           input=json.dumps({"system": system, "prompt": prompt}),
+                           input=json.dumps(payload),
                            capture_output=True, text=True, timeout=300,
                            env={**os.environ, **conf})
         return (p.stdout or p.stderr).strip()
@@ -191,7 +195,24 @@ def main():
                         except Exception as e:
                             log("retrieve hook error: %s" % e)
                     log("recv from=%s subj=%r reply_to=%s" % (frm, subj, rto))
-                    reply = engine_reply(conf, system, user)
+                    # Per-ROOM conversational memory (episodic): one Claude session per
+                    # thread, RESUMED each turn so context builds within a room while rooms
+                    # stay isolated (a separate session per thread). The persona is set once,
+                    # when the session is created. claude engine only (ollama is stateless).
+                    sid, resume = "", False
+                    if conf["ENGINE"] == "claude":
+                        sdir = os.path.join(brain, ".sessions"); os.makedirs(sdir, exist_ok=True)
+                        sfile = os.path.join(sdir, thread)
+                        if os.path.exists(sfile):
+                            sid, resume = read_file(sfile).strip(), True
+                        else:
+                            sid = str(uuid.uuid4())
+                    reply = engine_reply(conf, system, user, session_id=sid, resume=resume)
+                    if sid and not resume:
+                        try:
+                            open(sfile, "w").write(sid)      # remember this room's session
+                        except Exception as e:
+                            log("session-file write error: %s" % e)
 
                     if rto.startswith("cli:"):
                         rid = safe_name(os.path.basename(rto.split(":", 1)[1]))

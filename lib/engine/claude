@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # claude engine (FIRST-CLASS) — drive Claude Code headless.
-# Read {"system":..,"prompt":..} JSON on stdin, print the reply.
+# Read {"system":..,"prompt":..,"session_id":..,"resume":..} JSON on stdin, print the reply.
+# session_id+resume = per-room conversational memory: the runtime keeps one Claude session
+# per room/thread and RESUMES it each turn so context persists. The persona is applied only
+# when CREATING the session (--session-id); on --resume it already lives in the session.
+# Absent session_id => a stateless one-shot (legacy behavior).
 # Needs `claude` installed AND authenticated. All bots share one login via
 # CLAUDE_CONFIG_DIR (the admin runs `claude /login` once against that dir).
 set -uo pipefail
@@ -16,6 +20,8 @@ cd / 2>/dev/null || true
 payload="$(cat)"
 system="$(printf '%s' "$payload" | python3 -c 'import json,sys;sys.stdout.write(json.load(sys.stdin).get("system",""))')"
 prompt="$(printf '%s' "$payload" | python3 -c 'import json,sys;sys.stdout.write(json.load(sys.stdin).get("prompt",""))')"
+session_id="$(printf '%s' "$payload" | python3 -c 'import json,sys;sys.stdout.write(json.load(sys.stdin).get("session_id",""))')"
+resume="$(printf '%s' "$payload" | python3 -c 'import json,sys;sys.stdout.write(json.load(sys.stdin).get("resume",""))')"
 
 if ! command -v claude >/dev/null 2>&1; then
   echo "[claude not installed — re-run install.sh and choose the claude engine]"
@@ -23,6 +29,13 @@ if ! command -v claude >/dev/null 2>&1; then
 fi
 args=(-p)
 [ -n "$CLAUDE_MODEL" ] && args+=(--model "$CLAUDE_MODEL")
-[ -n "$system" ] && args+=(--append-system-prompt "$system")
+if [ -n "$resume" ] && [ -n "$session_id" ]; then
+  args+=(--resume "$session_id")                 # continue the room's session (persona + history persist)
+elif [ -n "$session_id" ]; then
+  args+=(--session-id "$session_id")             # create the room's session...
+  [ -n "$system" ] && args+=(--append-system-prompt "$system")   # ...with the persona set once
+else
+  [ -n "$system" ] && args+=(--append-system-prompt "$system")   # stateless one-shot (legacy)
+fi
 timeout 150 claude "${args[@]}" "$prompt" 2>/dev/null \
   || echo "[claude engine: not authenticated yet — run 'sudo pds auth <thisbot>' then restart it]"
