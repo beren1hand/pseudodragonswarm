@@ -275,5 +275,44 @@ class Firey(unittest.TestCase):
         self.assertTrue(a[2] < b[3] and b[2] < a[3], "seats a and b did not run concurrently")
 
 
+class ThreadStore(unittest.TestCase):
+    """Persistent threads (channels): the log + per-bot read-pointers live on disk, so the
+    conversation survives the anvil disconnecting AND a seat that wasn't caught up isn't lost —
+    it stays UNREAD and gets the backlog when next tagged (the 'fall out of the loop' fix)."""
+
+    def setUp(self):
+        import shutil  # noqa
+        self.d = tempfile.mkdtemp(prefix="pds-threads-")
+        self._orig, anvil.THREADS_DIR = anvil.THREADS_DIR, self.d
+
+    def tearDown(self):
+        import shutil
+        anvil.THREADS_DIR = self._orig
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def test_append_and_resume(self):
+        anvil.thread_append("paper", "Steve -> @brontes: do A")
+        anvil.thread_append("paper", "brontes: did A")
+        msgs, reads = anvil.thread_load("paper")        # a fresh "session" reloads from disk
+        self.assertEqual(msgs, ["Steve -> @brontes: do A", "brontes: did A"])
+        self.assertEqual(reads, {})
+
+    def test_read_pointers_persist_and_fallout_fix(self):
+        for i in range(4):
+            anvil.thread_append("paper", "msg%d" % i)
+        anvil.thread_save_reads("paper", {"brontes": 4, "steropes": 1})   # steropes fell out at 1
+        msgs, reads = anvil.thread_load("paper")        # disconnect + reopen -> pointers survive
+        self.assertEqual(len(msgs), 4)
+        self.assertEqual(reads, {"brontes": 4, "steropes": 1})
+        # run_firey's resume rule: returning seat keeps its pointer; a NEW seat joins fresh (len)
+        seen = {b: reads.get(b, len(msgs)) for b in ("brontes", "steropes", "arges")}
+        self.assertEqual(seen, {"brontes": 4, "steropes": 1, "arges": 4})
+
+    def test_thread_list(self):
+        anvil.thread_append("alpha", "x")
+        anvil.thread_append("beta", "y"); anvil.thread_append("beta", "z")
+        self.assertEqual(anvil.thread_list(), [("alpha", 1), ("beta", 2)])
+
+
 if __name__ == "__main__":
     unittest.main()

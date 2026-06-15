@@ -1451,6 +1451,21 @@ cmd_anvil(){
   exec tmux -L pds-anvil "${fopt[@]}" new-session -A -s anvil "$inner"
 }
 
+# threads — the canonical listing of persistent anvil/firey conversations (comms/threads/<name>).
+# Each thread is a group conversation on disk: a message log + per-bot read-pointers, so it
+# survives the anvil disconnecting and a seat that wasn't caught up isn't lost.
+cmd_threads(){
+  local d="$SWARM_ROOT/comms/threads" t
+  if [ ! -d "$d" ] || [ -z "$(ls -A "$d" 2>/dev/null)" ]; then echo "(no threads yet)"; return; fi
+  printf '  %-24s %8s   %s\n' THREAD MESSAGES UPDATED
+  for t in "$d"/*/; do
+    [ -f "$t/log" ] || continue
+    printf '  %-24s %8s   %s\n' "$(basename "$t")" \
+      "$(wc -l < "$t/log" 2>/dev/null | tr -d ' ')" \
+      "$(date -r "$t/log" '+%Y-%m-%d %H:%M' 2>/dev/null)"
+  done
+}
+
 cmd="${1:-help}"; shift || true
 case "$cmd" in
   init) cmd_init;;
@@ -1486,6 +1501,7 @@ case "$cmd" in
   freedom) cmd_freedom "$@";;
   remote) cmd_remote "$@";;
   logs) cmd_logs "$@";;
+  threads) cmd_threads "$@";;
   spawn) cmd_spawn "$@";;
   instances) cmd_instances "$@";;
   archive-project) cmd_archive_project "$@";;

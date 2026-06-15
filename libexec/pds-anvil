@@ -107,6 +107,75 @@ def log_turn(line):
             os.chmod(ANVIL_LOG, 0o664)
     except Exception:
         pass
+
+
+# --- persistent THREADS (channels) -----------------------------------------------------------
+# A thread is a group conversation on disk (the "human texting" model): comms/threads/<name>/
+#   log    — the canonical, append-only message record (survives the anvil disconnecting)
+#   reads  — per-bot read-pointers (so a bot that wasn't caught up before you left isn't lost; it
+#            stays UNREAD and gets the backlog when next tagged — the "fall out of the loop" fix)
+# Read-state is per-(thread, bot): being caught up in one thread says nothing about another.
+THREADS_DIR = os.path.join(SWARM_ROOT, "comms", "threads")
+
+
+def _thread_dir(name):
+    return os.path.join(THREADS_DIR, re.sub(r"[^a-z0-9_-]", "_", name.lower()) or "thread")
+
+
+def thread_load(name):
+    """Resume a persisted thread: (messages list, {bot: read-index}). Empty/{} if it's new."""
+    d = _thread_dir(name)
+    msgs = []
+    lp = os.path.join(d, "log")
+    if os.path.exists(lp):
+        with open(lp) as f:
+            msgs = [ln.rstrip("\n") for ln in f if ln.rstrip("\n")]
+    reads = {}
+    rp = os.path.join(d, "reads")
+    if os.path.exists(rp):
+        with open(rp) as f:
+            for ln in f:
+                b, sep, i = ln.rstrip("\n").partition("=")
+                if sep and i.isdigit():
+                    reads[b] = int(i)
+    return msgs, reads
+
+
+def thread_append(name, line):
+    """Append one message to the thread's persistent log — the canonical record."""
+    d = _thread_dir(name)
+    os.makedirs(d, exist_ok=True)
+    fresh = not os.path.exists(os.path.join(d, "log"))
+    with open(os.path.join(d, "log"), "a") as f:
+        f.write(line.replace("\n", "  ") + "\n")
+    if fresh:
+        try:
+            os.chmod(os.path.join(d, "log"), 0o664)
+        except OSError:
+            pass
+
+
+def thread_save_reads(name, reads):
+    """Persist per-bot read-pointers atomically (tmp + replace)."""
+    d = _thread_dir(name)
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, "reads.tmp")
+    with open(tmp, "w") as f:
+        for b, i in sorted(reads.items()):
+            f.write("%s=%d\n" % (b, i))
+    os.replace(tmp, os.path.join(d, "reads"))
+
+
+def thread_list():
+    """The canonical listing of past conversations: [(name, message_count), ...]."""
+    out = []
+    if os.path.isdir(THREADS_DIR):
+        for n in sorted(os.listdir(THREADS_DIR)):
+            lp = os.path.join(THREADS_DIR, n, "log")
+            if os.path.exists(lp):
+                with open(lp) as f:
+                    out.append((n, sum(1 for ln in f if ln.strip())))
+    return out
 # The leash: read + talk + edit ONLY the shared todo board. Lives in ANVIL_DIR,
 # which is root-owned and NOT group-writable (2755) — so a seated bot can read its
 # own leash but cannot rewrite it. pds-remote-run points --settings here when the
@@ -299,7 +368,7 @@ def firey_route(line, seats):
     return [m for m in mentions if m in seats], task     # [] if none named -> reminder
 
 
-def run_firey(seats):
+def run_firey(seats, thread="firey"):
     """The FIREY anvil — full-power, ASYNC, parallel. Opposite of the (serial, leashed) anvil:
     seats keep their OWN full-power sessions (no relaunch, no leash). It's a group CONVERSATION:
     one shared thread; each seat has a read-pointer + a 'tagged' flag. A worker thread per seat,
@@ -309,7 +378,7 @@ def run_firey(seats):
     PARALLEL across, SERIAL within. Steve is the only coordinator — he tags, reads report-backs as
     they land, and routes. NO budget: nothing runs unless Steve tags it (bots don't trigger each
     other), so his dispatch IS the throttle."""
-    print("\n=== the FIREY anvil — full-power parallel workshop ===")
+    print("\n=== the FIREY anvil — full-power parallel workshop  [thread: %s] ===" % thread)
     print("These seats stay at FULL POWER (execute/sudo) in their OWN live sessions — NOT leashed,")
     print("NOT relaunched. Each works async; reports land as they finish:\n    %s" % ", ".join(seats))
     print("Do NOT dispatch into a session you're actively typing in yourself.")
@@ -319,17 +388,21 @@ def run_firey(seats):
     except (EOFError, KeyboardInterrupt):
         print("(stood down.)"); return
 
-    # The shared THREAD (transcript) is the one conversation; each seat keeps a read-pointer (seen)
-    # into it + a 'tagged' flag (pending). Tagging a seat marks it pending; its worker, when FREE,
-    # serves it the WHOLE unread thread at once (everything since it last spoke) and it answers the
-    # lot — like a human conversation. Multiple tags while busy collapse into ONE batched serve when
-    # it frees up (not N turns). Parallel across seats, serial within.
-    transcript = []
+    # The thread is PERSISTENT (comms/threads/<thread>): the log + per-seat read-pointers live on
+    # disk, so the conversation survives the anvil disconnecting, and a seat not caught up before you
+    # left stays UNREAD (it gets the backlog when next tagged) rather than falling out of the loop.
+    persisted, reads = thread_load(thread)
+    transcript = list(persisted)
     busy = {b: False for b in seats}
     pending = {b: False for b in seats}
-    seen = {b: 0 for b in seats}
+    # a RETURNING seat resumes its read-pointer (catches up on what it missed); a seat NEW to this
+    # thread joins fresh (sees from now), like a new member of a group text.
+    seen = {b: reads.get(b, len(transcript)) for b in seats}
     served = {"n": 0}                               # informational: deliveries this session
     plock, state, stop = threading.Lock(), threading.Lock(), threading.Event()
+    if persisted:
+        print("\n(resumed thread '%s' — %d messages; returning seats catch up on what they missed)"
+              % (thread, len(persisted)))
 
     def out(s):                       # async-safe print: clear Steve's input line, emit, newline
         with plock:
@@ -342,6 +415,8 @@ def run_firey(seats):
                 if go:
                     pending[bot] = False
                     delta, seen[bot] = catchup(transcript, seen.get(bot, 0), bot)
+                    if delta:
+                        thread_save_reads(thread, seen)    # persist the advanced read-pointer NOW
             if not go:
                 time.sleep(0.3); continue
             if not delta:                              # nothing new since it last spoke -> skip
@@ -353,6 +428,7 @@ def run_firey(seats):
             with state:
                 transcript.append(bot + ": " + content)
                 served["n"] += 1
+                thread_append(thread, bot + ": " + content)   # persist the report to the thread log
             log_turn("%s: %s" % (bot, content))
             # bots do NOT trigger each other — {OVER: name} is shown as a SUGGESTION for Steve to route.
             sugg = ("  (suggests @" + nxt + ")") if nxt else ""
@@ -400,8 +476,10 @@ def run_firey(seats):
                 continue
             targets, task = firey_route(line, seats)
             if task and targets:
+                line2 = "Steve -> %s: %s" % (", ".join("@" + t for t in targets), task)
                 with state:
-                    transcript.append("Steve -> %s: %s" % (", ".join("@" + t for t in targets), task))
+                    transcript.append(line2)
+                    thread_append(thread, line2)       # persist Steve's tag to the thread log
                     for t in targets:
                         pending[t] = True              # tag -> served the WHOLE unread thread when free
                 kind = "@everyone" if len(targets) == len(seats) and len(seats) > 1 else ", ".join(targets)
@@ -461,6 +539,7 @@ def main():
     args = sys.argv[1:]
     members_arg = None
     firey = False
+    thread_name = "firey"
     i = 0
     while i < len(args):
         if args[i] == "--members":
@@ -469,6 +548,14 @@ def main():
         elif args[i] == "--firey":
             firey = True
             i += 1
+        elif args[i] == "--thread":
+            thread_name = args[i + 1]; i += 2
+        elif args[i] == "--list-threads":
+            for n, c in thread_list():
+                print("  %-24s %d msg" % (n, c))
+            if not thread_list():
+                print("  (no threads yet)")
+            return
         else:
             i += 1
 
@@ -496,7 +583,7 @@ def main():
     # the hard safety wall — full power never goes to a corpus-facing bot), but no leash, no
     # relaunch, and a concurrent driver instead of the serial round-robin.
     if firey:
-        run_firey(seats)
+        run_firey(seats, thread_name)
         return
 
     print("\n=== the anvil — artificer round-table ===")
