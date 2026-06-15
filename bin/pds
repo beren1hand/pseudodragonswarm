@@ -306,11 +306,20 @@ EOF
     # (ProtectSystem=strict, ReadWritePaths) + (in a VM) the VM boundary, not by a
     # tool denylist. `--readonly` gives the locked-down profile (no shell/writes/web)
     # for bots that should only read + talk.
-    local mcpflag=""; [ -n "$readinglist" ] && mcpflag='"enableAllProjectMcpServers": true, '
+    # A corpus bot (--reading-list) gets its ONE tool (search_corpus) allowed so it never
+    # prompts, and the human's cloud MCPs (Gmail/Calendar/Drive/Plaid/Todoist — which ride
+    # in on the shared keytab login) DENIED: a research bot has no business near Steve's
+    # email/bank, and a poisoned passage shouldn't be able to reach them. Least privilege.
+    local mcpflag="" rl_allow="" rl_deny=""
+    if [ -n "$readinglist" ]; then
+      mcpflag='"enableAllProjectMcpServers": true, '
+      rl_allow='"mcp__corpus__search_corpus"'
+      rl_deny='"mcp__claude_ai_Gmail","mcp__claude_ai_Google_Calendar","mcp__claude_ai_Google_Drive","mcp__claude_ai_Plaid_Developer_Tools","mcp__claude_ai_Todoist"'
+    fi
     if [ "$readonly" = 1 ]; then
-      printf '%s\n' "{ ${mcpflag}\"permissions\": { \"deny\": [\"Bash\",\"Edit\",\"Write\",\"WebFetch\",\"WebSearch\"] } }" > "$ccd/settings.json"
+      printf '%s\n' "{ ${mcpflag}\"permissions\": { \"allow\": [${rl_allow}], \"deny\": [\"Bash\",\"Edit\",\"Write\",\"WebFetch\",\"WebSearch\"${rl_deny:+,$rl_deny}] } }" > "$ccd/settings.json"
     else
-      printf '%s\n' "{ ${mcpflag}\"permissions\": { \"allow\": [\"WebSearch\",\"WebFetch\",\"Bash\",\"Read\",\"Write\",\"Edit\",\"Glob\",\"Grep\"] } }" > "$ccd/settings.json"
+      printf '%s\n' "{ ${mcpflag}\"permissions\": { \"allow\": [\"WebSearch\",\"WebFetch\",\"Bash\",\"Read\",\"Write\",\"Edit\",\"Glob\",\"Grep\"${rl_allow:+,$rl_allow}], \"deny\": [${rl_deny}] } }" > "$ccd/settings.json"
     fi
     # Pre-accept onboarding + trust for the brain so `remote`/headless launches don't
     # stall on the welcome/theme/trust prompts (the brain is framework-created).
