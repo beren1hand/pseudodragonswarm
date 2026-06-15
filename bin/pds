@@ -1094,6 +1094,22 @@ cmd_vm(){
   esac
 }
 
+# anvil — the artificer round-table, in its OWN tmux session so it detaches/attaches
+# like the bots (Ctrl-b d to detach; `pds anvil` again to reattach). `new-session -A`
+# attaches if already convened, else starts it. The anvil self-elevates to root inside
+# (passwordless via the pds-anvil sudoers grant); the tmux belongs to the HUMAN so they
+# can attach. Loads the shared session conf (mouse on, tab title) when present.
+cmd_anvil(){
+  local conf a inner; conf="$(pds_tmux_conf)"
+  inner="exec sudo -E $PDS_PREFIX/libexec/pds-anvil"
+  for a in "$@"; do inner="$inner $(printf '%q' "$a")"; done
+  local -a fopt=(); [ -f "$conf" ] && fopt=(-f "$conf")
+  if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then   # invoked via sudo -> run tmux as the human
+    exec sudo -u "$SUDO_USER" tmux -L pds-anvil "${fopt[@]}" new-session -A -s anvil "$inner"
+  fi
+  exec tmux -L pds-anvil "${fopt[@]}" new-session -A -s anvil "$inner"
+}
+
 cmd="${1:-help}"; shift || true
 case "$cmd" in
   init) cmd_init;;
@@ -1119,7 +1135,7 @@ case "$cmd" in
   council) cmd_council "$@";;
   forge)   if [ "${1:-}" = setup ]; then shift; exec bash "$PDS_PREFIX/libexec/pds-forge-setup" "$@"; fi
            exec python3 "$PDS_PREFIX/libexec/pds-forge" "$@";;
-  anvil)   exec python3 "$PDS_PREFIX/libexec/pds-anvil" "$@";;
+  anvil)   cmd_anvil "$@";;
   corpus)
     if [ "${1:-}" = serve ]; then shift; exec "${PDS_CORPUS_PYTHON:-python3}" "$PDS_PREFIX/libexec/pds-corpus-serve" "$@"; fi
     exec "${PDS_CORPUS_PYTHON:-python3}" "$PDS_PREFIX/libexec/pds-corpus" "$@";;
