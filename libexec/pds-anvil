@@ -280,6 +280,22 @@ def firey_prompt(bot, team, delta, task):
     return head + ctx + "\n\nYour task from Steve:\n" + task
 
 
+def firey_route(line, seats):
+    """Resolve a firey console line into (targets, task, budget_add):
+      '@bot <task>'         -> ([bot], task, 0)       one seat
+      '@a @b <task>'        -> ([a, b], task, 0)      several seats
+      '<task>'  (no @seat)  -> (all seats, task, 0)   BROADCAST — everyone, in parallel
+      '$N'      (alone)     -> ([], '', N)            just fund the budget, no task
+    @mentions that aren't seats are dropped (prose can name a non-seat without dispatching)."""
+    budget_add, topic = convo.parse_budget(line, default=0)
+    seat_targets = [m.group(1).lower() for m in re.finditer(r"@(\w+)", line)
+                    if m.group(1).lower() in seats]
+    task = re.sub(r"@\w+\s*", "", topic).strip()
+    if not task:
+        return [], "", budget_add
+    return (seat_targets or list(seats)), task, budget_add
+
+
 def run_firey(seats):
     """The FIREY anvil — full-power, ASYNC, parallel. Opposite of the (serial, leashed) anvil:
     seats keep their OWN full-power sessions (no relaunch, no leash). Each runs a worker thread
@@ -340,7 +356,11 @@ def run_firey(seats):
     for b in seats:
         threading.Thread(target=worker, args=(b,), daemon=True).start()
     log_turn("== FIREY anvil convened by %s — seats: %s ==" % (_INVOKER, ", ".join(seats)))
-    print("\ndispatch '@bot <task>'  ·  '$N' funds N turns  ·  /seated  ·  Ctrl-D to leave\n")
+    print("\nDISPATCH   '@bot <task>' → one bot    '<task>' (no @) → ALL bots in parallel (broadcast)")
+    print("           '@a @b <task>' → several    a busy bot QUEUES it (runs at its next {OVER})")
+    print("BUDGET     '$N' funds N turns (caps total spend)      STATUS  /seated      LEAVE  Ctrl-D")
+    print("Reports land as each bot finishes. A bot catches up on the others' reports when you next")
+    print("dispatch to it (you can't feed a bot mid-work — that's why you wait for its {OVER}).\n")
 
     try:
         while True:
@@ -359,20 +379,20 @@ def run_firey(seats):
                                                 "+%d" % queues[b].qsize() if queues[b].qsize() else "")
                                   for b in seats), budget["n"]))
                 continue
-            laps, topic = convo.parse_budget(line, default=0)
-            if laps > 0:
+            targets, task, budget_add = firey_route(line, seats)
+            if budget_add > 0:
                 with state:
-                    budget["n"] += laps
-                out("(budget funded: +%d  →  %d turn(s))" % (laps, budget["n"]))
-            target = next((m.group(1).lower() for m in re.finditer(r"@(\w+)", line)
-                           if m.group(1).lower() in seats), None)
-            if target:
+                    budget["n"] += budget_add
+                out("(budget funded: +%d  →  %d turn(s))" % (budget_add, budget["n"]))
+            if task:
                 with state:
-                    transcript.append("Steve -> @%s: %s" % (target, topic))
-                queues[target].put(topic or line)
-                out("(→ %s%s)" % (target, "  [queued — busy]" if busy[target] else ""))
-            elif laps == 0:
-                out("(address a seat: '@name <task>'  ·  '$N' to fund budget  ·  /seated  ·  Ctrl-D)")
+                    transcript.append("Steve -> %s: %s" % (", ".join("@" + t for t in targets), task))
+                for t in targets:
+                    queues[t].put(task)
+                kind = "ALL (broadcast)" if len(targets) == len(seats) and len(seats) > 1 else ", ".join(targets)
+                out("(→ %s%s)" % (kind, "  [queued where busy]" if any(busy[t] for t in targets) else ""))
+            elif budget_add == 0:
+                out("(dispatch: '@bot <task>' one · '@a @b <task>' several · '<task>' ALL · '$N' fund · /seated · Ctrl-D)")
     finally:
         stop.set()
         for q in queues.values():
