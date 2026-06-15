@@ -509,12 +509,24 @@ pds_make_attach_grant(){
 }
 
 cmd_attach(){
-  local bot="${1:?usage: attach <bot>}"
+  local bot="${1:?usage: attach <bot> | attach <persona>@<project> | attach <persona> --project <proj>}"
+  shift || true
+  # An instance is addressed as <persona>@<project> or <persona> --project <proj>; the live
+  # session is named persona@project on the persona's own socket (pds-<persona>).
+  local proj=""
+  case "$bot" in *@*) proj="${bot#*@}"; bot="${bot%@*}";; esac
+  while [ $# -gt 0 ]; do case "$1" in --project|-p) proj="${2:-}"; shift 2;; *) shift;; esac; done
   pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
-  local sock="pds-$bot" user
+  local sock="pds-$bot" user target="$bot"
+  [ -n "$proj" ] && target="$bot@$proj"
   user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"
   [ -n "$user" ] || user="$(pds_user "$bot")"
-  if ! sudo -n -u "$user" tmux -L "$sock" has-session -t "$bot" 2>/dev/null; then
+  if ! sudo -n -u "$user" tmux -L "$sock" has-session -t "$target" 2>/dev/null; then
+    # An INSTANCE (--project) is on-demand by nature: start + attach its desk session.
+    if [ -n "$proj" ]; then
+      if [ "$(id -u)" = 0 ]; then cmd_remote "$bot" --project "$proj"; else exec sudo pds remote "$bot" --project "$proj"; fi
+      return
+    fi
     # No interactive session. If this is a HEADLESS bot (inbox poller, no tmux to
     # attach), say how to reach it instead of a misleading "start pds-remote@" hint —
     # so the uniform per-bot launcher does the right thing for every bot type.
@@ -559,8 +571,8 @@ cmd_attach(){
         ;;
     esac
   fi
-  echo "attaching to $bot — detach with Ctrl-b then d" >&2
-  exec sudo -n -u "$user" tmux -L "$sock" attach -t "$bot"
+  echo "attaching to $target — detach with Ctrl-b then d" >&2
+  exec sudo -n -u "$user" tmux -L "$sock" attach -t "$target"
 }
 
 # ---------------------------------------------------------------- relocate-brain
@@ -1230,6 +1242,48 @@ EOF
   [ -n "$extra" ] && echo ">> team project: group '$pgroup' shares drafts/notes/sources; each desk stays private (2750)."
 }
 
+# instances — list spawned persona-instances. Instances are NOT registry rows; they live as
+# projects/<proj>/.bots/<persona> desks. Shows whether each has a live session.
+cmd_instances(){
+  local projroot="$SWARM_ROOT/projects" d persona proj user
+  printf '  %-16s %-18s %s\n' PERSONA PROJECT SESSION
+  local found=0
+  for d in "$projroot"/*/.bots/*/; do
+    [ -d "$d" ] || continue
+    found=1
+    persona="$(basename "$d")"; proj="$(basename "$(dirname "$(dirname "$d")")")"
+    user="$(awk -F'\t' -v n="$persona" '$1==n{print $3; exit}' "$(pds_registry)")"; user="${user:-$persona}"
+    if sudo -n -u "$user" tmux -L "pds-$persona" has-session -t "$persona@$proj" 2>/dev/null; then
+      printf '  %-16s %-18s %s\n' "$persona" "$proj" live
+    else
+      printf '  %-16s %-18s %s\n' "$persona" "$proj" -
+    fi
+  done
+  [ "$found" = 1 ] || echo "  (no instances spawned yet — pds spawn <persona> --project <proj>)"
+}
+
+# archive-project <proj> — retire a project: MOVE (never rm) its desks + shared files to
+# history/, reversibly. The persona MINDS persist (they're in brains/, untouched). Kills any
+# live instance session first. The proj-<proj> group is left in place so a restore just works.
+cmd_archive_project(){
+  pds_need_root archive-project
+  local proj="${1:?usage: archive-project <proj>}"
+  local projroot="$SWARM_ROOT/projects/$proj" d persona user
+  [ -d "$projroot" ] || die "no such project: $proj"
+  for d in "$projroot"/.bots/*/; do
+    [ -d "$d" ] || continue
+    persona="$(basename "$d")"
+    user="$(awk -F'\t' -v n="$persona" '$1==n{print $3; exit}' "$(pds_registry)")"; user="${user:-$persona}"
+    sudo -u "$user" tmux -L "pds-$persona" kill-session -t "$persona@$proj" 2>/dev/null || true
+  done
+  mkdir -p "$SWARM_ROOT/history"
+  local dest="$SWARM_ROOT/history/$proj"
+  [ -e "$dest" ] && dest="$dest-$(date +%s)"      # avoid collision on a re-archive
+  mv "$projroot" "$dest"
+  echo ">> archived: $projroot -> $dest  (move-not-rm; the persona minds are untouched)"
+  echo "   restore with:  sudo mv '$dest' '$projroot'"
+}
+
 # audit [run] — show the latest security sweep (run = force one now, root)
 cmd_audit(){
   if [ "${1:-}" = run ]; then pds_need_root "audit run"; "$PDS_PREFIX/libexec/pds-security-sweep" --now; return $?; fi
@@ -1365,6 +1419,8 @@ case "$cmd" in
   freedom) cmd_freedom "$@";;
   remote) cmd_remote "$@";;
   spawn) cmd_spawn "$@";;
+  instances) cmd_instances "$@";;
+  archive-project) cmd_archive_project "$@";;
   audit) cmd_audit "$@";;
   plugin) cmd_plugin "$@";;
   doctor) cmd_doctor;;
