@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""pds-nexus-irc — the Nexus as an IRC bridge for Steve<->artificer FIREY work.
+
+The firey anvil with its custom console swapped for a local IRC channel. Steve talks to
+the artificers in an IRC room (#anvil) from any IRC client; the Nexus bridges it:
+
+  - holds one IRC connection per artificer NICK (+ a `nexus` router nick), joined to #anvil
+  - watches the channel for Steve's '@bot <task>' dispatches (firey_route)
+  - serves a tagged bot the WHOLE unread thread since it last spoke (catch-up)
+  - injects that into the bot's LIVE full-power session and captures the reply
+    (pds-session-ask, exactly as the console firey anvil already does)
+  - posts the reply back to the channel UNDER THE BOT'S NICK
+
+So the bots appear to live in the room: Steve types, brontes/arges/steropes answer.
+
+FIREY safety coupling (unchanged from the console anvil): FULL POWER, and Steve is the
+SOLE dispatcher. Bots do NOT trigger each other — only a non-bot nick (Steve) can task a
+seat, and a bot's '{OVER: name}' is shown as a SUGGESTION for Steve to route, never a
+hand-off. The room is artificers-only (role == sysadmin); validate_members is the hard wall.
+
+REUSE, not rebuild (the brain is kept; only the face changes — console -> IRC):
+  - the IRC Conn (socket lifecycle, JOIN-gating, PONG, reconnect, 400-char chunking)  <- pds-forge
+  - the firey brain (persistent thread store, catch-up delta, firey_prompt/route)      <- pds-anvil
+  - inject-into-live-session + capture-reply                                           <- pds-session-ask (anvil.dispatch)
+
+  pds-nexus-irc [--channel '#anvil'] [--members a,b,c]
+
+THE SLICE: one channel, the artificers, firey mode — the end-to-end IRC<->session<->IRC
+proof. Runs as ROOT: it injects Steve's tasks into full-sudo artificer sessions, which is
+inherently root-tier capability, so root is the honest representation (no sudo-laundering
+user). Hardening to a dedicated scoped injector user is the immediate follow-up.
+
+Mutually exclusive with pds-forge on the same nicks: both would register the same bot
+nicks on ngircd (the 2nd gets 433/nick-in-use). Run one front-end at a time, or give them
+separate rosters/channels.
+"""
+import os
+import queue
+import re
+import select
+import sys
+import threading
+import time
+from importlib.machinery import SourceFileLoader
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+
+# Reuse the proven IRC transport (Conn) and the firey brain — imported as modules, the same
+# pattern pds-session-ask uses to reuse pds-nexus-voice. Conn reads pds-forge's module
+# globals (CHAN/HOST/PORT) at call time, so we set those on the forge module below.
+forge = SourceFileLoader("pds_forge", os.path.join(HERE, "pds-forge")).load_module()
+anvil = SourceFileLoader("pds_anvil", os.path.join(HERE, "pds-anvil")).load_module()
+convo = anvil.convo
+
+HOST = os.environ.get("PDS_IRC_HOST", "127.0.0.1")
+PORT = int(os.environ.get("PDS_IRC_PORT", "6667"))
+CHAN = os.environ.get("PDS_NEXUS_IRC_CHANNEL", "#anvil")
+ROUTER_NICK = os.environ.get("PDS_NEXUS_IRC_NICK", "nexus")
+# Default roster: the three cyclopes (NOT hephaestus — that nick is the live operator session).
+DEFAULT_MEMBERS = ["arges", "brontes", "steropes"]
+MEMBERS = [x.strip() for x in os.environ.get("PDS_NEXUS_IRC_MEMBERS", "").split(",") if x.strip()] or DEFAULT_MEMBERS
+
+
+def _thread_name(chan):
+    """The persistent thread IS the channel (its transcript + read-pointers on disk)."""
+    return re.sub(r"^#+", "", chan) or "anvil"
+
+
+def _bind_transport():
+    """Point the reused Conn at OUR channel/host (Conn references pds-forge module globals)."""
+    forge.CHAN = CHAN
+    forge.HOST = HOST
+    forge.PORT = PORT
+
+
+class Bridge:
+    def __init__(self, seats, chan):
+        self.seats = seats
+        self.chan = chan
+        self.thread = _thread_name(chan)
+        self.conns = {}                              # sockets opened lazily in connect() (keeps __init__ testable)
+        self.router = None
+        self.nicks = set(seats) | {ROUTER_NICK}      # our own nicks — never dispatch on these
+        self.outq = queue.Queue()                    # workers enqueue; the main loop is the sole socket writer
+        # Persistent firey thread: the log + per-seat read-pointers live on disk, so the room
+        # survives the bridge restarting and a seat that wasn't caught up gets the backlog next tag.
+        persisted, reads = anvil.thread_load(self.thread)
+        self.transcript = list(persisted)
+        self.state = threading.Lock()
+        self.stop = threading.Event()
+        self.busy = {b: False for b in seats}
+        self.pending = {b: False for b in seats}
+        # a RETURNING seat resumes its pointer; a seat NEW to this thread starts from now.
+        self.seen = {b: reads.get(b, len(self.transcript)) for b in seats}
+
+    def connect(self):
+        """Open the IRC sockets (one per seat + the router nick). Separate from __init__ so the
+        dispatch/routing logic is unit-testable without a live ngircd."""
+        _bind_transport()
+        self.conns = {b: forge.Conn(b) for b in self.seats}
+        self.router = forge.Conn(ROUTER_NICK)
+        self.conns[ROUTER_NICK] = self.router
+
+    def is_dispatcher(self, sender):
+        """Only a NON-bot nick (Steve, the human) may task a seat — this is the structural
+        'no bot->bot' wall: our own seats/router can speak in the room but can never dispatch."""
+        return sender not in self.nicks
+
+    # ---- posting (only the main loop touches sockets; workers route through here) ----
+    def post(self, who, text):
+        self.outq.put((who, text))
+
+    def announce(self, text):
+        self.post(ROUTER_NICK, text)
+
+    # ---- per-seat worker: serve the unread delta, inject, capture, post the reply ----
+    def worker(self, bot):
+        while not self.stop.is_set():
+            delta = None
+            with self.state:
+                go = self.pending[bot]
+                if go:
+                    self.pending[bot] = False
+                    delta, self.seen[bot] = anvil.catchup(self.transcript, self.seen.get(bot, 0), bot)
+                    if delta:
+                        anvil.thread_save_reads(self.thread, self.seen)
+            if not go:
+                time.sleep(0.3)
+                continue
+            if not delta:                              # nothing new since it last spoke -> skip
+                continue
+            self.busy[bot] = True
+            # Inject the WHOLE unread thread (firey_prompt frames full-power + "answer the lot").
+            # anvil.dispatch == subprocess(pds-session-ask) — the proven inject+capture round-trip.
+            reply = anvil.dispatch(bot, anvil.firey_prompt(bot, self.seats, delta), timeout=anvil.FIREY_TIMEOUT)
+            content, nxt, done = convo.parse_turn(reply, self.seats)
+            if not content or content == "(silence)" or content.startswith("(anvil:"):
+                # the bot has no live session, or the capture failed — say so as a router line,
+                # don't post a useless "(silence)" under the bot's nick.
+                self.announce("(%s didn't answer — is its session up?  systemctl start pds-remote@%s)" % (bot, bot))
+                self.busy[bot] = False
+                continue
+            with self.state:
+                self.transcript.append(bot + ": " + content)
+                anvil.thread_append(self.thread, bot + ": " + content)
+            self.post(bot, content)                    # the reply, UNDER THE BOT'S OWN NICK
+            if nxt:                                     # a {OVER: name} is a SUGGESTION, never a hand-off
+                self.announce("(%s suggests @%s — your call, Steve)" % (bot, nxt))
+            self.busy[bot] = False
+            if done:                                    # {OVER_AND_OUT} — this seat leaves the room
+                self.announce("(%s has left the anvil)" % bot)
+                break
+
+    # ---- Steve's dispatch: '@bot <task>' -> tag the seat(s) ----
+    def handle_line(self, sender, text):
+        if text.strip() in ("!seated", "!status"):
+            self.announce("seats: " + "  ".join(
+                "%s[%s%s]" % (b, "busy" if self.busy[b] else "idle", " *tagged" if self.pending[b] else "")
+                for b in self.seats))
+            return
+        targets, task = anvil.firey_route(text, self.seats)
+        if task and targets:
+            line = "%s -> %s: %s" % (sender, ", ".join("@" + t for t in targets), task)
+            with self.state:
+                self.transcript.append(line)
+                anvil.thread_append(self.thread, line)
+                for t in targets:
+                    self.pending[t] = True
+            busy = any(self.busy[t] for t in targets)
+            self.announce("(-> %s%s)" % (", ".join(targets), "  [busy — will catch up when free]" if busy else ""))
+        elif task:                                      # a task but no @target -> remind, send to nobody
+            self.announce("(who? '@bot <task>', '@a @b <task>', or '@everyone'. nothing sent.)")
+
+    def loop(self):
+        self.connect()
+        for b in self.seats:
+            threading.Thread(target=self.worker, args=(b,), daemon=True).start()
+        anvil.thread_append(self.thread, "== firey anvil (IRC) opened — seats: %s ==" % ", ".join(self.seats))
+        print("[nexus-irc] %s + %s in %s on %s:%d (thread: %s)"
+              % (self.seats, ROUTER_NICK, self.chan, HOST, PORT, self.thread), flush=True)
+        while not self.stop.is_set():
+            while not self.outq.empty():
+                who, text = self.outq.get()
+                self.conns[who].say(text)
+            socks = [c.s for c in self.conns.values() if c.s]
+            if not socks:
+                time.sleep(0.3)
+                continue
+            rl, _, _ = select.select(socks, [], [], 0.3)
+            for c in self.conns.values():
+                if c.s not in rl:
+                    continue
+                for line in c.feed():
+                    # process channel traffic on ONE nick (the router) so each message is handled once.
+                    if c is self.router and ("PRIVMSG " + self.chan) in line:
+                        sender = line.split("!", 1)[0].lstrip(":")
+                        if not self.is_dispatcher(sender):   # our own bots/router -> no bot->bot, no self-trigger
+                            continue
+                        msg = line.split(" :", 1)[-1]
+                        self.handle_line(sender, msg)
+
+
+def main():
+    global CHAN, MEMBERS
+    a = sys.argv[1:]
+    i = 0
+    while i < len(a):
+        if a[i] == "--channel":
+            CHAN = a[i + 1]
+            i += 2
+        elif a[i] == "--members":
+            MEMBERS = [x.strip() for x in a[i + 1].split(",") if x.strip()]
+            i += 2
+        else:
+            i += 1
+    roles = anvil.load_roles(os.path.join(anvil.SWARM_ROOT, "state", "bots.tsv"))
+    anvil.validate_members(MEMBERS, roles)             # artificers-only — the hard wall
+    Bridge(MEMBERS, CHAN).loop()
+
+
+if __name__ == "__main__":
+    main()

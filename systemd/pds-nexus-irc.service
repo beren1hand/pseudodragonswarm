@@ -1,0 +1,28 @@
+[Unit]
+Description=pseudodragon nexus — IRC bridge for Steve<->artificer FIREY work (#anvil)
+Documentation=man:pds-nexus-irc
+After=network.target ngircd.service
+Wants=ngircd.service
+# self-healing: never permanently give up after a transient crash
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Runs as ROOT for the slice: the bridge injects Steve's tasks into FULL-SUDO artificer
+# sessions (via pds-session-ask -> sudo -u <bot> tmux), which is inherently root-tier
+# capability — root is the honest representation, no sudo-laundering daemon user.
+# HARDENING FOLLOW-UP: a dedicated injector user scoped (sudoers) to ONLY the artificers'
+# tmux + pds-tail-session, mirroring the `nexus` user's grant for jane. Until then: root.
+User=root
+Group=pseudodragonswarm
+# Default room + roster; override per-deploy in /etc/pseudodragonswarm/nexus-irc.env if present.
+Environment=PDS_NEXUS_IRC_CHANNEL=#anvil
+EnvironmentFile=-/etc/pseudodragonswarm/nexus-irc.env
+ExecStart=/opt/pseudodragonswarm/libexec/pds-nexus-irc
+Restart=always
+RestartSec=5
+# It reaches bots via `sudo -u <bot> tmux` + pds-tail-session, so it needs a real /tmp
+# (tmux sockets live there). NOT PrivateTmp.
+
+[Install]
+WantedBy=multi-user.target

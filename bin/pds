@@ -1445,6 +1445,8 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   forge setup [--members a,b,c] [--service]    install the IRC bus (ngircd) + optional daemon unit
   forge [--once "<topic>" --laps N --members a,b,c] | (no args = IRC daemon on #forge)
                             reliable bot-to-bot round-robin over {OVER} + an $N-lap budget
+  nexus-irc [--channel '#anvil'] [--members a,b,c]   Steve<->artificer FIREY work over IRC:
+                            tag '@bot <task>' in the room, the bot answers in its OWN voice (the Nexus bridge)
   anvil [--members a,b,c]    LOCKED artificer round-table: sysadmin bots only, run from
                             YOUR terminal (sudo), you fund each round with $N (they propose, you act)
   corpus list | resolve <name> | query <name> "<q>" [--top-k N]   RAG over reading-lists (author|node|ensemble)
@@ -1554,6 +1556,7 @@ case "$cmd" in
   council) cmd_council "$@";;
   forge)   if [ "${1:-}" = setup ]; then shift; exec bash "$PDS_PREFIX/libexec/pds-forge-setup" "$@"; fi
            exec python3 "$PDS_PREFIX/libexec/pds-forge" "$@";;
+  nexus-irc) exec python3 "$PDS_PREFIX/libexec/pds-nexus-irc" "$@";;
   anvil)   cmd_anvil "$@";;
   corpus)
     if [ "${1:-}" = serve ]; then shift; exec "${PDS_CORPUS_PYTHON:-python3}" "$PDS_PREFIX/libexec/pds-corpus-serve" "$@"; fi
