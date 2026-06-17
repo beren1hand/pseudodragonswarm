@@ -60,11 +60,26 @@ ROUTER_NICK = os.environ.get("PDS_NEXUS_IRC_NICK", "nexus")
 # Default roster: the three cyclopes (NOT hephaestus — that nick is the live operator session).
 DEFAULT_MEMBERS = ["arges", "brontes", "steropes"]
 MEMBERS = [x.strip() for x in os.environ.get("PDS_NEXUS_IRC_MEMBERS", "").split(",") if x.strip()] or DEFAULT_MEMBERS
+# WHO MAY DISPATCH. The room runs at FULL POWER into root artificer sessions, and the channel
+# itself has no IRC-level auth (anyone on localhost can JOIN). So the bridge gates dispatch to a
+# named allowlist of operator nicks (fail-CLOSED): a non-listed nick can sit in the room but its
+# '@bot' lines are refused. Override via PDS_NEXUS_IRC_AUTHORIZED (comma list); '*' = anyone
+# (the old fail-open behavior, an explicit opt-in). Default = the human's known nicks.
+_auth_env = os.environ.get("PDS_NEXUS_IRC_AUTHORIZED", "").strip()
+AUTHORIZED = (["*"] if _auth_env == "*"
+              else [x.strip().lower() for x in _auth_env.split(",") if x.strip()]
+              or ["steve", "beren1hand"])
 
 
 def _thread_name(chan):
     """The persistent thread IS the channel (its transcript + read-pointers on disk)."""
     return re.sub(r"^#+", "", chan) or "anvil"
+
+
+def _irc_safe(text):
+    """Strip CR and other C0 control bytes (except newline, which Conn.say splits on) so a bot
+    reply carrying \\r or raw tool output can't corrupt the IRC line / a client's display."""
+    return "".join(ch for ch in text if ch == "\n" or ord(ch) >= 0x20)
 
 
 def _bind_transport():
@@ -103,9 +118,13 @@ class Bridge:
         self.conns[ROUTER_NICK] = self.router
 
     def is_dispatcher(self, sender):
-        """Only a NON-bot nick (Steve, the human) may task a seat — this is the structural
-        'no bot->bot' wall: our own seats/router can speak in the room but can never dispatch."""
-        return sender not in self.nicks
+        """Who may task a seat. TWO walls: (1) never one of our own nicks (the structural
+        'no bot->bot' rule — seats/router speak but can't dispatch); (2) an operator allowlist
+        (AUTHORIZED), since the channel has no IRC-level auth and dispatch is full-power-into-root.
+        '*' opts out of the allowlist (fail-open). Bots are refused even under '*'."""
+        if sender in self.nicks:
+            return False
+        return "*" in AUTHORIZED or sender.lower() in AUTHORIZED
 
     # ---- posting (only the main loop touches sockets; workers route through here) ----
     def post(self, who, text):
@@ -118,13 +137,15 @@ class Bridge:
     def worker(self, bot):
         while not self.stop.is_set():
             delta = None
+            new_seen = None
             with self.state:
                 go = self.pending[bot]
                 if go:
                     self.pending[bot] = False
-                    delta, self.seen[bot] = anvil.catchup(self.transcript, self.seen.get(bot, 0), bot)
-                    if delta:
-                        anvil.thread_save_reads(self.thread, self.seen)
+                    # Compute the unread delta AND where the read-pointer WOULD advance to — but do
+                    # NOT advance/persist it yet. The pointer must only move once the bot has actually
+                    # answered, or a failed dispatch would skip the task forever (silent message loss).
+                    delta, new_seen = anvil.catchup(self.transcript, self.seen.get(bot, 0), bot)
             if not go:
                 time.sleep(0.3)
                 continue
@@ -136,14 +157,19 @@ class Bridge:
             reply = anvil.dispatch(bot, anvil.firey_prompt(bot, self.seats, delta), timeout=anvil.FIREY_TIMEOUT)
             content, nxt, done = convo.parse_turn(reply, self.seats)
             if not content or content == "(silence)" or content.startswith("(anvil:"):
-                # the bot has no live session, or the capture failed — say so as a router line,
+                # Dispatch FAILED (no live session / timeout / error). CRUCIAL: leave the read-pointer
+                # where it was — the unread task is NOT marked seen, so it is re-served on the next tag
+                # (and survives a restart, since Steve's tag is already in the thread log). Just notify;
                 # don't post a useless "(silence)" under the bot's nick.
                 self.announce("(%s didn't answer — is its session up?  systemctl start pds-remote@%s)" % (bot, bot))
                 self.busy[bot] = False
                 continue
+            content = _irc_safe(content)               # strip CR / control bytes so a reply can't corrupt IRC
             with self.state:
+                self.seen[bot] = new_seen              # advance the read-pointer ONLY now — dispatch succeeded
                 self.transcript.append(bot + ": " + content)
                 anvil.thread_append(self.thread, bot + ": " + content)
+                anvil.thread_save_reads(self.thread, self.seen)   # persist the advance WITH the durable reply
             self.post(bot, content)                    # the reply, UNDER THE BOT'S OWN NICK
             if nxt:                                     # a {OVER: name} is a SUGGESTION, never a hand-off
                 self.announce("(%s suggests @%s — your call, Steve)" % (bot, nxt))
@@ -155,9 +181,11 @@ class Bridge:
     # ---- Steve's dispatch: '@bot <task>' -> tag the seat(s) ----
     def handle_line(self, sender, text):
         if text.strip() in ("!seated", "!status"):
-            self.announce("seats: " + "  ".join(
-                "%s[%s%s]" % (b, "busy" if self.busy[b] else "idle", " *tagged" if self.pending[b] else "")
-                for b in self.seats))
+            with self.state:                            # snapshot busy/pending atomically vs the workers
+                status = "  ".join(
+                    "%s[%s%s]" % (b, "busy" if self.busy[b] else "idle", " *tagged" if self.pending[b] else "")
+                    for b in self.seats)
+            self.announce("seats: " + status)
             return
         targets, task = anvil.firey_route(text, self.seats)
         if task and targets:
@@ -171,6 +199,16 @@ class Bridge:
             self.announce("(-> %s%s)" % (", ".join(targets), "  [busy — will catch up when free]" if busy else ""))
         elif task:                                      # a task but no @target -> remind, send to nobody
             self.announce("(who? '@bot <task>', '@a @b <task>', or '@everyone'. nothing sent.)")
+
+    def _channel_privmsg(self, line):
+        """(sender, message) iff `line` is a PRIVMSG to OUR channel, else None. TOKENIZED, not a
+        substring test, so a message BODY containing 'PRIVMSG #chan' can never spoof the filter."""
+        parts = line.split(" ", 3)   # [':nick!user@host', 'PRIVMSG', '#chan', ':message ...']
+        if len(parts) >= 4 and parts[1] == "PRIVMSG" and parts[2].lower() == self.chan.lower():
+            sender = parts[0].split("!", 1)[0].lstrip(":")
+            msg = parts[3][1:] if parts[3].startswith(":") else parts[3]
+            return sender, msg
+        return None
 
     def loop(self):
         self.connect()
@@ -192,13 +230,19 @@ class Bridge:
                 if c.s not in rl:
                     continue
                 for line in c.feed():
-                    # process channel traffic on ONE nick (the router) so each message is handled once.
-                    if c is self.router and ("PRIVMSG " + self.chan) in line:
-                        sender = line.split("!", 1)[0].lstrip(":")
-                        if not self.is_dispatcher(sender):   # our own bots/router -> no bot->bot, no self-trigger
-                            continue
-                        msg = line.split(" :", 1)[-1]
-                        self.handle_line(sender, msg)
+                    if c is not self.router:             # handle channel traffic on ONE nick -> each msg once
+                        continue
+                    pm = self._channel_privmsg(line)
+                    if not pm:
+                        continue
+                    sender, msg = pm
+                    if sender in self.nicks:             # our own bots/router -> no bot->bot, no self-trigger (silent)
+                        continue
+                    if not self.is_dispatcher(sender):   # a non-bot nick that isn't allow-listed
+                        if re.search(r"@\w+", msg) or msg.strip().startswith("!"):
+                            self.announce("(%s isn't an authorized dispatcher — ignored. set PDS_NEXUS_IRC_AUTHORIZED.)" % sender)
+                        continue
+                    self.handle_line(sender, msg)
 
 
 def main():
