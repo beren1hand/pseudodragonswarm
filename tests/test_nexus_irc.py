@@ -222,13 +222,151 @@ def test_failed_dispatch_does_NOT_advance_seen():
         b.stop.set()
 
 
+def _wait_mode(b, mode, secs=3.0):
+    """Mode switches run in a daemon thread (the relaunches are slow live ops); poll for the flip."""
+    for _ in range(int(secs / 0.05)):
+        if b.mode == mode:
+            return True
+        time.sleep(0.05)
+    return b.mode == mode
+
+
+@with_tmp_threads
+def test_mode_defaults_to_firey():
+    b = nx.Bridge(["arges", "brontes", "steropes"], "#anvil")
+    check("a fresh bridge starts in FIREY mode", b.mode == "firey")
+
+
+@with_tmp_threads
+def test_safe_switch_leashes_every_seat_and_flips():
+    b = nx.Bridge(["arges", "brontes", "steropes"], "#anvil")
+    leashed = []
+    orig = anvil.restrict_one
+    anvil.restrict_one = lambda bot: (leashed.append(bot) or "restricted")
+    try:
+        b.handle_line("steve", "!safe")               # dispatcher flips the mode
+        check("mode flips to SAFE after leashing", _wait_mode(b, "safe"))
+        check("every seat was leashed (restrict_one)", sorted(leashed) == ["arges", "brontes", "steropes"])
+        check("a SAFE-mode banner was announced", any("SAFE mode" in t for _, t in drain(b)))
+    finally:
+        anvil.restrict_one = orig
+
+
+@with_tmp_threads
+def test_leash_failure_stays_firey_and_restores():
+    b = nx.Bridge(["arges", "brontes", "steropes"], "#anvil")
+    restored = []
+    orig_r, orig_u = anvil.restrict_one, anvil.restore_one
+    # arges leashes; brontes FAILS -> the whole switch must abort to FIREY and undo arges.
+    anvil.restrict_one = lambda bot: ("restricted" if bot == "arges" else None)
+    anvil.restore_one = lambda bot: (restored.append(bot) or True)
+    try:
+        b.handle_line("steve", "!safe")
+        check("a failed leash leaves the room in FIREY (fail-safe)", _wait_mode(b, "firey"))
+        check("the seat that DID leash is restored on abort", "arges" in restored)
+    finally:
+        anvil.restrict_one, anvil.restore_one = orig_r, orig_u
+
+
+@with_tmp_threads
+def test_firey_switch_restores_every_seat():
+    b = nx.Bridge(["arges", "brontes", "steropes"], "#anvil")
+    b.mode = "safe"
+    restored = []
+    orig = anvil.restore_one
+    anvil.restore_one = lambda bot: (restored.append(bot) or True)
+    try:
+        b.handle_line("steve", "!firey")
+        check("mode flips back to FIREY", _wait_mode(b, "firey"))
+        check("every seat restored to full power", sorted(restored) == ["arges", "brontes", "steropes"])
+    finally:
+        anvil.restore_one = orig
+
+
+@with_tmp_threads
+def test_worker_idles_in_safe_mode():
+    b = nx.Bridge(["arges", "brontes", "steropes"], "#anvil")
+    b.mode = "safe"
+    dispatched = []
+    orig = anvil.dispatch
+    anvil.dispatch = lambda bot, prompt, timeout=None: (dispatched.append(bot) or "x {OVER}")
+    try:
+        with b.state:
+            b.pending["brontes"] = True               # a leftover tag must NOT fire while leashed
+        t = threading.Thread(target=b.worker, args=("brontes",), daemon=True)
+        t.start()
+        time.sleep(0.8)
+        b.stop.set()
+        t.join(timeout=2)
+        check("a firey worker does NOT dispatch while in SAFE mode", dispatched == [])
+    finally:
+        anvil.dispatch = orig
+        b.stop.set()
+
+
+@with_tmp_threads
+def test_safe_dispatch_runs_a_round_robin():
+    nx.ROUND_PAUSE = 0.0                              # don't sleep between turns in the test
+    b = nx.Bridge(["brontes", "steropes"], "#anvil")
+    b.mode = "safe"
+    spoke = []
+    orig = anvil.dispatch
+    # each bot speaks once then bows out -> the round ends when both have left (deterministic, fast)
+    anvil.dispatch = lambda bot, prompt, timeout=None: (spoke.append(bot) or ("%s weighs in {OVER_AND_OUT}" % bot))
+    try:
+        b.handle_line("steve", "weld vs braze $2")    # a topic opens the round
+        posts = []
+        for _ in range(80):
+            time.sleep(0.05)
+            posts += drain(b)
+            if {"brontes", "steropes"}.issubset({w for w, _ in posts}):
+                break
+        b.round_lock.acquire(timeout=2) and b.round_lock.release()
+        nicks = {w for w, _ in posts}
+        check("both seats spoke under their OWN nicks in the round", {"brontes", "steropes"}.issubset(nicks))
+        check("the {OVER_AND_OUT} terminator is stripped from the channel post",
+              all("{OVER" not in t for w, t in posts if w in b.seats))
+        check("the round was driven via inject+capture (anvil.dispatch)", set(spoke) == {"brontes", "steropes"})
+        check("Steve's topic seeded the thread", any("weld vs braze" in ln for ln in b.transcript))
+    finally:
+        anvil.dispatch = orig
+        nx.ROUND_PAUSE = 1.0
+
+
+@with_tmp_threads
+def test_round_post_strips_terminator_and_routes_router_lines():
+    b = nx.Bridge(["brontes", "steropes"], "#anvil")
+    b._round_post("brontes", "i'd weld it {OVER: steropes}")
+    b._round_post("nexus", "{safe: that is the round. {OVER}}")
+    posts = drain(b)                                  # list of (who, text) — keep duplicate router lines
+    seat_posts = [t for w, t in posts if w == "brontes"]
+    router_posts = [t for w, t in posts if w == nx.ROUTER_NICK]
+    check("a seat reply posts under its nick, terminator stripped", seat_posts == ["i'd weld it"])
+    check("a {OVER: name} handoff is announced as a router line",
+          any("hands to @steropes" in t for t in router_posts))
+    check("run_round's nexus announce lines pass through under the router nick",
+          any("that is the round" in t for t in router_posts))
+
+
+@with_tmp_threads
+def test_safe_status_reports_mode():
+    b = nx.Bridge(["arges", "brontes", "steropes"], "#anvil")
+    b.mode = "safe"
+    b.handle_line("steve", "!status")
+    check("!status surfaces the current mode", any("SAFE" in t for _, t in drain(b)))
+
+
 def main():
     for fn in (test_thread_name, test_no_bot_to_bot, test_dispatch_tags_seat,
                test_no_target_is_a_reminder, test_everyone_broadcast,
                test_thread_persistence_and_catchup, test_worker_posts_reply_under_bot_nick,
                test_worker_handles_dead_session_gracefully,
                test_dispatcher_allowlist, test_channel_privmsg_tokenized,
-               test_irc_safe_strips_control_bytes, test_failed_dispatch_does_NOT_advance_seen):
+               test_irc_safe_strips_control_bytes, test_failed_dispatch_does_NOT_advance_seen,
+               test_mode_defaults_to_firey, test_safe_switch_leashes_every_seat_and_flips,
+               test_leash_failure_stays_firey_and_restores, test_firey_switch_restores_every_seat,
+               test_worker_idles_in_safe_mode, test_safe_dispatch_runs_a_round_robin,
+               test_round_post_strips_terminator_and_routes_router_lines, test_safe_status_reports_mode):
         fn()
     print()
     if _FAILS:

@@ -185,14 +185,18 @@ RESTRICTED_SETTINGS = os.path.join(ANVIL_DIR, "restricted.settings.json")
 
 def _leash_blob():
     """The anvil leash, as a settings dict. dontAsk + this allow-list = the bot may
-    Read anywhere and Write/Edit only under comms/todo/; Bash/network are denied
-    outright (verified: a denied Bash isn't even offered to the model). Pure — kept
-    separate from disk I/O so the invariant is unit-testable."""
+    Read anywhere, search/fetch the web, and Write/Edit only under comms/todo/; Bash
+    (any shell) is denied outright (verified: a denied Bash isn't even offered to the
+    model). 'No shell stuff except the planning board, web is fine' — the leashed
+    artificer can study the repo, research, and draft proposals, but cannot run a
+    command or change anything off the board. Pure — kept separate from disk I/O so
+    the invariant is unit-testable."""
     td = TODO_DIR.lstrip("/")
     return {
         "permissions": {
-            "allow": ["Read", "Edit(//%s/**)" % td, "Write(//%s/**)" % td],
-            "deny": ["Bash", "WebFetch", "WebSearch"],
+            "allow": ["Read", "WebFetch", "WebSearch",
+                      "Edit(//%s/**)" % td, "Write(//%s/**)" % td],
+            "deny": ["Bash"],
         }
     }
 

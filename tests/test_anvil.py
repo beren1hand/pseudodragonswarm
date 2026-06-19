@@ -71,10 +71,13 @@ class Leash(unittest.TestCase):
             if a.startswith(("Edit(", "Write(")):
                 self.assertIn("/comms/todo/", a)
 
-    def test_shell_and_network_denied(self):
-        deny = anvil._leash_blob()["permissions"]["deny"]
-        for tool in ("Bash", "WebFetch", "WebSearch"):
-            self.assertIn(tool, deny)
+    def test_shell_denied_web_allowed(self):
+        # policy (2026-06-18): "no shell stuff except the planning board, web is fine".
+        perms = anvil._leash_blob()["permissions"]
+        self.assertIn("Bash", perms["deny"])                 # no shell, period
+        for tool in ("WebFetch", "WebSearch"):
+            self.assertIn(tool, perms["allow"])              # research while leashed is fine
+            self.assertNotIn(tool, perms["deny"])
 
     def test_todo_dir_is_under_comms(self):
         self.assertTrue(anvil.TODO_DIR.endswith("/comms/todo"))

@@ -1,38 +1,43 @@
 #!/usr/bin/env python3
-"""pds-nexus-irc — the Nexus as an IRC bridge for Steve<->artificer FIREY work.
+"""pds-nexus-irc — the Nexus as an IRC bridge for Steve<->artificer work, in two modes.
 
-The firey anvil with its custom console swapped for a local IRC channel. Steve talks to
-the artificers in an IRC room (#anvil) from any IRC client; the Nexus bridges it:
+The anvil with its custom console swapped for a local IRC channel. Steve talks to the
+artificers in an IRC room (#anvil) from any IRC client; the Nexus bridges it. Two modes,
+flipped by Steve with one word, vary TWO orthogonal axes together:
 
-  - holds one IRC connection per artificer NICK (+ a `nexus` router nick), joined to #anvil
-  - watches the channel for Steve's '@bot <task>' dispatches (firey_route)
-  - serves a tagged bot the WHOLE unread thread since it last spoke (catch-up)
-  - injects that into the bot's LIVE full-power session and captures the reply
-    (pds-session-ask, exactly as the console firey anvil already does)
-  - posts the reply back to the channel UNDER THE BOT'S NICK
+  !firey  (default) — FULL POWER + ASYNC.  Steve tags '@bot <task>'; one worker thread per
+                      seat serves the unread thread into that bot's LIVE full-power session
+                      and posts the reply under its nick. Bots do NOT trigger each other;
+                      Steve dispatches every task, so his tagging IS the throttle (no budget).
+  !safe            — LEASHED + ROUND-ROBIN.  Steve posts a topic (+ optional '$N' laps); the
+                      seats are first RELAUNCHED into a restricted leash (read + web + write
+                      ONLY the planning board, no shell), then take turns in a serial round:
+                      each '{OVER}' picks the next speaker, bots hand off to EACH OTHER, and
+                      '$N' (laps x seats) is the hard loop-breaker. The budget is the throttle.
 
-So the bots appear to live in the room: Steve types, brontes/arges/steropes answer.
+So the bots appear to live in the room: Steve types, brontes/arges/steropes answer — at full
+power and async in !firey, or leashed and in turn in !safe.
 
-FIREY safety coupling (unchanged from the console anvil): FULL POWER, and Steve is the
-SOLE dispatcher. Bots do NOT trigger each other — only a non-bot nick (Steve) can task a
-seat, and a bot's '{OVER: name}' is shown as a SUGGESTION for Steve to route, never a
-hand-off. The room is artificers-only (role == sysadmin); validate_members is the hard wall.
+FIREY safety coupling: full power, Steve is the SOLE dispatcher, bots don't task each other.
+SAFE safety coupling: the seats are physically defanged (a CLI flag + a settings leash the bot
+can't rewrite — restrict_one); the $N budget hard-stops the round. The room is artificers-only
+(role == sysadmin) in BOTH modes; validate_members is the hard wall.
 
-REUSE, not rebuild (the brain is kept; only the face changes — console -> IRC):
+REUSE, not rebuild (the brain is kept; only the face/coupling changes):
   - the IRC Conn (socket lifecycle, JOIN-gating, PONG, reconnect, 400-char chunking)  <- pds-forge
-  - the firey brain (persistent thread store, catch-up delta, firey_prompt/route)      <- pds-anvil
-  - inject-into-live-session + capture-reply                                           <- pds-session-ask (anvil.dispatch)
+  - the firey brain + the LEASH (restrict_one/restore_one) + the round-robin engine     <- pds-anvil
+    (run_round) + persistent thread store + catch-up delta + firey/route + route_post
+  - inject-into-live-session + capture-reply                                            <- pds-session-ask (anvil.dispatch)
 
   pds-nexus-irc [--channel '#anvil'] [--members a,b,c]
 
-THE SLICE: one channel, the artificers, firey mode — the end-to-end IRC<->session<->IRC
-proof. Runs as ROOT: it injects Steve's tasks into full-sudo artificer sessions, which is
-inherently root-tier capability, so root is the honest representation (no sudo-laundering
-user). Hardening to a dedicated scoped injector user is the immediate follow-up.
+Runs as ROOT: it injects Steve's tasks into full-sudo artificer sessions and (in !safe)
+restarts those sessions to leash/restore them — inherently root-tier, so root is the honest
+representation (no sudo-laundering user). Hardening to a dedicated scoped injector user is the
+immediate follow-up.
 
-Mutually exclusive with pds-forge on the same nicks: both would register the same bot
-nicks on ngircd (the 2nd gets 433/nick-in-use). Run one front-end at a time, or give them
-separate rosters/channels.
+Mutually exclusive with pds-forge on the same nicks: both would register the same bot nicks on
+ngircd (the 2nd gets 433/nick-in-use). Run one front-end at a time, or separate rosters/channels.
 """
 import os
 import queue
@@ -57,14 +62,15 @@ HOST = os.environ.get("PDS_IRC_HOST", "127.0.0.1")
 PORT = int(os.environ.get("PDS_IRC_PORT", "6667"))
 CHAN = os.environ.get("PDS_NEXUS_IRC_CHANNEL", "#anvil")
 ROUTER_NICK = os.environ.get("PDS_NEXUS_IRC_NICK", "nexus")
+ROUND_PAUSE = float(os.environ.get("PDS_NEXUS_IRC_PAUSE", "1.0"))   # seconds between safe-mode round turns
 # Default roster: the three cyclopes (NOT hephaestus — that nick is the live operator session).
 DEFAULT_MEMBERS = ["arges", "brontes", "steropes"]
 MEMBERS = [x.strip() for x in os.environ.get("PDS_NEXUS_IRC_MEMBERS", "").split(",") if x.strip()] or DEFAULT_MEMBERS
 # WHO MAY DISPATCH. The room runs at FULL POWER into root artificer sessions, and the channel
 # itself has no IRC-level auth (anyone on localhost can JOIN). So the bridge gates dispatch to a
 # named allowlist of operator nicks (fail-CLOSED): a non-listed nick can sit in the room but its
-# '@bot' lines are refused. Override via PDS_NEXUS_IRC_AUTHORIZED (comma list); '*' = anyone
-# (the old fail-open behavior, an explicit opt-in). Default = the human's known nicks.
+# '@bot' lines (and mode switches) are refused. Override via PDS_NEXUS_IRC_AUTHORIZED (comma
+# list); '*' = anyone (the old fail-open behavior, an explicit opt-in). Default = the human's nicks.
 _auth_env = os.environ.get("PDS_NEXUS_IRC_AUTHORIZED", "").strip()
 AUTHORIZED = (["*"] if _auth_env == "*"
               else [x.strip().lower() for x in _auth_env.split(",") if x.strip()]
@@ -108,6 +114,12 @@ class Bridge:
         self.pending = {b: False for b in seats}
         # a RETURNING seat resumes its pointer; a seat NEW to this thread starts from now.
         self.seen = {b: reads.get(b, len(self.transcript)) for b in seats}
+        # MODE: 'firey' (full-power async, the default) | 'safe' (leashed round-robin) |
+        # 'switching' (mid-relaunch — the firey workers stand down so nothing double-drives a seat).
+        self.mode = "firey"
+        self.switch_lock = threading.Lock()          # one mode switch at a time
+        self.round_lock = threading.Lock()           # one safe-mode round at a time
+        self._round_seen = {}                        # per-round read-pointers feeding the leashed prompt
 
     def connect(self):
         """Open the IRC sockets (one per seat + the router nick). Separate from __init__ so the
@@ -118,10 +130,10 @@ class Bridge:
         self.conns[ROUTER_NICK] = self.router
 
     def is_dispatcher(self, sender):
-        """Who may task a seat. TWO walls: (1) never one of our own nicks (the structural
-        'no bot->bot' rule — seats/router speak but can't dispatch); (2) an operator allowlist
-        (AUTHORIZED), since the channel has no IRC-level auth and dispatch is full-power-into-root.
-        '*' opts out of the allowlist (fail-open). Bots are refused even under '*'."""
+        """Who may task a seat OR flip the mode. TWO walls: (1) never one of our own nicks (the
+        structural 'no bot->bot' rule — seats/router speak but can't dispatch); (2) an operator
+        allowlist (AUTHORIZED), since the channel has no IRC-level auth and dispatch is full-power-
+        into-root. '*' opts out of the allowlist (fail-open). Bots are refused even under '*'."""
         if sender in self.nicks:
             return False
         return "*" in AUTHORIZED or sender.lower() in AUTHORIZED
@@ -133,9 +145,14 @@ class Bridge:
     def announce(self, text):
         self.post(ROUTER_NICK, text)
 
-    # ---- per-seat worker: serve the unread delta, inject, capture, post the reply ----
+    # ---- per-seat FIREY worker: serve the unread delta, inject, capture, post the reply ----
     def worker(self, bot):
         while not self.stop.is_set():
+            with self.state:
+                firey = (self.mode == "firey")
+            if not firey:                              # SAFE/switching: the round-robin driver owns the seats
+                time.sleep(0.3)
+                continue
             delta = None
             new_seen = None
             with self.state:
@@ -178,15 +195,35 @@ class Bridge:
                 self.announce("(%s has left the anvil)" % bot)
                 break
 
-    # ---- Steve's dispatch: '@bot <task>' -> tag the seat(s) ----
+    # ---- Steve's input: mode commands, then per-mode dispatch ----
     def handle_line(self, sender, text):
-        if text.strip() in ("!seated", "!status"):
-            with self.state:                            # snapshot busy/pending atomically vs the workers
+        cmd = text.strip().lower()
+        if cmd in ("!seated", "!status"):
+            with self.state:                            # snapshot mode+busy/pending atomically vs the workers
+                mode = self.mode
                 status = "  ".join(
                     "%s[%s%s]" % (b, "busy" if self.busy[b] else "idle", " *tagged" if self.pending[b] else "")
                     for b in self.seats)
-            self.announce("seats: " + status)
+            self.announce("mode: %s   seats: %s" % (mode.upper(), status))
             return
+        if cmd == "!safe":
+            self._enter_safe()
+            return
+        if cmd == "!firey":
+            self._enter_firey()
+            return
+        with self.state:
+            mode = self.mode
+        if mode == "switching":
+            self.announce("(a mode switch is in progress — hold on.)")
+            return
+        if mode == "safe":
+            self._dispatch_safe(sender, text)
+            return
+        self._dispatch_firey(sender, text)
+
+    def _dispatch_firey(self, sender, text):
+        """FIREY: '@bot <task>' tags one/several seats; the per-seat workers serve async. No budget."""
         targets, task = anvil.firey_route(text, self.seats)
         if task and targets:
             line = "%s -> %s: %s" % (sender, ", ".join("@" + t for t in targets), task)
@@ -199,6 +236,137 @@ class Bridge:
             self.announce("(-> %s%s)" % (", ".join(targets), "  [busy — will catch up when free]" if busy else ""))
         elif task:                                      # a task but no @target -> remind, send to nobody
             self.announce("(who? '@bot <task>', '@a @b <task>', or '@everyone'. nothing sent.)")
+
+    def _dispatch_safe(self, sender, text):
+        """SAFE: a topic opens a leashed round-robin among the seats. '$N' = N laps (the hard stop);
+        '@bot' picks who leads. The bots hand off to each other with {OVER} until the budget runs out."""
+        if self.round_lock.locked():
+            self.announce("(a round is underway — wait for {OVER}, or !firey to break out.)")
+            return
+        members, laps, topic, leader = anvil.route_post(text, self.seats)
+        if laps <= 0 or (not topic and not leader):
+            self.announce("(open a round with a topic — add $N for N laps; '@bot' to pick who leads.)")
+            return
+        threading.Thread(target=self._run_round, args=(sender, members, laps, topic, leader), daemon=True).start()
+
+    def _leashed_prompt(self, speaker, roster, transcript):
+        """The leashed round turn served to a seat: the thread since it last spoke, framed as a
+        defanged round-robin (read + web + write the planning board only; no shell). {OVER} protocol."""
+        others = [m for m in roster if m != speaker]
+        delta, self._round_seen[speaker] = anvil.catchup(transcript, self._round_seen.get(speaker, 0), speaker)
+        head = ("[You (%s) are in #anvil with %s and Steve, in SAFE mode. You are LEASHED: you may read "
+                "files, search/fetch the web, and write ONLY to the planning board (%s) — no shell, no "
+                "other edits. Reply to the messages below, then end your turn with {OVER} to yield to the "
+                "next artificer, {OVER: name} to hand to a specific one, or {OVER_AND_OUT} when you're "
+                "done (you leave the round)." % (speaker, ", ".join(others) or "(no one else)", anvil.TODO_DIR)
+                + "]")
+        body = "\n".join(delta) if delta else "(no new messages — you have the floor; go ahead.)"
+        return head + "\n" + body
+
+    def _round_post(self, who, text):
+        """run_round's per-utterance sink. Router/announce lines pass through under nexus; a seat's
+        reply is stripped of its {OVER} terminator, control-cleaned, persisted, and posted under its nick.
+        (run_round keeps self.transcript in sync itself; here we persist to disk + speak to the channel.)"""
+        if who not in self.seats:                        # 'nexus' announce lines (rotation, end-of-round)
+            self.announce(_irc_safe(text))
+            return
+        content, nxt, done = convo.parse_turn(text, self.seats)
+        if not content or content == "(silence)" or content.startswith(("(anvil:", "(forge:")):
+            self.announce("(%s didn't answer — its session may be down. !firey to restore, or retry the round.)" % who)
+            return
+        content = _irc_safe(content)
+        anvil.thread_append(self.thread, who + ": " + content)
+        self.post(who, content)
+        if nxt:
+            self.announce("(%s hands to @%s)" % (who, nxt))
+        if done:
+            self.announce("(%s has left the round)" % who)
+
+    def _run_round(self, sender, members, laps, topic, leader):
+        if not self.round_lock.acquire(blocking=False):
+            self.announce("(a round is already underway — wait for {OVER}.)")
+            return
+        try:
+            start = len(self.transcript)
+            seed = ("%s: %s" % (sender, (("@%s " % leader) if leader else "") + (topic or ""))).rstrip()
+            with self.state:
+                self.transcript.append(seed)
+                anvil.thread_append(self.thread, seed)
+            self._round_seen = {b: start for b in self.seats}   # every seat reads from the topic onward
+            convo.run_round(topic or ("(addressing @%s)" % leader), laps, members,
+                            dispatch=lambda b, p: anvil.dispatch(b, p, timeout=anvil.FIREY_TIMEOUT),
+                            post=self._round_post, transcript=self.transcript,
+                            prompt_fn=self._leashed_prompt, pause=ROUND_PAUSE, shuffle=False,
+                            announce=True, label="safe", log=None)
+        finally:
+            self.round_lock.release()
+
+    def _enter_safe(self):
+        """Flip to SAFE: relaunch every seat into the leash, then switch to round-robin. Runs in a
+        thread so the main loop keeps pumping announcements during the (slow) relaunches."""
+        if not self.switch_lock.acquire(blocking=False):
+            self.announce("(a mode switch is already underway.)")
+            return
+
+        def go():
+            try:
+                with self.state:
+                    if self.mode == "safe":
+                        self.announce("(already in SAFE mode.)")
+                        return
+                    self.mode = "switching"            # firey workers stand down while we leash
+                self.announce("(leashing seats — each session restarts into restricted mode, a few seconds each…)")
+                ok, failed = [], []
+                for b in self.seats:
+                    r = anvil.restrict_one(b)
+                    (ok if r else failed).append(b)
+                    self.announce("  %s -> %s" % (b, ("kept (already leashed)" if r == "kept" else "leashed") if r else "FAILED"))
+                if failed:
+                    self.announce("(could not leash %s — staying in FIREY for safety; restoring any that flipped.)"
+                                  % ", ".join(failed))
+                    for b in ok:
+                        anvil.restore_one(b)
+                    with self.state:
+                        self.mode = "firey"
+                    return
+                with self.state:
+                    self.mode = "safe"
+                    self.seen = {b: len(self.transcript) for b in self.seats}   # firey pointers start fresh after
+                self.announce("SAFE mode: leashed + round-robin (read + web + planning-board writes; no shell). "
+                              "Post a topic — add $N for N laps, '@bot' to pick who leads. !firey to restore full power.")
+            finally:
+                self.switch_lock.release()
+
+        threading.Thread(target=go, daemon=True).start()
+
+    def _enter_firey(self):
+        """Flip to FIREY: restore every seat to full power, then resume async Steve-dispatch."""
+        if not self.switch_lock.acquire(blocking=False):
+            self.announce("(a mode switch is already underway.)")
+            return
+
+        def go():
+            try:
+                with self.state:
+                    if self.mode == "firey":
+                        self.announce("(already in FIREY mode.)")
+                        return
+                    self.mode = "switching"
+                self.announce("(restoring seats to full power — each session restarts, a few seconds each…)")
+                bad = []
+                for b in self.seats:
+                    if not anvil.restore_one(b):
+                        bad.append(b)
+                    self.announce("  %s -> %s" % (b, "full power" if b not in bad else "CHECK (may be stuck leashed)"))
+                with self.state:
+                    self.mode = "firey"
+                    self.seen = {b: len(self.transcript) for b in self.seats}
+                self.announce("FIREY mode: full power, async — '@bot <task>'; you dispatch each, no budget."
+                              + (("  (check: %s)" % ", ".join(bad)) if bad else ""))
+            finally:
+                self.switch_lock.release()
+
+        threading.Thread(target=go, daemon=True).start()
 
     def _channel_privmsg(self, line):
         """(sender, message) iff `line` is a PRIVMSG to OUR channel, else None. TOKENIZED, not a
@@ -214,8 +382,8 @@ class Bridge:
         self.connect()
         for b in self.seats:
             threading.Thread(target=self.worker, args=(b,), daemon=True).start()
-        anvil.thread_append(self.thread, "== firey anvil (IRC) opened — seats: %s ==" % ", ".join(self.seats))
-        print("[nexus-irc] %s + %s in %s on %s:%d (thread: %s)"
+        anvil.thread_append(self.thread, "== anvil (IRC) opened — seats: %s (mode: firey) ==" % ", ".join(self.seats))
+        print("[nexus-irc] %s + %s in %s on %s:%d (thread: %s, mode: firey)"
               % (self.seats, ROUTER_NICK, self.chan, HOST, PORT, self.thread), flush=True)
         while not self.stop.is_set():
             while not self.outq.empty():
