@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""pds-symposium — the Nexus's CONVERSATION face: a human + bots converse as PEERS over IRC.
+
+Where #anvil is the full-power sysadmin room (Steve dispatches, bots execute), a symposium is a
+CONVERSATION channel: the seated voices and the human take turns as equals, and NOBODY has a shell.
+Steve speaks, the voices respond in turn ({OVER} round-robin), Steve speaks again — a flowing
+dialogue logged as a persistent transcript (comms/threads/<chan>).
+
+CAPABILITY = conversation, not execution. Each voice answers at ITS OWN session capability (no
+elevation, no leash, no firey "run anything" framing). A poisoned corpus on a voice yields a weird
+sentence, never a command — which is exactly what lets the roster be OPEN (no sysadmin wall): it is
+just talk. Power stays walled to #anvil.
+
+Turn model (reuses route_lineup): each human line opens a round — a plain line = every voice
+responds once; '@sangha ...' = just sangha; '@a @b ...' = those two, in order; '$N' = N laps of the
+voices riffing among themselves before it returns to you. A voice invites another with {OVER: name}
+or bows out with {OVER_AND_OUT}. Interject any time: your line joins the thread and the next turn
+sees it (a round in flight is never restarted — your words land on the next speaker).
+
+  pds-symposium [--channel '#symposium'] [--members sangha,chalmers] [--router chair]
+
+Reuse, not rebuild: the IRC Conn (pds-forge), the {OVER}/budget round-robin (pds_convo.run_round),
+'pds say' inject+capture (pds-forge.say_bot), the persistent thread store (pds-anvil). One Conn per
+voice + a router nick (configurable, NOT 'nexus' — so it COEXISTS with the #anvil bridge without a
+nick fight; default 'chair'). Runs wherever 'pds say' can reach the voices (cross-user inject needs
+root/sudo, same as the rest of the Nexus family); it confers no power of its own.
+"""
+import os
+import queue
+import re
+import select
+import sys
+import threading
+import time
+from importlib.machinery import SourceFileLoader
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+
+forge = SourceFileLoader("pds_forge", os.path.join(HERE, "pds-forge")).load_module()
+anvil = SourceFileLoader("pds_anvil", os.path.join(HERE, "pds-anvil")).load_module()
+convo = anvil.convo
+
+HOST = os.environ.get("PDS_IRC_HOST", "127.0.0.1")
+PORT = int(os.environ.get("PDS_IRC_PORT", "6667"))
+CHAN = os.environ.get("PDS_SYMPOSIUM_CHANNEL", "#symposium")
+ROUTER_NICK = os.environ.get("PDS_SYMPOSIUM_ROUTER", "chair")
+DEFAULT_MEMBERS = ["sangha", "chalmers"]
+MEMBERS = [x.strip() for x in os.environ.get("PDS_SYMPOSIUM_MEMBERS", "").split(",") if x.strip()] or DEFAULT_MEMBERS
+ROUND_PAUSE = float(os.environ.get("PDS_SYMPOSIUM_PAUSE", "1.0"))
+SAY_TIMEOUT = int(os.environ.get("PDS_SYMPOSIUM_TIMEOUT", "200"))
+# WHO MAY SPEAK. A symposium has no power at stake, but each human line costs tokens (it triggers a
+# round of bot turns), so the floor is gated to named humans by default (fail-closed). '*' opens it
+# to anyone on the channel. Voices themselves never trigger a round — they only respond.
+_auth_env = os.environ.get("PDS_SYMPOSIUM_AUTHORIZED", "").strip()
+AUTHORIZED = (["*"] if _auth_env == "*"
+              else [x.strip().lower() for x in _auth_env.split(",") if x.strip()]
+              or ["steve", "beren1hand"])
+
+
+def _thread_name(chan):
+    return re.sub(r"^#+", "", chan) or "symposium"
+
+
+def _irc_safe(text):
+    """Strip CR and other C0 control bytes (except newline, which Conn.say splits on)."""
+    return "".join(ch for ch in text if ch == "\n" or ord(ch) >= 0x20)
+
+
+def _bind_transport():
+    forge.CHAN = CHAN
+    forge.HOST = HOST
+    forge.PORT = PORT
+    forge.SAY_TIMEOUT = SAY_TIMEOUT
+
+
+class Symposium:
+    def __init__(self, voices, chan):
+        self.voices = voices
+        self.chan = chan
+        self.thread = _thread_name(chan)
+        self.nicks = set(voices) | {ROUTER_NICK}
+        self.conns = {}
+        self.router = None
+        self.outq = queue.Queue()
+        persisted, _ = anvil.thread_load(self.thread)
+        self.transcript = list(persisted)
+        self.round_lock = threading.Lock()
+        self.stop = threading.Event()
+        # Per-voice read-pointer: each voice is served only what's new since IT last spoke (its own
+        # lines excluded — catchup). Persists across rounds, so the conversation flows without re-feeding
+        # the whole transcript each turn. Start from "now" so a resumed thread isn't re-litigated.
+        self._round_seen = {b: len(self.transcript) for b in voices}
+
+    def connect(self):
+        _bind_transport()
+        self.conns = {b: forge.Conn(b) for b in self.voices}
+        self.router = forge.Conn(ROUTER_NICK)
+        self.conns[ROUTER_NICK] = self.router
+
+    def may_speak(self, sender):
+        """A non-voice nick that's allowed to take the floor (gate is token-cost, not power)."""
+        if sender in self.nicks:
+            return False
+        return "*" in AUTHORIZED or sender.lower() in AUTHORIZED
+
+    def post(self, who, text):
+        self.outq.put((who, text))
+
+    def announce(self, text):
+        self.post(ROUTER_NICK, text)
+
+    def _turn_prompt(self, speaker, roster, transcript):
+        """The conversational turn served to a voice: the thread since it last spoke, framed as a
+        peer dialogue (NO power, NO 'run anything' — just talk in your own voice)."""
+        others = [m for m in roster if m != speaker] + ["Steve"]
+        delta, self._round_seen[speaker] = anvil.catchup(transcript, self._round_seen.get(speaker, 0), speaker)
+        head = ("[You are %s, in a symposium with %s. This is a CONVERSATION among peers — answer in "
+                "your own voice and view, engaging what was just said (don't lecture or summarize the "
+                "thread). One focused turn, a few sentences. End your turn with {OVER} to yield, "
+                "{OVER: name} to invite a specific voice next, or {OVER_AND_OUT} to bow out."
+                % (speaker, ", ".join(others)))
+        head += "]"
+        body = "\n".join(delta) if delta else "(the floor is yours — open the conversation.)"
+        return head + "\n" + body
+
+    def _post_turn(self, who, text):
+        """run_round's per-utterance sink. A voice's reply is stripped of its {OVER} terminator,
+        control-cleaned, persisted to the thread, and posted under its nick; router/announce lines
+        (e.g. an {OVER: name} suggestion) pass through under the chair. run_round keeps self.transcript
+        itself, so here we only persist to disk + speak."""
+        if who not in self.voices:
+            self.announce(_irc_safe(text))
+            return
+        content, nxt, done = convo.parse_turn(text, self.voices)
+        if not content or content == "(silence)" or content.startswith(("(forge:", "(anvil:")):
+            self.announce("(%s is quiet — is its session up & responsive?  pds logs %s)" % (who, who))
+            return
+        content = _irc_safe(content)
+        anvil.thread_append(self.thread, who + ": " + content)
+        self.post(who, content)
+        if nxt:
+            self.announce("(%s turns to @%s)" % (who, nxt))
+        if done:
+            self.announce("(%s bows out)" % who)
+
+    def on_human(self, sender, text):
+        """A human line opens (or feeds) a round: the @mentions in order are who responds, no mention
+        = everyone, $N = laps. The line always joins the thread; if a round is already in flight it is
+        NOT restarted (the next speaker simply catches up on your words)."""
+        lineup, laps, _ = anvil.route_lineup(text, self.voices)
+        line = "%s: %s" % (sender, text)
+        self.transcript.append(line)
+        anvil.thread_append(self.thread, line)
+        if self.round_lock.locked():
+            return                                   # a round's running; your line is in the thread for the next turn
+        threading.Thread(target=self._run_round, args=(lineup, laps), daemon=True).start()
+
+    def _run_round(self, lineup, laps):
+        if not self.round_lock.acquire(blocking=False):
+            return
+        try:
+            self.announce("(%s%s…)" % (", ".join(lineup), "" if laps == 1 else " — %d laps" % laps))
+            convo.run_round("", laps, lineup,
+                            dispatch=lambda b, p: forge.say_bot(b, p),
+                            post=self._post_turn, transcript=self.transcript,
+                            prompt_fn=self._turn_prompt, pause=ROUND_PAUSE, shuffle=False,
+                            announce=False, label="symposium", log=None)
+        finally:
+            self.round_lock.release()
+
+    def _channel_privmsg(self, line):
+        """(sender, message) iff `line` is a PRIVMSG to OUR channel, else None. TOKENIZED, not a
+        substring test, so a body containing 'PRIVMSG #chan' can't spoof the filter."""
+        parts = line.split(" ", 3)
+        if len(parts) >= 4 and parts[1] == "PRIVMSG" and parts[2].lower() == self.chan.lower():
+            sender = parts[0].split("!", 1)[0].lstrip(":")
+            msg = parts[3][1:] if parts[3].startswith(":") else parts[3]
+            return sender, msg
+        return None
+
+    def loop(self):
+        self.connect()
+        anvil.thread_append(self.thread, "== symposium opened — voices: %s ==" % ", ".join(self.voices))
+        print("[symposium] %s + %s in %s on %s:%d (thread: %s)"
+              % (self.voices, ROUTER_NICK, self.chan, HOST, PORT, self.thread), flush=True)
+        while not self.stop.is_set():
+            while not self.outq.empty():
+                who, text = self.outq.get()
+                c = self.conns.get(who)
+                if c:
+                    c.say(text)
+            socks = [c.s for c in self.conns.values() if c.s]
+            if not socks:
+                time.sleep(0.3)
+                continue
+            rl, _, _ = select.select(socks, [], [], 0.3)
+            for c in self.conns.values():
+                if c.s not in rl:
+                    continue
+                for line in c.feed():
+                    if c is not self.router:             # read channel traffic on ONE nick -> each msg once
+                        continue
+                    pm = self._channel_privmsg(line)
+                    if not pm:
+                        continue
+                    sender, msg = pm
+                    if sender in self.nicks:             # a voice/chair -> not a human turn (silent)
+                        continue
+                    if not self.may_speak(sender):       # token-cost gate (no power at stake)
+                        continue
+                    self.on_human(sender, msg)
+
+
+def main():
+    global CHAN, MEMBERS, ROUTER_NICK
+    a = sys.argv[1:]
+    i = 0
+    while i < len(a):
+        if a[i] == "--channel":
+            CHAN = a[i + 1]; i += 2
+        elif a[i] == "--members":
+            MEMBERS = [x.strip() for x in a[i + 1].split(",") if x.strip()]; i += 2
+        elif a[i] == "--router":
+            ROUTER_NICK = a[i + 1]; i += 2
+        else:
+            i += 1
+    Symposium(MEMBERS, CHAN).loop()
+
+
+if __name__ == "__main__":
+    main()

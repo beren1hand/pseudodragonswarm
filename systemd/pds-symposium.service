@@ -1,0 +1,28 @@
+[Unit]
+Description=pseudodragon nexus — IRC conversation bridge (a symposium of voices + a human)
+Documentation=man:pds-symposium
+After=network.target ngircd.service
+Wants=ngircd.service
+# self-healing: never permanently give up after a transient crash
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Runs as ROOT for the slice: it reaches the voices via `pds say` -> sudo -u <bot> tmux
+# (cross-user inject), same mechanism as the rest of the Nexus family. It confers NO power
+# of its own — a symposium is conversation-only; each voice answers at its own session's
+# capability. HARDENING FOLLOW-UP: a dedicated injector user scoped to the voices' tmux.
+User=root
+Group=pseudodragonswarm
+# Default room + roster + router nick (distinct from #anvil's 'nexus' so the two coexist).
+# Override per-deploy in /etc/pseudodragonswarm/symposium.env if present.
+Environment=PDS_SYMPOSIUM_CHANNEL=#symposium
+Environment=PDS_SYMPOSIUM_ROUTER=chair
+EnvironmentFile=-/etc/pseudodragonswarm/symposium.env
+ExecStart=/opt/pseudodragonswarm/libexec/pds-symposium
+Restart=always
+RestartSec=5
+# Reaches voices via `sudo -u <bot> tmux` (tmux sockets live in /tmp). NOT PrivateTmp.
+
+[Install]
+WantedBy=multi-user.target
