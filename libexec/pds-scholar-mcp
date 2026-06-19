@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""pds-scholar-mcp — the bot-side scholarly-literature client (a FastMCP server).
+
+Swanson runs THIS as an MCP server. It exposes six tools over the LIVE academic web
+so the bot can search papers, pull metadata, trace citations both ways, surface
+discovery candidates, and look up authors. Every record carries stable IDs
+(OpenAlex id + DOI) so the bot can chain calls and cite precisely.
+
+v1 backend: OpenAlex (api.openalex.org) — free, no key, ~250M works, citation graph,
+author disambiguation, topics. Uses the "polite pool" (a contact email) for headroom.
+(Semantic Scholar — TLDRs + its recommender — is a planned second backend once a key
+lands; keyless S2 is rate-limited to death, which is why v1 is OpenAlex.)
+
+Env:
+  PDS_SCHOLAR_CONTACT_EMAIL   contact email for OpenAlex's polite pool (recommended)
+  PDS_SCHOLAR_TIMEOUT         per-request timeout seconds (default 30)
+
+Self-test (no MCP client needed):  pds-scholar-mcp selftest
+"""
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+OPENALEX = "https://api.openalex.org"
+EMAIL = os.environ.get("PDS_SCHOLAR_CONTACT_EMAIL", "").strip()
+TIMEOUT = float(os.environ.get("PDS_SCHOLAR_TIMEOUT", "30"))
+UA = "pds-scholar/1.0 (pseudodragon swarm" + (("; mailto:" + EMAIL) if EMAIL else "") + ")"
+
+_CACHE = {}   # url -> parsed json (session memo; be polite to the API)
+
+# request only what we format — keeps responses light and fast
+WORK_FIELDS = ("id,doi,title,publication_year,cited_by_count,authorships,"
+               "primary_location,open_access,referenced_works,related_works,topics")
+WORK_FIELDS_FULL = WORK_FIELDS + ",abstract_inverted_index,referenced_works_count"
+
+
+# ----------------------------------------------------------------- HTTP
+def _get(path, attempts=4, **params):
+    """GET api.openalex.org<path> with params; retry on 429/5xx; session-cache; never raise."""
+    if EMAIL:
+        params.setdefault("mailto", EMAIL)
+    url = OPENALEX + path + ("?" + urllib.parse.urlencode(params) if params else "")
+    if url in _CACHE:
+        return _CACHE[url]
+    last = "unknown"
+    for i in range(attempts):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+                data = json.loads(r.read())
+            _CACHE[url] = data
+            return data
+        except urllib.error.HTTPError as e:
+            last = "HTTP %s" % e.code
+            if e.code == 404:
+                return {"_error": "not found"}
+            if e.code == 429 or e.code >= 500:        # transient — back off and retry
+                time.sleep(0.8 * (i + 1))
+                continue
+            body = ""
+            try:
+                body = e.read().decode("utf-8", "replace")[:160]
+            except Exception:
+                pass
+            return {"_error": "%s %s" % (last, body)}
+        except (urllib.error.URLError, TimeoutError, ValueError) as e:
+            last = "%s: %s" % (type(e).__name__, e)
+            time.sleep(0.5 * (i + 1))
+    return {"_error": "request failed after %d attempts (%s)" % (attempts, last)}
+
+
+# ----------------------------------------------------------------- helpers
+def _bare(oa_url):
+    """'https://openalex.org/W123' -> 'W123' (ids come back as URLs)."""
+    return (oa_url or "").rsplit("/", 1)[-1]
+
+
+def _norm_id(idstr):
+    """Normalize a user-supplied id for the OpenAlex path: OpenAlex ids pass through;
+    a DOI (bare, doi:, or URL) becomes 'doi:<doi>'."""
+    s = (idstr or "").strip()
+    low = s.lower()
+    if low[:1] in ("w", "a", "s", "t") and s[1:].isdigit():     # W/A/S/T + digits = an OpenAlex id
+        return s
+    if low.startswith("doi:"):
+        return "doi:" + s[4:]
+    if "doi.org/" in low:
+        return "doi:" + s.split("doi.org/", 1)[1]
+    if low.startswith("10."):
+        return "doi:" + s
+    return s
+
+
+def _abstract(inv):
+    """Reconstruct abstract text from OpenAlex's abstract_inverted_index {word:[positions]}."""
+    if not inv:
+        return ""
+    pos = {}
+    for word, places in inv.items():
+        for p in places:
+            pos[p] = word
+    return " ".join(pos[i] for i in sorted(pos))
+
+
+def _venue(w):
+    loc = w.get("primary_location") or {}
+    src = loc.get("source") or {}
+    return src.get("display_name") or ""
+
+
+def _ids(w):
+    bits = []
+    if w.get("id"):
+        bits.append("OA:" + _bare(w["id"]))
+    if w.get("doi"):
+        bits.append("DOI:" + w["doi"].replace("https://doi.org/", ""))
+    return "  ".join(bits)
+
+
+def _fmt_work(w, abstract=False):
+    if not w:
+        return "  (empty)"
+    authors = [a.get("author", {}).get("display_name", "") for a in (w.get("authorships") or [])]
+    aline = ", ".join(authors[:8]) + (", et al." if len(authors) > 8 else "")
+    meta = []
+    if aline:
+        meta.append(aline)
+    v = _venue(w)
+    if v:
+        meta.append(v)
+    if w.get("cited_by_count") is not None:
+        meta.append("%d citations" % w["cited_by_count"])
+    oa = (w.get("open_access") or {})
+    if oa.get("oa_url"):
+        meta.append("OA: " + oa["oa_url"])
+    elif oa.get("is_oa"):
+        meta.append("open access")
+    out = ["• %s (%s)" % (w.get("title") or "(untitled)", w.get("publication_year") or "n.d.")]
+    if meta:
+        out.append("    " + " · ".join(meta))
+    out.append("    " + _ids(w))
+    topics = [t.get("display_name") for t in (w.get("topics") or [])[:3] if t.get("display_name")]
+    if topics:
+        out.append("    topics: " + ", ".join(topics))
+    if abstract:
+        text = _abstract(w.get("abstract_inverted_index"))
+        if text:
+            out.append("    " + " ".join(text.split()))
+    return "\n".join(out)
+
+
+def _resolve_work_id(idstr):
+    """Return the bare OpenAlex work id (W…) for any accepted id, or None + error string."""
+    nid = _norm_id(idstr)
+    if nid[:1] in ("W", "w") and nid[1:].isdigit():
+        return nid, None
+    w = _get("/works/" + urllib.parse.quote(nid, safe=":/"), select="id")
+    if "_error" in w:
+        return None, w["_error"]
+    return _bare(w.get("id")), None
+
+
+def _list_by_ids(oa_ids, limit):
+    """Fetch metadata for a list of OpenAlex work ids in one call (preserve order)."""
+    oa_ids = [_bare(x) for x in oa_ids][:limit]
+    if not oa_ids:
+        return []
+    d = _get("/works", filter="openalex_id:" + "|".join(oa_ids),
+             per_page=len(oa_ids), select=WORK_FIELDS)
+    if "_error" in d:
+        return d
+    by_id = {_bare(w["id"]): w for w in d.get("results", [])}
+    return [by_id[i] for i in oa_ids if i in by_id]
+
+
+# ----------------------------------------------------------------- tools (plain fns)
+def t_search_papers(query, limit=10, year_min=0, year_max=0, open_access_only=False):
+    limit = max(1, min(int(limit), 50))
+    params = {"search": query, "per_page": limit, "select": WORK_FIELDS, "sort": "relevance_score:desc"}
+    filt = []
+    if year_min:
+        filt.append("from_publication_date:%d-01-01" % int(year_min))
+    if year_max:
+        filt.append("to_publication_date:%d-12-31" % int(year_max))
+    if open_access_only:
+        filt.append("is_oa:true")
+    if filt:
+        params["filter"] = ",".join(filt)
+    d = _get("/works", **params)
+    if "_error" in d:
+        return "search failed: %s" % d["_error"]
+    rows = d.get("results") or []
+    if not rows:
+        return "No papers found for: %s" % query
+    total = (d.get("meta") or {}).get("count", "?")
+    out = ["# %d papers for: %s  (of %s total)\n" % (len(rows), query, total)]
+    out += [_fmt_work(w) for w in rows]
+    return "\n".join(out)
+
+
+def t_paper(id):
+    nid = _norm_id(id)
+    w = _get("/works/" + urllib.parse.quote(nid, safe=":/"), select=WORK_FIELDS_FULL)
+    if "_error" in w:
+        return "paper '%s': %s" % (id, w["_error"])
+    return _fmt_work(w, abstract=True)
+
+
+def t_citations(id, limit=25):
+    wid, err = _resolve_work_id(id)
+    if err:
+        return "citations '%s': %s" % (id, err)
+    limit = max(1, min(int(limit), 50))
+    d = _get("/works", filter="cites:%s" % wid, per_page=limit,
+             select=WORK_FIELDS, sort="cited_by_count:desc")
+    if "_error" in d:
+        return "citations '%s': %s" % (id, d["_error"])
+    rows = d.get("results") or []
+    if not rows:
+        return "No papers cite %s (or none indexed)." % wid
+    total = (d.get("meta") or {}).get("count", "?")
+    out = ["# %d of %s papers that CITE %s (forward, most-cited first)\n" % (len(rows), total, wid)]
+    out += [_fmt_work(w) for w in rows]
+    return "\n".join(out)
+
+
+def t_references(id, limit=25):
+    nid = _norm_id(id)
+    w = _get("/works/" + urllib.parse.quote(nid, safe=":/"), select="id,title,referenced_works")
+    if "_error" in w:
+        return "references '%s': %s" % (id, w["_error"])
+    refs = w.get("referenced_works") or []
+    if not refs:
+        return "No references indexed for %s." % id
+    works = _list_by_ids(refs, int(limit))
+    if isinstance(works, dict):
+        return "references '%s': %s" % (id, works["_error"])
+    out = ["# %d of %d works REFERENCED by %s (backward)\n"
+           % (len(works), len(refs), _bare(w.get("id")))]
+    out += [_fmt_work(x) for x in works]
+    return "\n".join(out)
+
+
+def t_recommendations(id, limit=10):
+    nid = _norm_id(id)
+    w = _get("/works/" + urllib.parse.quote(nid, safe=":/"), select="id,title,related_works")
+    if "_error" in w:
+        return "recommendations '%s': %s" % (id, w["_error"])
+    rel = w.get("related_works") or []
+    if not rel:
+        return "No related works for %s." % id
+    works = _list_by_ids(rel, int(limit))
+    if isinstance(works, dict):
+        return "recommendations '%s': %s" % (id, works["_error"])
+    out = ["# %d related works (discovery) for %s\n" % (len(works), _bare(w.get("id")))]
+    out += [_fmt_work(x) for x in works]
+    return "\n".join(out)
+
+
+def t_author(name_or_id, limit=10):
+    s = (name_or_id or "").strip()
+    if s[:1] in ("A", "a") and s[1:].isdigit():
+        a = _get("/authors/" + s)
+        cands = [a] if "_error" not in a else []
+        if "_error" in a:
+            return "author '%s': %s" % (name_or_id, a["_error"])
+    else:
+        d = _get("/authors", search=s, per_page=3,
+                 select="id,display_name,works_count,cited_by_count,summary_stats,last_known_institutions")
+        if "_error" in d:
+            return "author '%s': %s" % (name_or_id, d["_error"])
+        cands = d.get("results") or []
+    if not cands:
+        return "No author found for: %s" % name_or_id
+    out = []
+    for a in cands[:3]:
+        inst = ", ".join(i.get("display_name", "") for i in (a.get("last_known_institutions") or [])[:2])
+        h = (a.get("summary_stats") or {}).get("h_index")
+        out.append("• %s — %s works, %s citations%s%s  [A:%s]" % (
+            a.get("display_name"), a.get("works_count"), a.get("cited_by_count"),
+            (", h-index %s" % h) if h is not None else "", (" · " + inst) if inst else "",
+            _bare(a.get("id"))))
+    top = cands[0]
+    aid = _bare(top.get("id"))
+    works = _get("/works", filter="author.id:%s" % aid, per_page=max(1, min(int(limit), 25)),
+                 select=WORK_FIELDS, sort="cited_by_count:desc")
+    out.append("\n## Most-cited works by %s (%s):\n" % (top.get("display_name"), aid))
+    if "_error" in works:
+        out.append("  (could not list works: %s)" % works["_error"])
+    else:
+        out += [_fmt_work(w) for w in (works.get("results") or [])]
+    return "\n".join(out)
+
+
+# ----------------------------------------------------------------- MCP wiring
+def _register(mcp):
+    @mcp.tool()
+    def search_papers(query: str, limit: int = 10, year_min: int = 0, year_max: int = 0,
+                      open_access_only: bool = False) -> str:
+        """Relevance search over ~250M scholarly works (OpenAlex). Returns ranked papers with
+        stable IDs (OpenAlex + DOI), authors, year, venue, citation count, topics, and any
+        open-access URL. Optionally bound by year_min/year_max or restrict to open access."""
+        return t_search_papers(query, limit, year_min, year_max, open_access_only)
+
+    @mcp.tool()
+    def paper(id: str) -> str:
+        """Full metadata + reconstructed abstract for one work. `id` may be an OpenAlex id
+        (e.g. W2741809807), a DOI (bare `10.x/…`, `doi:…`, or a doi.org URL). Use the IDs from
+        search_papers to drill in."""
+        return t_paper(id)
+
+    @mcp.tool()
+    def citations(id: str, limit: int = 25) -> str:
+        """Papers that CITE this work (forward citations — who built on it), most-cited first.
+        `id` = an OpenAlex id or DOI."""
+        return t_citations(id, limit)
+
+    @mcp.tool()
+    def references(id: str, limit: int = 25) -> str:
+        """Works this one CITES (backward references — its intellectual base). `id` = an
+        OpenAlex id or DOI."""
+        return t_references(id, limit)
+
+    @mcp.tool()
+    def recommendations(id: str, limit: int = 10) -> str:
+        """Discovery — related works for a seed paper ('what else should I read'). `id` = an
+        OpenAlex id or DOI."""
+        return t_recommendations(id, limit)
+
+    @mcp.tool()
+    def author(name_or_id: str, limit: int = 10) -> str:
+        """Disambiguate an author by name (or look up by OpenAlex author id A…) and list their
+        most-cited works. Returns candidate authors with their IDs so you can chain precisely."""
+        return t_author(name_or_id, limit)
+
+
+def _selftest():
+    print("UA:", UA)
+    print("\n### search_papers ###\n" + t_search_papers("deliberative democracy Neblo", limit=3))
+    print("\n### author ###\n" + t_author("Michael Neblo", limit=3))
+    print("\n### paper (top search hit by DOI) ###")
+    d = _get("/works", search="Politics with the People Neblo directly representative", per_page=1, select="id,doi,title")
+    wid = _bare((d.get("results") or [{}])[0].get("id")) if "results" in d else None
+    print("seed work:", wid)
+    if wid:
+        print(t_paper(wid)[:600])
+        print("\n### citations ###\n" + t_citations(wid, limit=3))
+        print("\n### references ###\n" + t_references(wid, limit=3))
+        print("\n### recommendations ###\n" + t_recommendations(wid, limit=3))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "selftest":
+        _selftest()
+    else:
+        from mcp.server.fastmcp import FastMCP
+        mcp = FastMCP("pds-scholar")
+        _register(mcp)
+        mcp.run()
