@@ -1,0 +1,30 @@
+#!/bin/sh
+# pds-scholar-keydrop <bot> [op-ref] — resolve the Semantic Scholar API key from 1Password and
+# drop it to a tmpfs file the bot can read, so a least-privilege bot gets ITS key WITHOUT ever
+# holding the op service-account token. Meant to run as root from a per-bot `ExecStartPre=+`.
+# RAM only (/run), 0400 bot-owned; never on disk, never in the repo. Non-fatal: if the key can't
+# be resolved, the bot just runs without S2 (OpenAlex-only) — the scholar server degrades cleanly.
+set -u
+BOT="${1:?usage: pds-scholar-keydrop <bot> [op-ref]}"
+REF="${2:-op://Sysadmins/Semantic Scholar/credential}"
+DROPDIR="/run/pseudodragonswarm/scholar"
+KEYFILE="$DROPDIR/$BOT.key"
+
+# The swarm's op service token lives per-artificer at ~/.config/op/token (see pds-remote-run).
+# Use a sysadmin's token to resolve the secret on the bot's behalf — the bot never sees it.
+TOK=""
+for t in /var/lib/pseudodragonswarm/brains/sysadmins/hephaestus_artificer/.config/op/token \
+         /var/lib/pseudodragonswarm/brains/sysadmins/arges_artificer/.config/op/token; do
+    [ -r "$t" ] && { TOK="$t"; break; }
+done
+[ -n "$TOK" ] || { echo "keydrop: no op token available; $BOT runs OpenAlex-only" >&2; exit 0; }
+
+val="$(OP_SERVICE_ACCOUNT_TOKEN="$(cat "$TOK")" op read "$REF" 2>/dev/null)" || true
+[ -n "${val:-}" ] || { echo "keydrop: could not resolve $REF; $BOT runs OpenAlex-only" >&2; exit 0; }
+
+mkdir -p "$DROPDIR"; chmod 0711 "$DROPDIR"
+umask 077
+printf '%s' "$val" > "$KEYFILE"
+chown "$BOT" "$KEYFILE" 2>/dev/null || true
+chmod 0400 "$KEYFILE"
+echo "keydrop: $BOT scholar key dropped to $KEYFILE (tmpfs, 0400 $BOT)"

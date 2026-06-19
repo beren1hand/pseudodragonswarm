@@ -1,0 +1,12 @@
+#!/bin/sh
+# pds-scholar-launch — the command a bot's .mcp.json runs for the `scholar` server. It reads the
+# bot's Semantic Scholar key from its tmpfs drop (provisioned by pds-scholar-keydrop) into the
+# environment, then execs the scholar MCP server. No key file -> the server starts OpenAlex-only.
+# Runs as the bot user; never sees the op service token. The key only ever lives in the bot's
+# own process env + the 0400 tmpfs file — never on disk, never in the repo.
+KEYFILE="/run/pseudodragonswarm/scholar/$(id -un).key"
+if [ -r "$KEYFILE" ]; then
+    SEMANTIC_SCHOLAR_API_KEY="$(cat "$KEYFILE")"
+    export SEMANTIC_SCHOLAR_API_KEY
+fi
+exec /opt/pseudodragonswarm/venv/corpus/bin/python /opt/pseudodragonswarm/libexec/pds-scholar-mcp "$@"
