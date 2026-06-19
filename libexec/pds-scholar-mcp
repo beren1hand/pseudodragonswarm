@@ -58,8 +58,8 @@ def _get(path, attempts=4, **params):
             last = "HTTP %s" % e.code
             if e.code == 404:
                 return {"_error": "not found"}
-            if e.code == 429 or e.code >= 500:        # transient — back off and retry
-                time.sleep(0.8 * (i + 1))
+            if e.code == 429 or e.code >= 500:        # transient — exponential back-off + retry
+                time.sleep(0.8 * (2 ** i))
                 continue
             body = ""
             try:
@@ -69,7 +69,7 @@ def _get(path, attempts=4, **params):
             return {"_error": "%s %s" % (last, body)}
         except (urllib.error.URLError, TimeoutError, ValueError) as e:
             last = "%s: %s" % (type(e).__name__, e)
-            time.sleep(0.5 * (i + 1))
+            time.sleep(0.5 * (2 ** i))
     return {"_error": "request failed after %d attempts (%s)" % (attempts, last)}
 
 
