@@ -227,6 +227,25 @@ class Firey(unittest.TestCase):
         # but a bare name with NO '@' is still just prose -> tags nobody
         self.assertEqual(anvil.firey_route("steropes already handled that", S), ([], "steropes already handled that"))
 
+    def test_route_lineup_named_bots_are_the_ordered_participants(self):
+        S = ["arges", "brontes", "steropes", "hephaestus"]
+        # named bots, IN THE ORDER WRITTEN, are the lineup (+ $N laps)
+        self.assertEqual(anvil.route_lineup("@arges @hephaestus explain it $3", S),
+                         (["arges", "hephaestus"], 3, "explain it"))
+        # order is exactly as written, not seat order
+        self.assertEqual(anvil.route_lineup("@steropes @brontes go $2", S),
+                         (["steropes", "brontes"], 2, "go"))
+        # no mention -> the full roster, default 1 lap
+        self.assertEqual(anvil.route_lineup("open question", S), (S, 1, "open question"))
+        # @everyone / @all -> full roster
+        self.assertEqual(anvil.route_lineup("@everyone status $2", S), (S, 2, "status"))
+        # de-dup repeats + drop non-seats, preserving order
+        self.assertEqual(anvil.route_lineup("@arges @arges @jane @brontes x", S),
+                         (["arges", "brontes"], 1, "x"))
+        # space-tolerant '@ name' (a tab-completed nick)
+        self.assertEqual(anvil.route_lineup("@ arges @ hephaestus weigh in $3", S),
+                         (["arges", "hephaestus"], 3, "weigh in"))
+
     def _serves(self, seats, preload, dispatch_secs=0.12):
         """Mirror run_firey's pending/catchup worker. `preload` = {bot: [task strings]} tagged into
         the shared thread before the workers run. Returns serves: [(bot, delivered_lines, start, end)]."""

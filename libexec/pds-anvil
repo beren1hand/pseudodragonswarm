@@ -532,6 +532,31 @@ def route_post(line, members):
     return members, laps, topic, None                           # no mention -> normal round-robin
 
 
+def route_lineup(line, seats):
+    """SAFE round-robin routing: the @mentions, IN THE ORDER WRITTEN, are the lineup; no mention (or
+    @everyone/@all) = the full seated roster in seat order. '$N' = N laps over that lineup. A repeated
+    or non-seat mention is de-duped/dropped. Returns (lineup, laps, task).
+      '@a @b <task> $3'  -> ([a, b], 3, task)   a, then b, round-robin, 3 laps
+      '<task> $2'        -> (seats, 2, task)     everyone, 2 laps
+      '@a <task>'        -> ([a], 1, task)       a alone, 1 lap
+    Differs from route_post (lead-with-first-mention, then rotate the FULL roster): here the named
+    bots ARE the participants, in your order — so '@arges @hephaestus' means exactly those two, arges
+    first. Space-tolerant '@ name' (a tab-completed nick) like the rest of the routers."""
+    laps, task = convo.parse_budget(line, default=1)
+    mentions = [m.group(1).lower() for m in re.finditer(r"@[ \t]*(\w+)", line)]
+    if "everyone" in mentions or "all" in mentions:
+        lineup = list(seats)
+    else:
+        lineup = []
+        for m in mentions:
+            if m in seats and m not in lineup:                  # ordered, de-duped, seats-only
+                lineup.append(m)
+    if not lineup:
+        lineup = list(seats)                                    # no valid mention -> the whole room
+    task = re.sub(r"@[ \t]*\w+\s*", "", task).strip()
+    return lineup, laps, task
+
+
 def catchup(transcript, since, speaker):
     """What `speaker` hasn't seen since transcript index `since` — its OWN lines
     excluded (it knows what it said) — plus the new index to remember. This is the

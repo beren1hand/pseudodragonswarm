@@ -334,6 +334,47 @@ def test_safe_dispatch_runs_a_round_robin():
 
 
 @with_tmp_threads
+def test_safe_dispatch_honors_named_lineup_order():
+    nx.ROUND_PAUSE = 0.0
+    b = nx.Bridge(["arges", "brontes", "steropes"], "#anvil")
+    b.mode = "safe"
+    order = []
+    orig = anvil.dispatch
+    anvil.dispatch = lambda bot, prompt, timeout=None: (order.append(bot) or ("%s done {OVER_AND_OUT}" % bot))
+    try:
+        b.handle_line("steve", "@steropes @arges hash it out $1")   # named lineup, REVERSE of seat order
+        for _ in range(80):
+            time.sleep(0.05)
+            if len(order) >= 2:
+                break
+        b.round_lock.acquire(timeout=2) and b.round_lock.release()
+        check("the round runs ONLY the named bots", set(order) == {"steropes", "arges"})
+        check("...in the order written (steropes leads)", order[:1] == ["steropes"])
+        check("an un-named seat (brontes) sits the round out", "brontes" not in order)
+    finally:
+        anvil.dispatch = orig
+        nx.ROUND_PAUSE = 1.0
+
+
+@with_tmp_threads
+def test_firey_dollar_n_hint():
+    b = nx.Bridge(["arges", "brontes", "steropes"], "#anvil")   # mode defaults to firey
+    b.handle_line("steve", "@arges @brontes explain $3")
+    posts = drain(b)
+    check("a '$N' tag in firey still dispatches (parallel)", b.pending["arges"] and b.pending["brontes"])
+    check("...but nexus flags that budgets are a SAFE thing", any("FIREY" in t and "$N" in t for _, t in posts))
+
+
+@with_tmp_threads
+def test_set_topic_carries_the_mode_badge():
+    b = nx.Bridge(["arges", "brontes"], "#anvil")
+    b._set_topic("firey")
+    check("the firey topic carries the 🔥 badge", "🔥" in b._want_topic and "FIREY" in b._want_topic)
+    b._set_topic("safe")
+    check("the safe topic carries the 🔒 badge", "🔒" in b._want_topic and "SAFE" in b._want_topic)
+
+
+@with_tmp_threads
 def test_round_post_strips_terminator_and_routes_router_lines():
     b = nx.Bridge(["brontes", "steropes"], "#anvil")
     b._round_post("brontes", "i'd weld it {OVER: steropes}")
@@ -494,6 +535,8 @@ def main():
                test_mode_defaults_to_firey, test_safe_switch_leashes_every_seat_and_flips,
                test_leash_failure_stays_firey_and_restores, test_firey_switch_restores_every_seat,
                test_worker_idles_in_safe_mode, test_safe_dispatch_runs_a_round_robin,
+               test_safe_dispatch_honors_named_lineup_order, test_firey_dollar_n_hint,
+               test_set_topic_carries_the_mode_badge,
                test_round_post_strips_terminator_and_routes_router_lines, test_safe_status_reports_mode,
                test_seat_command_validates_and_enqueues, test_unseat_command_validates_and_enqueues,
                test_roster_changes_allowed_in_safe_refused_mid_round, test_seat_operator_requires_force,
