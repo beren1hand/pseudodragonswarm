@@ -32,6 +32,25 @@ UA = "pds-scholar/1.0 (pseudodragon swarm" + (("; mailto:" + EMAIL) if EMAIL els
 
 _CACHE = {}   # url -> parsed json (session memo; be polite to the API)
 
+# Proactive client-side rate limiting — stay UNDER a backend's documented rate rather than only
+# backing off after a 429. Per-host minimum interval between requests (OpenAlex polite pool
+# ~10/s; Semantic Scholar with a key = 1/s). The server is single-process and tools run
+# sequentially, so a per-host last-request timestamp is sufficient.
+_LAST = {}
+_MIN_INTERVAL = {
+    "api.openalex.org": float(os.environ.get("PDS_SCHOLAR_OPENALEX_INTERVAL", "0.1")),
+    "api.semanticscholar.org": float(os.environ.get("PDS_SCHOLAR_S2_INTERVAL", "1.05")),
+}
+
+
+def _throttle(host):
+    """Block until at least the per-host min-interval has elapsed since the last request."""
+    iv = _MIN_INTERVAL.get(host, 0.2)
+    wait = iv - (time.monotonic() - _LAST.get(host, 0.0))
+    if wait > 0:
+        time.sleep(wait)
+    _LAST[host] = time.monotonic()
+
 # request only what we format — keeps responses light and fast
 WORK_FIELDS = ("id,doi,title,publication_year,cited_by_count,authorships,"
                "primary_location,open_access,referenced_works,related_works,topics")
@@ -49,6 +68,7 @@ def _get(path, attempts=4, **params):
     last = "unknown"
     for i in range(attempts):
         try:
+            _throttle(urllib.parse.urlparse(url).hostname or "")     # proactively stay under the rate limit
             req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
             with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
                 data = json.loads(r.read())
