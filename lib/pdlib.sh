@@ -198,6 +198,26 @@ pds_safe_continue(){
   fi
 }
 
+# pds_ensure_claude_install <user> <home> [ccd] — give a claude bot its OWN self-updating
+# install at <home>/.local/bin/claude. The system-wide /usr/local/bin/claude is only the
+# bootstrap; without a per-user copy, `claude` /doctor nags ("claude at ~/.local/bin/claude
+# missing or broken") on every launch and the bot can't self-update off the root-owned global
+# binary. Idempotent (skips if present) and non-fatal (the bot still runs off the global binary
+# if this can't complete — e.g. host offline at creation). Called by new-bot and auth.
+pds_ensure_claude_install(){
+  local user="$1" home="$2" ccd="${3:-}"
+  [ -n "$ccd" ] || ccd="$home/.claude"                   # default ccd AFTER home is in scope (set -u safe)
+  [ -n "$user" ] && [ -n "$home" ] || return 0
+  [ -e "$home/.local/bin/claude" ] && return 0           # already has its own install
+  command -v claude >/dev/null 2>&1 || return 0          # no bootstrap binary -> nothing to do
+  echo ">> per-user claude install for $user (~/.local/bin/claude)…"
+  if sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" claude install >/dev/null 2>&1; then
+    echo ">> per-user claude installed for $user"
+  else
+    echo ">> WARN: per-user 'claude install' for $user failed — runs off the global binary; rerun: sudo pds auth $user"
+  fi
+}
+
 # The anvil leash: a bot is "leashed" while its restrict marker is present (its
 # remote-control session runs/relaunches in dontAsk talk+edit-comms/todo-only mode).
 # True iff the marker exists. Lets attach/recovery offer to clear a stranded leash

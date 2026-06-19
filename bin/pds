@@ -386,6 +386,7 @@ EOF
     && echo ">> pds-bot@$name started" || echo ">> WARN: could not start pds-bot@$name"; fi
   pds_make_launcher "$name"; pds_make_attach_grant "$user"
   pds_mindmap_git_init "$name"     # git-back the shared mind from the start (no-op if no mindmap/)
+  [ "$eng" = claude ] && pds_ensure_claude_install "$user" "$home" "$ccd"   # its OWN ~/.local/bin/claude (else /doctor nags every launch)
   [ "$eng" = claude ] && echo ">> claude bot — authenticate it:  sudo pds auth $name"
   if [ "$role" = security ]; then                   # the watchman: hourly sweep + a narrow verdict grant
     # The sweep runs AS this bot (whatever its friendly name) — stamp its real user
@@ -805,6 +806,7 @@ cmd_auth(){
   fi
   command -v claude >/dev/null 2>&1 || die "claude not installed (install Claude Code first)"
   mkdir -p "$ccd"; chown -R "$user:$GROUP" "$ccd" 2>/dev/null; chmod 700 "$ccd"
+  pds_ensure_claude_install "$user" "$home" "$ccd"   # safety net: per-user install present before login (covers pre-existing bots)
   echo ">> Launching Claude Code as $user (config: $ccd). Run /login, finish OAuth, then exit (Ctrl-D)."
   [ "$user" != "$(pds_user "$bot")" ] && echo "   shared account '$user' — this one login covers ALL its bots."
   sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" claude || true
