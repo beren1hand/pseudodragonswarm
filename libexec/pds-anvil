@@ -357,10 +357,12 @@ def firey_route(line, seats):
       '@a @b <task>'        -> ([a, b], task)       several seats
       '@everyone <task>'    -> (all seats, task)    explicit broadcast (or @all)
       '<task>'  (no @)      -> ([], task)           NO target -> caller shows a reminder
-    @mentions that aren't seats/everyone are dropped (prose can name a non-seat without dispatching)."""
+    @mentions that aren't seats/everyone are dropped (prose can name a non-seat without dispatching).
+    A space after the '@' is tolerated ('@ bot' == '@bot') so a tab-completed bare nick still routes
+    (IRC clients complete the nick AFTER the '@', leaving '@ steropes')."""
     _, topic = convo.parse_budget(line, default=0)        # strip a habitual '$N' from the task text
-    mentions = [m.group(1).lower() for m in re.finditer(r"@(\w+)", line)]
-    task = re.sub(r"@\w+\s*", "", topic).strip()
+    mentions = [m.group(1).lower() for m in re.finditer(r"@[ \t]*(\w+)", line)]
+    task = re.sub(r"@[ \t]*\w+\s*", "", topic).strip()
     if not task:
         return [], ""
     if "everyone" in mentions or "all" in mentions:      # explicit broadcast ONLY

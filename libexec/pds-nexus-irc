@@ -239,7 +239,7 @@ class Bridge:
                     if sender in self.nicks:             # our own bots/router -> no bot->bot, no self-trigger (silent)
                         continue
                     if not self.is_dispatcher(sender):   # a non-bot nick that isn't allow-listed
-                        if re.search(r"@\w+", msg) or msg.strip().startswith("!"):
+                        if re.search(r"@[ \t]*\w+", msg) or msg.strip().startswith("!"):
                             self.announce("(%s isn't an authorized dispatcher — ignored. set PDS_NEXUS_IRC_AUTHORIZED.)" % sender)
                         continue
                     self.handle_line(sender, msg)

@@ -216,6 +216,13 @@ class Firey(unittest.TestCase):
         self.assertEqual(anvil.firey_route("$5", S), ([], ""))     # just '$N' -> nothing
         # a non-seat @mention is dropped and does NOT trigger broadcast -> empty (reminder)
         self.assertEqual(anvil.firey_route("ask @jane later but build X", S), ([], "ask later but build X"))
+        # a space after '@' is tolerated: IRC clients tab-complete the nick AFTER the '@' -> '@ bot'
+        self.assertEqual(anvil.firey_route("@ steropes say hi", S), (["steropes"], "say hi"))
+        self.assertEqual(anvil.firey_route("@ brontes @ steropes split it", S),
+                         (["brontes", "steropes"], "split it"))
+        self.assertEqual(anvil.firey_route("@ everyone audit your lane", S), (S, "audit your lane"))
+        # but a bare name with NO '@' is still just prose -> tags nobody
+        self.assertEqual(anvil.firey_route("steropes already handled that", S), ([], "steropes already handled that"))
 
     def _serves(self, seats, preload, dispatch_secs=0.12):
         """Mirror run_firey's pending/catchup worker. `preload` = {bot: [task strings]} tagged into
