@@ -356,6 +356,84 @@ def test_safe_status_reports_mode():
     check("!status surfaces the current mode", any("SAFE" in t for _, t in drain(b)))
 
 
+@with_tmp_threads
+def test_seat_command_validates_and_enqueues():
+    b = nx.Bridge(["brontes", "steropes"], "#anvil")
+    b.roles = {"brontes": "sysadmin", "steropes": "sysadmin", "arges": "sysadmin",
+               "hephaestus": "sysadmin", "jane": "voice"}
+    b.handle_line("steve", "!seat arges")            # happy path: an eligible artificer, FIREY mode
+    check("'!seat arges' enqueues a seat action", not b.ctrlq.empty() and b.ctrlq.get() == ("seat", "arges"))
+    drain(b)
+    b.handle_line("steve", "!seat brontes")          # already seated
+    check("seating an already-seated bot is refused (no enqueue)", b.ctrlq.empty())
+    check("...with a reason", any("already seated" in t for _, t in drain(b)))
+    b.handle_line("steve", "!seat jane")             # not an artificer -> the hard role wall
+    check("seating a non-artificer is refused", b.ctrlq.empty())
+    check("...citing the role wall", any("isn't an artificer" in t for _, t in drain(b)))
+    b.handle_line("steve", "!seat hephaestus")       # the operator session
+    check("seating the operator session is refused", b.ctrlq.empty())
+    check("...explaining self-injection", any("operator session" in t for _, t in drain(b)))
+
+
+@with_tmp_threads
+def test_unseat_command_validates_and_enqueues():
+    b = nx.Bridge(["brontes", "steropes"], "#anvil")
+    b.roles = {"brontes": "sysadmin", "steropes": "sysadmin", "arges": "sysadmin"}
+    b.handle_line("steve", "!unseat steropes")
+    check("'!unseat steropes' enqueues an unseat action", not b.ctrlq.empty() and b.ctrlq.get() == ("unseat", "steropes"))
+    drain(b)
+    b.handle_line("steve", "!unseat arges")          # not seated
+    check("unseating a non-seated bot is refused", b.ctrlq.empty())
+    check("...with a reason", any("isn't seated" in t for _, t in drain(b)))
+
+
+@with_tmp_threads
+def test_roster_changes_refused_outside_firey():
+    b = nx.Bridge(["brontes", "steropes"], "#anvil")
+    b.roles = {"brontes": "sysadmin", "steropes": "sysadmin", "arges": "sysadmin"}
+    b.mode = "safe"
+    b.handle_line("steve", "!seat arges")
+    check("a roster change in SAFE mode is refused", b.ctrlq.empty())
+    check("...pointing at !firey", any("FIREY mode" in t for _, t in drain(b)))
+
+
+@with_tmp_threads
+def test_apply_seat_then_unseat_mutates_and_persists():
+    fd, path = tempfile.mkstemp(prefix="pds-roster-")
+    os.close(fd)
+    old_env, old_conn, old_live = nx.ROSTER_ENV, nx.forge.Conn, anvil.live
+    nx.ROSTER_ENV = path
+
+    class FakeConn:                                   # no live ngircd in unit tests
+        def __init__(self, nick):
+            self.nick = nick
+            self.s = None
+
+        def _raw(self, s):
+            pass
+
+    nx.forge.Conn = FakeConn
+    anvil.live = lambda bot: True
+    b = nx.Bridge(["brontes", "steropes"], "#anvil")
+    try:
+        b._apply_seat("arges")
+        check("apply_seat adds the seat", "arges" in b.seats)
+        check("apply_seat opens a connection for the nick", "arges" in b.conns)
+        check("apply_seat adds the nick to the no-dispatch set", "arges" in b.nicks)
+        persisted = open(path).read()
+        check("the new roster is persisted to the env file",
+              "PDS_NEXUS_IRC_MEMBERS=" in persisted and "arges" in persisted)
+        b._apply_unseat("brontes")
+        check("apply_unseat drops the seat", "brontes" not in b.seats)
+        check("apply_unseat removes the connection", "brontes" not in b.conns)
+        check("the persisted roster reflects the removal",
+              "brontes" not in open(path).read().split("MEMBERS=")[1])
+    finally:
+        b.stop.set()
+        nx.ROSTER_ENV, nx.forge.Conn, anvil.live = old_env, old_conn, old_live
+        os.unlink(path)
+
+
 def main():
     for fn in (test_thread_name, test_no_bot_to_bot, test_dispatch_tags_seat,
                test_no_target_is_a_reminder, test_everyone_broadcast,
@@ -366,7 +444,9 @@ def main():
                test_mode_defaults_to_firey, test_safe_switch_leashes_every_seat_and_flips,
                test_leash_failure_stays_firey_and_restores, test_firey_switch_restores_every_seat,
                test_worker_idles_in_safe_mode, test_safe_dispatch_runs_a_round_robin,
-               test_round_post_strips_terminator_and_routes_router_lines, test_safe_status_reports_mode):
+               test_round_post_strips_terminator_and_routes_router_lines, test_safe_status_reports_mode,
+               test_seat_command_validates_and_enqueues, test_unseat_command_validates_and_enqueues,
+               test_roster_changes_refused_outside_firey, test_apply_seat_then_unseat_mutates_and_persists):
         fn()
     print()
     if _FAILS:

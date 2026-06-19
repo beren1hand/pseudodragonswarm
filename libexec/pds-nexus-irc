@@ -75,6 +75,12 @@ _auth_env = os.environ.get("PDS_NEXUS_IRC_AUTHORIZED", "").strip()
 AUTHORIZED = (["*"] if _auth_env == "*"
               else [x.strip().lower() for x in _auth_env.split(",") if x.strip()]
               or ["steve", "beren1hand"])
+# Where the roster is PERSISTED so an in-channel !seat/!unseat survives a restart — the systemd
+# unit reads this same file as its EnvironmentFile, so what you set in the room is what comes back.
+ROSTER_ENV = os.environ.get("PDS_NEXUS_IRC_ENV", "/etc/pseudodragonswarm/nexus-irc.env")
+# Artificers that must NEVER be seatable: the operator's own session (tagging it would inject into
+# the live driver — this very session). Override via PDS_NEXUS_IRC_EXCLUDE (comma list).
+EXCLUDE = set(x.strip().lower() for x in os.environ.get("PDS_NEXUS_IRC_EXCLUDE", "hephaestus").split(",") if x.strip())
 
 
 def _thread_name(chan):
@@ -120,6 +126,8 @@ class Bridge:
         self.switch_lock = threading.Lock()          # one mode switch at a time
         self.round_lock = threading.Lock()           # one safe-mode round at a time
         self._round_seen = {}                        # per-round read-pointers feeding the leashed prompt
+        self.ctrlq = queue.Queue()                   # runtime !seat/!unseat -> applied by the main loop (sole conn mutator)
+        self.roles = anvil.load_roles(os.path.join(anvil.SWARM_ROOT, "state", "bots.tsv"))  # for the artificer wall
 
     def connect(self):
         """Open the IRC sockets (one per seat + the router nick). Separate from __init__ so the
@@ -148,15 +156,16 @@ class Bridge:
     # ---- per-seat FIREY worker: serve the unread delta, inject, capture, post the reply ----
     def worker(self, bot):
         while not self.stop.is_set():
-            with self.state:
-                firey = (self.mode == "firey")
-            if not firey:                              # SAFE/switching: the round-robin driver owns the seats
-                time.sleep(0.3)
-                continue
             delta = None
             new_seen = None
             with self.state:
-                go = self.pending[bot]
+                if bot not in self.seats:              # unseated at runtime -> this worker retires
+                    return
+                # Membership, the firey gate, and the pending read all live under ONE lock so an
+                # !unseat (which mutates seats/pending under the same lock) can never slip between
+                # them and orphan a tag or KeyError. In SAFE/switching the round-robin driver owns
+                # the seats, so 'go' stays False and the worker just idles.
+                go = (self.mode == "firey") and self.pending.get(bot, False)
                 if go:
                     self.pending[bot] = False
                     # Compute the unread delta AND where the read-pointer WOULD advance to — but do
@@ -211,6 +220,9 @@ class Bridge:
             return
         if cmd == "!firey":
             self._enter_firey()
+            return
+        if cmd.split(" ", 1)[0] in ("!seat", "!unseat"):
+            self._roster_cmd(sender, cmd)
             return
         with self.state:
             mode = self.mode
@@ -368,6 +380,104 @@ class Bridge:
 
         threading.Thread(target=go, daemon=True).start()
 
+    # ---- runtime roster: !seat / !unseat (FIREY only; persisted so it survives a restart) ----
+    def _eligible(self):
+        """Artificers (role==sysadmin) that could be seated now: not the operator, not already in."""
+        return [b for b in sorted(self.roles)
+                if self.roles[b] == "sysadmin" and b not in EXCLUDE and b not in self.seats]
+
+    def _roster_cmd(self, sender, cmd):
+        """'!seat <bot>' / '!unseat <bot>' — change the live roster. Validated synchronously (errors
+        echo at once); the actual socket add/remove is handed to the main loop via ctrlq, the SOLE
+        mutator of self.conns (so a change never tears the select iteration). FIREY only, never mid-round:
+        you shape the roster in firey, then !safe leashes whoever's seated."""
+        op, _, name = cmd.partition(" ")
+        bot = name.strip().lstrip("@").lower()
+        with self.state:
+            mode = self.mode
+            seated = list(self.seats)
+        if mode != "firey":
+            self.announce("(roster changes happen in FIREY mode — !firey first. (mode: %s))" % mode.upper())
+            return
+        if self.round_lock.locked():
+            self.announce("(a round is underway — wait for {OVER} before changing the roster.)")
+            return
+        if not bot:
+            self.announce("(usage: !seat <artificer> / !unseat <artificer>.  eligible: %s)"
+                          % (", ".join(self._eligible()) or "(none)"))
+            return
+        if op == "!seat":
+            if bot in seated:
+                self.announce("(@%s is already seated.)" % bot)
+            elif bot in EXCLUDE:
+                self.announce("(@%s is the operator session — not seatable (it would inject into the live driver).)" % bot)
+            elif self.roles.get(bot) != "sysadmin":
+                self.announce("(@%s isn't an artificer (role!=sysadmin) — refused.  eligible: %s)"
+                              % (bot, ", ".join(self._eligible()) or "(none)"))
+            else:
+                self.ctrlq.put(("seat", bot))
+        else:  # !unseat
+            if bot not in seated:
+                self.announce("(@%s isn't seated.  seated: %s)" % (bot, ", ".join(seated) or "(none)"))
+            else:
+                self.ctrlq.put(("unseat", bot))
+
+    def _apply_seat(self, bot):
+        """Open the seat's IRC connection + worker. Runs ONLY in the main loop (the sole conn mutator)."""
+        _bind_transport()
+        try:
+            conn = forge.Conn(bot)                    # connects, registers the nick, JOINs #anvil on 001
+        except Exception as e:
+            self.announce("(couldn't seat @%s: %s)" % (bot, e))
+            return
+        with self.state:
+            self.conns[bot] = conn
+            if bot not in self.seats:
+                self.seats.append(bot)
+            self.nicks.add(bot)
+            self.busy[bot] = False
+            self.pending[bot] = False
+            self.seen[bot] = len(self.transcript)     # a new seat joins "from now" (like a new member of a group text)
+        threading.Thread(target=self.worker, args=(bot,), daemon=True).start()
+        self._persist_roster()
+        warn = "" if anvil.live(bot) else "  (⚠ no live session — start it: systemctl start pds-remote@%s)" % bot
+        self.announce("seated @%s%s" % (bot, warn))
+
+    def _apply_unseat(self, bot):
+        """Drop the seat: QUIT its nick (leaves the channel), close the socket, retire its worker."""
+        with self.state:
+            if bot in self.seats:
+                self.seats.remove(bot)
+            self.nicks.discard(bot)
+            conn = self.conns.pop(bot, None)
+            self.pending.pop(bot, None)               # safe: the worker reads pending under this same lock
+        if conn:
+            try:
+                conn._raw("QUIT :unseated\r\n")
+            except Exception:
+                pass
+            try:
+                if conn.s:
+                    conn.s.close()
+            except Exception:
+                pass
+        self._persist_roster()
+        self.announce("unseated @%s" % bot)
+
+    def _persist_roster(self):
+        """Write the live roster back to the EnvironmentFile so an in-channel change survives a restart."""
+        with self.state:
+            roster = ",".join(self.seats)
+        try:
+            tmp = ROSTER_ENV + ".tmp"
+            with open(tmp, "w") as f:
+                f.write("# pds-nexus-irc roster: who is SEATED in #anvil.\n"
+                        "# Managed by !seat/!unseat in-channel; editable here (restart after a manual edit).\n"
+                        "PDS_NEXUS_IRC_MEMBERS=%s\n" % roster)
+            os.replace(tmp, ROSTER_ENV)
+        except Exception as e:
+            self.announce("(⚠ couldn't persist roster to %s: %s — runtime change still applied.)" % (ROSTER_ENV, e))
+
     def _channel_privmsg(self, line):
         """(sender, message) iff `line` is a PRIVMSG to OUR channel, else None. TOKENIZED, not a
         substring test, so a message BODY containing 'PRIVMSG #chan' can never spoof the filter."""
@@ -386,9 +496,17 @@ class Bridge:
         print("[nexus-irc] %s + %s in %s on %s:%d (thread: %s, mode: firey)"
               % (self.seats, ROUTER_NICK, self.chan, HOST, PORT, self.thread), flush=True)
         while not self.stop.is_set():
+            while not self.ctrlq.empty():            # apply runtime !seat/!unseat HERE — main thread is the sole conn mutator
+                action, bot = self.ctrlq.get()
+                if action == "seat":
+                    self._apply_seat(bot)
+                elif action == "unseat":
+                    self._apply_unseat(bot)
             while not self.outq.empty():
                 who, text = self.outq.get()
-                self.conns[who].say(text)
+                c = self.conns.get(who)              # a seat may have just been unseated out from under a queued post
+                if c:
+                    c.say(text)
             socks = [c.s for c in self.conns.values() if c.s]
             if not socks:
                 time.sleep(0.3)
