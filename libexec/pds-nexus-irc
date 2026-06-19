@@ -210,12 +210,7 @@ class Bridge:
     def handle_line(self, sender, text):
         cmd = text.strip().lower()
         if cmd in ("!seated", "!status"):
-            with self.state:                            # snapshot mode+busy/pending atomically vs the workers
-                mode = self.mode
-                status = "  ".join(
-                    "%s[%s%s]" % (b, "busy" if self.busy[b] else "idle", " *tagged" if self.pending[b] else "")
-                    for b in self.seats)
-            self.announce("mode: %s   seats: %s" % (mode.upper(), status))
+            threading.Thread(target=self._status, daemon=True).start()   # per-bot probe shells out -> own thread
             return
         if cmd == "!safe":
             self._enter_safe()
@@ -525,6 +520,29 @@ class Bridge:
             os.replace(tmp, ROSTER_ENV)
         except Exception as e:
             self.announce("(⚠ couldn't persist roster to %s: %s — runtime change still applied.)" % (ROSTER_ENV, e))
+
+    def _status(self):
+        """Per-bot live view for !status/!seated: each seat with its ACTUAL mode badge — 🔥 full-power
+        / 🔒 leashed, READ FROM THE PROCESS (is_restricted shells out to pgrep), not assumed from the
+        channel mode — plus busy/idle and whether it's tagged. So a force-seated operator running 🔥 in a
+        🔒 room shows up honestly, and a leash that didn't take is visible. Runs in a thread (the probe
+        shells out per seat), so it never stalls the select loop."""
+        with self.state:
+            seats = list(self.seats)
+            busy = dict(self.busy)
+            pending = dict(self.pending)
+            mode = self.mode
+        parts = []
+        for b in seats:
+            if anvil.is_restricted(b):
+                badge = "🔒"
+            elif anvil.is_unrestricted(b):
+                badge = "🔥"
+            else:
+                badge = "…"                              # transitioning / no live session to read
+            parts.append("%s %s[%s%s]" % (badge, b, "busy" if busy.get(b) else "idle",
+                                          " *tagged" if pending.get(b) else ""))
+        self.announce("mode: %s   %s" % (mode.upper(), "  ".join(parts) or "(no seats)"))
 
     def _set_topic(self, mode):
         """Declare the channel topic for `mode` — the loop pushes it to ngircd once the router has

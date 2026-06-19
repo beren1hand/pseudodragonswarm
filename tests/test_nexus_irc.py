@@ -366,6 +366,39 @@ def test_firey_dollar_n_hint():
 
 
 @with_tmp_threads
+def test_status_shows_per_bot_mode_badges():
+    b = nx.Bridge(["arges", "brontes"], "#anvil")
+    old_r, old_u = anvil.is_restricted, anvil.is_unrestricted
+    # a MIXED state: arges leashed (🔒), brontes full-power (🔥) — e.g. a force-seated operator
+    anvil.is_restricted = lambda bot: bot == "arges"
+    anvil.is_unrestricted = lambda bot: bot == "brontes"
+    try:
+        with b.state:
+            b.busy["brontes"] = True
+        b._status()
+        line = " ".join(t for _, t in drain(b))
+        check("a leashed seat shows the 🔒 badge", "🔒 arges" in line)
+        check("a full-power seat shows the 🔥 badge", "🔥 brontes" in line)
+        check("busy/idle is still rendered per seat", "brontes[busy]" in line)
+    finally:
+        anvil.is_restricted, anvil.is_unrestricted = old_r, old_u
+
+
+@with_tmp_threads
+def test_status_marks_a_dead_or_transitioning_seat():
+    b = nx.Bridge(["steropes"], "#anvil")
+    old_r, old_u = anvil.is_restricted, anvil.is_unrestricted
+    anvil.is_restricted = lambda bot: False           # neither leashed nor full-power -> no live session
+    anvil.is_unrestricted = lambda bot: False
+    try:
+        b._status()
+        line = " ".join(t for _, t in drain(b))
+        check("a seat with no readable mode shows the … badge", "… steropes" in line)
+    finally:
+        anvil.is_restricted, anvil.is_unrestricted = old_r, old_u
+
+
+@with_tmp_threads
 def test_set_topic_carries_the_mode_badge():
     b = nx.Bridge(["arges", "brontes"], "#anvil")
     b._set_topic("firey")
@@ -393,8 +426,20 @@ def test_round_post_strips_terminator_and_routes_router_lines():
 def test_safe_status_reports_mode():
     b = nx.Bridge(["arges", "brontes", "steropes"], "#anvil")
     b.mode = "safe"
-    b.handle_line("steve", "!status")
-    check("!status surfaces the current mode", any("SAFE" in t for _, t in drain(b)))
+    old_r, old_u = anvil.is_restricted, anvil.is_unrestricted
+    anvil.is_restricted = lambda bot: True            # stub the per-bot probe (no live pgrep in tests)
+    anvil.is_unrestricted = lambda bot: False
+    try:
+        b.handle_line("steve", "!status")             # spawns the per-bot probe thread
+        found = False
+        for _ in range(40):
+            time.sleep(0.05)
+            if any("SAFE" in t for _, t in drain(b)):
+                found = True
+                break
+        check("!status surfaces the current mode", found)
+    finally:
+        anvil.is_restricted, anvil.is_unrestricted = old_r, old_u
 
 
 @with_tmp_threads
@@ -536,6 +581,7 @@ def main():
                test_leash_failure_stays_firey_and_restores, test_firey_switch_restores_every_seat,
                test_worker_idles_in_safe_mode, test_safe_dispatch_runs_a_round_robin,
                test_safe_dispatch_honors_named_lineup_order, test_firey_dollar_n_hint,
+               test_status_shows_per_bot_mode_badges, test_status_marks_a_dead_or_transitioning_seat,
                test_set_topic_carries_the_mode_badge,
                test_round_post_strips_terminator_and_routes_router_lines, test_safe_status_reports_mode,
                test_seat_command_validates_and_enqueues, test_unseat_command_validates_and_enqueues,
