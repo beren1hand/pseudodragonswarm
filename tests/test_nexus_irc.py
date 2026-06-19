@@ -388,13 +388,63 @@ def test_unseat_command_validates_and_enqueues():
 
 
 @with_tmp_threads
-def test_roster_changes_refused_outside_firey():
+def test_roster_changes_allowed_in_safe_refused_mid_round():
     b = nx.Bridge(["brontes", "steropes"], "#anvil")
     b.roles = {"brontes": "sysadmin", "steropes": "sysadmin", "arges": "sysadmin"}
     b.mode = "safe"
-    b.handle_line("steve", "!seat arges")
-    check("a roster change in SAFE mode is refused", b.ctrlq.empty())
-    check("...pointing at !firey", any("FIREY mode" in t for _, t in drain(b)))
+    b.handle_line("steve", "!seat arges")            # allowed in SAFE now — the newcomer is leashed on apply
+    check("a roster change in SAFE mode is allowed (enqueued)",
+          not b.ctrlq.empty() and b.ctrlq.get() == ("seat", "arges"))
+    drain(b)
+    b.round_lock.acquire()                            # simulate a round in flight
+    try:
+        b.handle_line("steve", "!seat arges")
+        check("a roster change mid-round is refused", b.ctrlq.empty())
+        check("...telling you to wait for {OVER}", any("round is underway" in t for _, t in drain(b)))
+    finally:
+        b.round_lock.release()
+
+
+@with_tmp_threads
+def test_seat_operator_requires_force():
+    b = nx.Bridge(["brontes", "steropes"], "#anvil")
+    b.roles = {"brontes": "sysadmin", "steropes": "sysadmin", "hephaestus": "sysadmin"}
+    b.handle_line("steve", "!seat hephaestus")        # bare -> guarded (would restart the operator)
+    check("seating the operator without force is refused", b.ctrlq.empty())
+    check("...telling you how to force it", any("`!seat hephaestus force`" in t for _, t in drain(b)))
+    b.handle_line("steve", "!seat hephaestus force")  # explicit -> allowed
+    check("'!seat hephaestus force' enqueues the operator seat",
+          not b.ctrlq.empty() and b.ctrlq.get() == ("seat", "hephaestus"))
+
+
+@with_tmp_threads
+def test_seat_into_safe_mode_leashes_newcomer():
+    old_conn, old_restrict, old_live = nx.forge.Conn, anvil.restrict_one, anvil.live
+    leashed = []
+
+    class FakeConn:
+        def __init__(self, nick):
+            self.nick = nick
+            self.s = None
+
+        def _raw(self, s):
+            pass
+
+    nx.forge.Conn = FakeConn
+    anvil.live = lambda bot: True
+    anvil.restrict_one = lambda bot: (leashed.append(bot) or "restricted")
+    b = nx.Bridge(["brontes", "steropes"], "#anvil")
+    b.mode = "safe"
+    try:
+        b._apply_seat("arges")                        # seating INTO a leashed room must leash the newcomer
+        for _ in range(40):
+            if leashed:
+                break
+            time.sleep(0.05)
+        check("a bot seated into SAFE mode is leashed to match the room", leashed == ["arges"])
+    finally:
+        b.stop.set()
+        nx.forge.Conn, anvil.restrict_one, anvil.live = old_conn, old_restrict, old_live
 
 
 @with_tmp_threads
@@ -446,7 +496,8 @@ def main():
                test_worker_idles_in_safe_mode, test_safe_dispatch_runs_a_round_robin,
                test_round_post_strips_terminator_and_routes_router_lines, test_safe_status_reports_mode,
                test_seat_command_validates_and_enqueues, test_unseat_command_validates_and_enqueues,
-               test_roster_changes_refused_outside_firey, test_apply_seat_then_unseat_mutates_and_persists):
+               test_roster_changes_allowed_in_safe_refused_mid_round, test_seat_operator_requires_force,
+               test_seat_into_safe_mode_leashes_newcomer, test_apply_seat_then_unseat_mutates_and_persists):
         fn()
     print()
     if _FAILS:

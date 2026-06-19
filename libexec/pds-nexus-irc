@@ -387,34 +387,43 @@ class Bridge:
                 if self.roles[b] == "sysadmin" and b not in EXCLUDE and b not in self.seats]
 
     def _roster_cmd(self, sender, cmd):
-        """'!seat <bot>' / '!unseat <bot>' — change the live roster. Validated synchronously (errors
-        echo at once); the actual socket add/remove is handed to the main loop via ctrlq, the SOLE
-        mutator of self.conns (so a change never tears the select iteration). FIREY only, never mid-round:
-        you shape the roster in firey, then !safe leashes whoever's seated."""
-        op, _, name = cmd.partition(" ")
-        bot = name.strip().lstrip("@").lower()
+        """'!seat <bot> [force]' / '!unseat <bot>' — change the live roster in EITHER mode (never
+        mid-round / mid-switch). In SAFE mode the newcomer is leashed to match the room (and an
+        unseated bot is restored to full power as it leaves). 'force' is required to seat the operator
+        session — that injects #anvil into your live driver, and !safe will RESTART it (dropping your
+        direct line; you'd drive from IRC). Validated synchronously; the socket add/remove is handed to
+        the main loop via ctrlq, the SOLE mutator of self.conns (so a change never tears the select loop)."""
+        op, _, rest = cmd.partition(" ")
+        parts = rest.split()
+        bot = parts[0].lstrip("@").lower() if parts else ""
+        force = any(p.lower() in ("force", "--force", "!") for p in parts[1:])
         with self.state:
             mode = self.mode
             seated = list(self.seats)
-        if mode != "firey":
-            self.announce("(roster changes happen in FIREY mode — !firey first. (mode: %s))" % mode.upper())
+        if mode == "switching":
+            self.announce("(a mode switch is in progress — let it settle before changing the roster.)")
             return
         if self.round_lock.locked():
             self.announce("(a round is underway — wait for {OVER} before changing the roster.)")
             return
         if not bot:
-            self.announce("(usage: !seat <artificer> / !unseat <artificer>.  eligible: %s)"
+            self.announce("(usage: !seat <artificer> [force] / !unseat <artificer>.  eligible: %s)"
                           % (", ".join(self._eligible()) or "(none)"))
             return
         if op == "!seat":
             if bot in seated:
                 self.announce("(@%s is already seated.)" % bot)
-            elif bot in EXCLUDE:
-                self.announce("(@%s is the operator session — not seatable (it would inject into the live driver).)" % bot)
             elif self.roles.get(bot) != "sysadmin":
                 self.announce("(@%s isn't an artificer (role!=sysadmin) — refused.  eligible: %s)"
                               % (bot, ", ".join(self._eligible()) or "(none)"))
+            elif bot in EXCLUDE and not force:
+                self.announce("(@%s is the operator session. Seating it injects #anvil into your live driver, "
+                              "and !safe will RESTART it — dropping this direct line (you'd drive from IRC). "
+                              "Deliberate? `!seat %s force`)" % (bot, bot))
             else:
+                if bot in EXCLUDE:
+                    self.announce("(⚠ force-seating the operator @%s%s)"
+                                  % (bot, " — leashing it now restarts this session" if mode == "safe" else ""))
                 self.ctrlq.put(("seat", bot))
         else:  # !unseat
             if bot not in seated:
@@ -438,15 +447,21 @@ class Bridge:
             self.busy[bot] = False
             self.pending[bot] = False
             self.seen[bot] = len(self.transcript)     # a new seat joins "from now" (like a new member of a group text)
+            mode = self.mode
         threading.Thread(target=self.worker, args=(bot,), daemon=True).start()
         self._persist_roster()
         warn = "" if anvil.live(bot) else "  (⚠ no live session — start it: systemctl start pds-remote@%s)" % bot
         self.announce("seated @%s%s" % (bot, warn))
+        if mode == "safe":                            # match the leashed room (slow relaunch -> own thread)
+            threading.Thread(target=self._leash_seat, args=(bot,), daemon=True).start()
 
     def _apply_unseat(self, bot):
-        """Drop the seat: QUIT its nick (leaves the channel), close the socket, retire its worker."""
+        """Drop the seat: QUIT its nick (leaves the channel), close the socket, retire its worker.
+        If the room is leashed (SAFE), restore the departing bot to full power on the way out."""
         with self.state:
-            if bot in self.seats:
+            mode = self.mode
+            was_seated = bot in self.seats
+            if was_seated:
                 self.seats.remove(bot)
             self.nicks.discard(bot)
             conn = self.conns.pop(bot, None)
@@ -463,6 +478,22 @@ class Bridge:
                 pass
         self._persist_roster()
         self.announce("unseated @%s" % bot)
+        if mode == "safe" and was_seated:             # it was leashed for the room — hand full power back
+            threading.Thread(target=self._unleash_seat, args=(bot,), daemon=True).start()
+
+    def _leash_seat(self, bot):
+        """Leash a seat to match SAFE mode (relaunch into the restricted settings). Slow — its own
+        thread so the main loop keeps pumping. For the operator (force-seated) this restarts THIS session."""
+        self.announce("(leashing @%s to match SAFE — its session restarts…)" % bot)
+        if anvil.restrict_one(bot):
+            self.announce("(@%s leashed.)" % bot)
+        else:
+            self.announce("(⚠ couldn't confirm @%s leashed — check its session (systemctl status pds-remote@%s).)" % (bot, bot))
+
+    def _unleash_seat(self, bot):
+        """Restore a departing seat to full power (it's leaving the leashed room)."""
+        if not anvil.restore_one(bot):
+            self.announce("(⚠ couldn't confirm @%s restored to full power — check pds-remote@%s.)" % (bot, bot))
 
     def _persist_roster(self):
         """Write the live roster back to the EnvironmentFile so an in-channel change survives a restart."""
