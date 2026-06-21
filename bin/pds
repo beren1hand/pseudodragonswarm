@@ -403,6 +403,10 @@ EOF
       "$PDS_PREFIX/libexec/pds-security-sweep" >/dev/null 2>&1 || true   # one sweep now so 'audit' has something
     fi
   fi
+  # every bot gets an SFTP drop zone (symmetric ACL: the human + the bot, never the brain) — `pds share`
+  bash "$PDS_PREFIX/libexec/pds-share" "$name" >/dev/null 2>&1 \
+    && echo ">> drop zone ready:  ~/drop/$name/  (SFTP here; the bot reads/moves from it)" \
+    || echo ">> WARN: could not create drop zone for $name (run: pds share $name)"
   return 0
 }
 
@@ -1434,6 +1438,7 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   relocate-brain <bot> <brains/group/dir> [--dry-run]   move a bot's brain (legible layout; username unchanged)
   msg --from X --to Y [--subject S] "body"   bot-to-bot mail
   inbox <bot> [--read]      list/read a bot's inbox
+  share <bot> [dir]         give a bot an SFTP drop zone (symmetric ACL: you + the bot; never a brain)
   bots                      list bots + service state
   auth <bot>                authenticate ONE claude bot (sudo) — its own login, its own
                             0600 credential. (keytab --all/--redistribute/--from*/--import: RETIRED)
@@ -1559,6 +1564,7 @@ case "$cmd" in
   forge)   if [ "${1:-}" = setup ]; then shift; exec bash "$PDS_PREFIX/libexec/pds-forge-setup" "$@"; fi
            exec python3 "$PDS_PREFIX/libexec/pds-forge" "$@";;
   nexus-irc) exec python3 "$PDS_PREFIX/libexec/pds-nexus-irc" "$@";;
+  share)   exec bash "$PDS_PREFIX/libexec/pds-share" "$@";;
   anvil)   cmd_anvil "$@";;
   corpus)
     if [ "${1:-}" = serve ]; then shift; exec "${PDS_CORPUS_PYTHON:-python3}" "$PDS_PREFIX/libexec/pds-corpus-serve" "$@"; fi

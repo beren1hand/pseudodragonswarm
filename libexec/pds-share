@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# pds share <bot> [dir] — give a bot a drop zone the human can SFTP into and the bot can
+# read AND reorganize, regardless of umask. The Unix answer: a symmetric default ACL granting
+# BOTH the human and the bot rwX (access + default), nothing wider.
+#
+# Default dir = /var/lib/pseudodragonswarm/drop/<bot> — a zone SEPARATE from the bot's brain.
+# That's deliberate: the brain is 2750 (the human can't traverse it) and holds secrets (op token,
+# claude creds) that must NEVER be ACL'd to the human. The drop zone holds no secrets, so sharing
+# it is safe even for --private bots (the brain stays private; only the drop folder is shared).
+#
+# SAFETY: refuses to ACL a path that looks like a home/brain (contains .claude / .config/op / .ssh)
+# — that would hand the human the bot's credentials. Use a drop zone, not the brain.
+#
+# Also ensures ~<human>/drop -> the drop root, so the human SFTPs to one tidy place.
+set -euo pipefail
+
+HUMAN="${PDS_HUMAN:-beren1hand}"
+DROPROOT="${PDS_DROP_ROOT:-/var/lib/pseudodragonswarm/drop}"
+BOTS_TSV="${PDS_BOTS_TSV:-/var/lib/pseudodragonswarm/state/bots.tsv}"
+
+die() { echo "pds share: $*" >&2; exit 1; }
+
+[ $# -ge 1 ] || die "usage: pds share <bot> [dir]"
+bot="$1"; dir="${2:-$DROPROOT/$bot}"
+
+# self-elevate: ACLs + dir creation under /var/lib need root
+if [ "$(id -u)" -ne 0 ]; then exec sudo -E "$0" "$@"; fi
+
+# the bot must be real
+id "$bot" >/dev/null 2>&1 || die "no such user '$bot'"
+[ -f "$BOTS_TSV" ] && ! cut -f1 "$BOTS_TSV" | grep -qxF "$bot" && die "'$bot' is not a registered bot (bots.tsv)"
+
+# never ACL secrets: refuse a brain/home target
+for secret in .claude .config/op .ssh; do
+  [ -e "$dir/$secret" ] && die "'$dir' holds secrets ($secret) — share a drop zone, not a brain. (default: $DROPROOT/$bot)"
+done
+
+# create the drop root (listable: you can see which bots have drops; not enter another's) + the zone
+mkdir -p "$DROPROOT"; chown root:pseudodragonswarm "$DROPROOT"; chmod 0755 "$DROPROOT"
+mkdir -p "$dir"
+chown root:pseudodragonswarm "$dir"     # neither party OWNS it; access is purely the symmetric ACL
+chmod 0700 "$dir"                       # base = nothing for group/other; the ACL (next) opens it to exactly two
+
+# the symmetric ACL — human + bot, rwX, access AND default (umask-proof for new files); NOTHING wider.
+# explicit g::/o:: --- so no swarm-group member can read another bot's drop zone.
+acl="u::rwX,g::---,o::---,u:$HUMAN:rwX,u:$bot:rwX,m:rwX"
+setfacl -R    -m "$acl" "$dir"
+setfacl -R -d -m "$acl" "$dir"
+
+# tidy access point in the human's home: ~/drop -> the drop root
+hdir="$(getent passwd "$HUMAN" | cut -d: -f6)"
+if [ -n "$hdir" ] && [ ! -e "$hdir/drop" ]; then
+  ln -s "$DROPROOT" "$hdir/drop" && chown -h "$HUMAN":"$HUMAN" "$hdir/drop"
+fi
+
+echo "shared: $dir  (rwX for $HUMAN + $bot; default ACL set)"
+echo "  human SFTPs to:  ~/drop/$bot/    (= $dir)"
+echo "  $bot reads/moves from there into its brain."
