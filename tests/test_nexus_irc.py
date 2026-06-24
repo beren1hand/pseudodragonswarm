@@ -570,6 +570,49 @@ def test_apply_seat_then_unseat_mutates_and_persists():
         os.unlink(path)
 
 
+@with_tmp_threads
+def test_worker_tier_prompt_and_seating():
+    old_tier, old_proj = nx.TIER, nx.PROJECT
+    nx.TIER = "worker"
+    nx.PROJECT = "idea_situation"
+    try:
+        b = nx.Bridge(["swanson", "autoneblo"], "#idea_situation")
+        p = b._worker_prompt("swanson", ["steve: dig into the literature on X"])
+        low = p.lower()
+        check("worker prompt names the project", "idea_situation" in p)
+        check("worker prompt is NOT full-power", not any(s in low for s in ("full power", "sudo", "run anything")))
+        check("worker prompt forbids shell/code", "no shell" in low and "markdown" in low)
+        check("worker prompt carries the {OVER} protocol", "{over}" in low)
+        check("worker prompt serves the human's line", "literature on X" in p)
+        b.roles = {"swanson": "assistant", "autoneblo": "assistant", "steropes": "sysadmin"}
+        check("a non-sysadmin IS seatable in a worker room", b._seatable_role("assistant") is True)
+        check("a sysadmin is NOT seatable in a worker room (full-power session breaks no-power model)",
+              b._seatable_role("sysadmin") is False)
+    finally:
+        nx.TIER, nx.PROJECT = old_tier, old_proj
+
+
+@with_tmp_threads
+def test_worker_tier_refuses_safe_mode():
+    old_tier = nx.TIER
+    nx.TIER = "worker"
+    try:
+        b = nx.Bridge(["swanson", "autoneblo"], "#idea_situation")
+        b.handle_line("steve", "!safe")
+        check("!safe in a worker room is refused (no leash to apply)", any("worker room" in t for _, t in drain(b)))
+        check("mode stays firey in a worker room", b.mode == "firey")
+    finally:
+        nx.TIER = old_tier
+
+
+@with_tmp_threads
+def test_sysadmin_tier_seating_unchanged():
+    # default tier must still gate to sysadmins (the #anvil contract)
+    b = nx.Bridge(["arges", "brontes"], "#anvil")
+    check("sysadmin tier seats sysadmins", b._seatable_role("sysadmin") is True)
+    check("sysadmin tier refuses an assistant", b._seatable_role("assistant") is False)
+
+
 def main():
     for fn in (test_thread_name, test_no_bot_to_bot, test_dispatch_tags_seat,
                test_no_target_is_a_reminder, test_everyone_broadcast,
@@ -583,6 +626,8 @@ def main():
                test_safe_dispatch_honors_named_lineup_order, test_firey_dollar_n_hint,
                test_status_shows_per_bot_mode_badges, test_status_marks_a_dead_or_transitioning_seat,
                test_set_topic_carries_the_mode_badge,
+               test_worker_tier_prompt_and_seating, test_worker_tier_refuses_safe_mode,
+               test_sysadmin_tier_seating_unchanged,
                test_round_post_strips_terminator_and_routes_router_lines, test_safe_status_reports_mode,
                test_seat_command_validates_and_enqueues, test_unseat_command_validates_and_enqueues,
                test_roster_changes_allowed_in_safe_refused_mid_round, test_seat_operator_requires_force,

@@ -81,6 +81,13 @@ ROSTER_ENV = os.environ.get("PDS_NEXUS_IRC_ENV", "/etc/pseudodragonswarm/nexus-i
 # Artificers that must NEVER be seatable: the operator's own session (tagging it would inject into
 # the live driver — this very session). Override via PDS_NEXUS_IRC_EXCLUDE (comma list).
 EXCLUDE = set(x.strip().lower() for x in os.environ.get("PDS_NEXUS_IRC_EXCLUDE", "hephaestus").split(",") if x.strip())
+# TIER decides the capability posture of the channel:
+#   'sysadmin' (default, #anvil) — artificers only; the firey prompt frames FULL POWER; safe-mode leash available.
+#   'worker'   (e.g. #idea_situation) — any registered bot; a WORKER prompt (no shell/code, "use your tools + report");
+#              NO leash/safe (the bot's OWN settings.json IS the limit — the bridge confers no power). Firey-only.
+# A worker channel is inherently safe: dispatch can't elevate a bot past its session's allow-list.
+TIER = os.environ.get("PDS_NEXUS_IRC_TIER", "sysadmin").strip().lower()
+PROJECT = os.environ.get("PDS_NEXUS_IRC_PROJECT", "").strip()   # worker-tier: the project the room works on
 
 
 def _thread_name(chan):
@@ -180,9 +187,11 @@ class Bridge:
             if not delta:                              # nothing new since it last spoke -> skip
                 continue
             self.busy[bot] = True
-            # Inject the WHOLE unread thread (firey_prompt frames full-power + "answer the lot").
+            # Inject the WHOLE unread thread. SYSADMIN tier -> firey_prompt (full power, "answer the lot");
+            # WORKER tier -> _worker_prompt (use your tools, no shell/code, research + report). Either way
             # anvil.dispatch == subprocess(pds-session-ask) — the proven inject+capture round-trip.
-            reply = anvil.dispatch(bot, anvil.firey_prompt(bot, self.seats, delta), timeout=anvil.FIREY_TIMEOUT)
+            prompt = self._worker_prompt(bot, delta) if TIER == "worker" else anvil.firey_prompt(bot, self.seats, delta)
+            reply = anvil.dispatch(bot, prompt, timeout=anvil.FIREY_TIMEOUT)
             content, nxt, done = convo.parse_turn(reply, self.seats)
             if not content or content == "(silence)" or content.startswith("(anvil:"):
                 # Dispatch FAILED (no live session / timeout / error). CRUCIAL: leave the read-pointer
@@ -213,7 +222,10 @@ class Bridge:
             threading.Thread(target=self._status, daemon=True).start()   # per-bot probe shells out -> own thread
             return
         if cmd == "!safe":
-            self._enter_safe()
+            if TIER == "worker":
+                self.announce("(this is a worker room — no leash to apply; the bots' own settings cap them. Firey only.)")
+            else:
+                self._enter_safe()
             return
         if cmd == "!firey":
             self._enter_firey()
@@ -393,10 +405,17 @@ class Bridge:
         threading.Thread(target=go, daemon=True).start()
 
     # ---- runtime roster: !seat / !unseat (FIREY only; persisted so it survives a restart) ----
+    def _seatable_role(self, role):
+        """Which roles may sit in THIS tier's room: sysadmin tier = artificers only; worker tier =
+        any registered NON-sysadmin (a sysadmin's full-power session would break the no-power model)."""
+        if TIER == "worker":
+            return bool(role) and role != "sysadmin"
+        return role == "sysadmin"
+
     def _eligible(self):
-        """Artificers (role==sysadmin) that could be seated now: not the operator, not already in."""
+        """Bots that could be seated now in this tier: not the operator, not already in."""
         return [b for b in sorted(self.roles)
-                if self.roles[b] == "sysadmin" and b not in EXCLUDE and b not in self.seats]
+                if self._seatable_role(self.roles[b]) and b not in EXCLUDE and b not in self.seats]
 
     def _roster_cmd(self, sender, cmd):
         """'!seat <bot> [force]' / '!unseat <bot>' — change the live roster in EITHER mode (never
@@ -425,9 +444,10 @@ class Bridge:
         if op == "!seat":
             if bot in seated:
                 self.announce("(@%s is already seated.)" % bot)
-            elif self.roles.get(bot) != "sysadmin":
-                self.announce("(@%s isn't an artificer (role!=sysadmin) — refused.  eligible: %s)"
-                              % (bot, ", ".join(self._eligible()) or "(none)"))
+            elif not self._seatable_role(self.roles.get(bot)):
+                kind = "a non-sysadmin worker" if TIER == "worker" else "an artificer (role==sysadmin)"
+                self.announce("(@%s isn't %s — refused.  eligible: %s)"
+                              % (bot, kind, ", ".join(self._eligible()) or "(none)"))
             elif bot in EXCLUDE and not force:
                 self.announce("(@%s is the operator session. Seating it injects #anvil into your live driver, "
                               "and !safe will RESTART it — dropping this direct line (you'd drive from IRC). "
@@ -548,6 +568,11 @@ class Bridge:
         """Declare the channel topic for `mode` — the loop pushes it to ngircd once the router has
         joined (#anvil is -t, so any member may set it). The topic doubles as the always-visible mode
         badge (🔥/🔒 in the client title bar) + the lane cheat-sheet."""
+        if TIER == "worker":
+            proj = (" · %s" % PROJECT) if PROJECT else ""
+            self._want_topic = ("🔬 RESEARCH ROOM%s — @bot <task>, you dispatch each (async) · "
+                                "the bots research + report, NO shell/code (markdown notes only)" % proj)
+            return
         lanes = "Hephaestus forges · Steropes fixes · Arges tends · Brontes rest"
         if mode == "safe":
             self._want_topic = "🔒 SAFE · leashed round-robin — post a topic, $N laps, name bots in order · !firey = full power"
@@ -555,6 +580,22 @@ class Bridge:
             self._want_topic = "… switching mode … · " + lanes
         else:
             self._want_topic = "🔥 FIREY · full power, async — @bot <task>, you dispatch each ($N→!safe) · " + lanes
+
+    def _worker_prompt(self, bot, delta):
+        """WORKER-tier dispatch prompt: a non-sysadmin bot working a project in this room. NO 'full
+        power' framing — the bot's OWN settings.json caps it (research tools + markdown notes only, no
+        shell/code). Steve dispatches; bots work in PARALLEL; each reports and ends with {OVER}."""
+        others = [m for m in self.seats if m != bot]
+        proj = (" on the %s project" % PROJECT) if PROJECT else ""
+        head = ("[You (%s) are working%s in %s with %s and Steve. Steve dispatches each task; you and the "
+                "others work in PARALLEL. Use YOUR tools (your research MCP + web search) for your part — "
+                "you have NO shell and can only write markdown notes, so RESEARCH and REPORT, don't try to "
+                "run or build anything. Read everything in the thread since you last responded, act on/answer "
+                "it, then report what you found and end with {OVER} ({OVER_AND_OUT} when fully done)."
+                % (bot, proj, self.chan, ", ".join(others) or "(no one else)"))
+        head += "]"
+        body = "\n".join(delta) if delta else "(nothing new — Steve addressed you; go ahead.)"
+        return head + "\n" + body
 
     def _channel_privmsg(self, line):
         """(sender, message) iff `line` is a PRIVMSG to OUR channel, else None. TOKENIZED, not a
@@ -617,7 +658,7 @@ class Bridge:
 
 
 def main():
-    global CHAN, MEMBERS
+    global CHAN, MEMBERS, TIER, PROJECT
     a = sys.argv[1:]
     i = 0
     while i < len(a):
@@ -627,10 +668,25 @@ def main():
         elif a[i] == "--members":
             MEMBERS = [x.strip() for x in a[i + 1].split(",") if x.strip()]
             i += 2
+        elif a[i] == "--tier":
+            TIER = a[i + 1].strip().lower()
+            i += 2
+        elif a[i] == "--project":
+            PROJECT = a[i + 1].strip()
+            i += 2
         else:
             i += 1
     roles = anvil.load_roles(os.path.join(anvil.SWARM_ROOT, "state", "bots.tsv"))
-    anvil.validate_members(MEMBERS, roles)             # artificers-only — the hard wall
+    if TIER == "worker":
+        # worker room: registered, NON-sysadmin bots only — a full-power session would break the
+        # no-power model (the bridge confers no power; the bot's settings.json is the only limit).
+        bad = [b for b in MEMBERS if roles.get(b) is None or roles.get(b) == "sysadmin"]
+        if bad:
+            sys.stderr.write("pds-nexus-irc: worker tier seats registered non-sysadmin bots only — refused: %s\n"
+                             % ", ".join(bad))
+            sys.exit(2)
+    else:
+        anvil.validate_members(MEMBERS, roles)         # artificers-only — the hard wall
     Bridge(MEMBERS, CHAN).loop()
 
 
