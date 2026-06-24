@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""pds-inventory-mcp — the shared household-inventory client (a FastMCP server).
+
+A SYSTEM-WIDE, multi-bot store of consumables (food + household items): what's in stock,
+what's low, and the shopping list of things the family has requested. ANY bot in the `inv`
+group can wire this server into its .mcp.json and share the one inventory — the household
+analogue of the corpus gateway (knowledge is shared via corpus; household state via this).
+
+Storage: one SQLite DB (default /var/lib/pseudodragonswarm/inventory/inventory.db), WAL mode so
+multiple bots' clients can read/write concurrently. We set umask(0o2) so the -wal/-shm files
+stay group-writable across the different bot users. The DB file + dir are group `inv`, mode 2770.
+No daemon: SQLite is the single source of truth; the schema is created idempotently here.
+
+Least-privilege: a bot gets ONLY these fixed tools — never a shell, never raw SQL, never the DB
+file directly. (Poppins lives on Telegram; she must not be able to inject her way past these.)
+
+Env:
+  PDS_INVENTORY_DB     path to the shared DB (default /var/lib/pseudodragonswarm/inventory/inventory.db)
+  PDS_INVENTORY_ACTOR  who is acting (the bot name) — stamped into the audit log
+
+Self-test (no MCP client, temp DB):  pds-inventory-mcp selftest
+"""
+import os
+import sqlite3
+import sys
+
+os.umask(0o002)   # so WAL/SHM files created here are group-writable (multi-bot, same `inv` group)
+
+DB_PATH = os.environ.get("PDS_INVENTORY_DB", "/var/lib/pseudodragonswarm/inventory/inventory.db")
+ACTOR = os.environ.get("PDS_INVENTORY_ACTOR") or __import__("getpass").getuser()
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS items (
+    id            INTEGER PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    category      TEXT NOT NULL DEFAULT 'food',       -- 'food' | 'household'
+    unit          TEXT,
+    location      TEXT,
+    quantity      REAL NOT NULL DEFAULT 0,
+    low_threshold REAL,
+    notes         TEXT,
+    updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS requests (
+    id            INTEGER PRIMARY KEY,
+    item          TEXT NOT NULL,
+    requested_by  TEXT,
+    quantity      REAL,
+    notes         TEXT,
+    status        TEXT NOT NULL DEFAULT 'needed',     -- 'needed' | 'bought' | 'declined'
+    requested_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    resolved_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_requests_status ON requests(status, requested_at);
+CREATE TABLE IF NOT EXISTS log (
+    id     INTEGER PRIMARY KEY,
+    at     TEXT NOT NULL DEFAULT (datetime('now')),
+    actor  TEXT,
+    action TEXT NOT NULL,
+    detail TEXT
+);
+"""
+
+
+def _db():
+    con = sqlite3.connect(DB_PATH, timeout=15)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA busy_timeout=8000")
+    con.execute("PRAGMA foreign_keys=ON")
+    con.executescript(SCHEMA)
+    return con
+
+
+def _log(con, action, detail=""):
+    con.execute("INSERT INTO log(actor, action, detail) VALUES (?,?,?)", (ACTOR, action, detail))
+
+
+def _is_low(row):
+    return row["low_threshold"] is not None and row["quantity"] <= row["low_threshold"]
+
+
+# ----------------------------------------------------------------- operations (plain fns)
+def t_stock(category="", low_only=False):
+    con = _db()
+    q = "SELECT * FROM items"
+    args = []
+    if category:
+        q += " WHERE category=?"
+        args.append(category)
+    q += " ORDER BY category, name"
+    rows = con.execute(q, args).fetchall()
+    con.close()
+    if low_only:
+        rows = [r for r in rows if _is_low(r)]
+    if not rows:
+        return "Inventory is empty." if not low_only else "Nothing is low. 🎉"
+    out = ["# Inventory (%s%s) — %d items\n" % (category or "all", ", low only" if low_only else "", len(rows))]
+    for r in rows:
+        low = "  ⚠ LOW" if _is_low(r) else ""
+        qty = ("%g" % r["quantity"]) + ((" " + r["unit"]) if r["unit"] else "")
+        loc = (" @%s" % r["location"]) if r["location"] else ""
+        out.append("- [%s] %s: %s%s%s" % (r["category"], r["name"], qty, loc, low))
+    return "\n".join(out)
+
+
+def t_set_stock(name, quantity, unit="", location="", category="food", low_threshold=None):
+    con = _db()
+    con.execute(
+        """INSERT INTO items(name, category, unit, location, quantity, low_threshold)
+           VALUES (?,?,?,?,?,?)
+           ON CONFLICT(name) DO UPDATE SET
+             quantity=excluded.quantity,
+             unit=COALESCE(NULLIF(excluded.unit,''), items.unit),
+             location=COALESCE(NULLIF(excluded.location,''), items.location),
+             category=excluded.category,
+             low_threshold=COALESCE(excluded.low_threshold, items.low_threshold),
+             updated_at=datetime('now')""",
+        (name, category, unit or None, location or None, float(quantity), low_threshold))
+    _log(con, "set_stock", "%s=%g" % (name, float(quantity)))
+    con.commit()
+    con.close()
+    return "Set %s to %g%s." % (name, float(quantity), (" " + unit) if unit else "")
+
+
+def t_use(name, quantity=1):
+    con = _db()
+    row = con.execute("SELECT * FROM items WHERE name=?", (name,)).fetchone()
+    if not row:
+        con.close()
+        return "No item named '%s' in inventory (add it with set_stock first)." % name
+    newq = max(0.0, row["quantity"] - float(quantity))
+    con.execute("UPDATE items SET quantity=?, updated_at=datetime('now') WHERE id=?", (newq, row["id"]))
+    _log(con, "use", "%s -%g -> %g" % (name, float(quantity), newq))
+    con.commit()
+    r2 = con.execute("SELECT * FROM items WHERE id=?", (row["id"],)).fetchone()
+    con.close()
+    msg = "Used %g %s; %g left." % (float(quantity), name, newq)
+    if _is_low(r2):
+        msg += "  ⚠ That's at/below the low mark — consider restocking."
+    return msg
+
+
+def t_low():
+    con = _db()
+    low = [r for r in con.execute("SELECT * FROM items ORDER BY category, name") if _is_low(r)]
+    reqs = con.execute("SELECT * FROM requests WHERE status='needed' ORDER BY requested_at").fetchall()
+    con.close()
+    out = ["# Restock view\n"]
+    out.append("## Low in stock (%d)" % len(low))
+    out += (["- %s (%g%s left)" % (r["name"], r["quantity"], (" " + r["unit"]) if r["unit"] else "")
+             for r in low] or ["  (nothing low)"])
+    out.append("\n## Requested / shopping list (%d)" % len(reqs))
+    out += (["- #%d %s%s%s" % (r["id"], r["item"], (" — " + r["requested_by"]) if r["requested_by"] else "",
+                               (" (" + r["notes"] + ")") if r["notes"] else "") for r in reqs]
+            or ["  (no open requests)"])
+    return "\n".join(out)
+
+
+def t_request(item, by="", quantity=None, notes=""):
+    con = _db()
+    cur = con.execute("INSERT INTO requests(item, requested_by, quantity, notes) VALUES (?,?,?,?)",
+                      (item, by or None, quantity, notes or None))
+    _log(con, "request", "%s by %s" % (item, by or "?"))
+    con.commit()
+    rid = cur.lastrowid
+    con.close()
+    return "Added to the shopping list: #%d %s%s." % (rid, item, (" (for " + by + ")") if by else "")
+
+
+def t_shopping_list(status="needed"):
+    con = _db()
+    rows = con.execute("SELECT * FROM requests WHERE status=? ORDER BY requested_at", (status,)).fetchall()
+    con.close()
+    if not rows:
+        return "Shopping list (%s) is empty." % status
+    out = ["# Shopping list (%s) — %d\n" % (status, len(rows))]
+    for r in rows:
+        who = (" — " + r["requested_by"]) if r["requested_by"] else ""
+        note = (" (" + r["notes"] + ")") if r["notes"] else ""
+        out.append("- #%d %s%s%s" % (r["id"], r["item"], who, note))
+    return "\n".join(out)
+
+
+def t_bought(request_id, restock=None):
+    con = _db()
+    row = con.execute("SELECT * FROM requests WHERE id=?", (int(request_id),)).fetchone()
+    if not row:
+        con.close()
+        return "No request #%s." % request_id
+    con.execute("UPDATE requests SET status='bought', resolved_at=datetime('now') WHERE id=?", (int(request_id),))
+    _log(con, "bought", "#%s %s" % (request_id, row["item"]))
+    msg = "Marked #%s (%s) bought." % (request_id, row["item"])
+    if restock is not None:
+        con.execute(
+            """INSERT INTO items(name, quantity) VALUES (?,?)
+               ON CONFLICT(name) DO UPDATE SET quantity=items.quantity+excluded.quantity, updated_at=datetime('now')""",
+            (row["item"], float(restock)))
+        msg += " Added %g to stock." % float(restock)
+    con.commit()
+    con.close()
+    return msg
+
+
+def t_decline(request_id, why=""):
+    con = _db()
+    n = con.execute("UPDATE requests SET status='declined', resolved_at=datetime('now') WHERE id=?",
+                    (int(request_id),)).rowcount
+    if n:
+        _log(con, "decline", "#%s %s" % (request_id, why))
+    con.commit()
+    con.close()
+    return "Declined #%s." % request_id if n else "No request #%s." % request_id
+
+
+# ----------------------------------------------------------------- MCP wiring
+def _register(mcp):
+    @mcp.tool()
+    def stock(category: str = "", low_only: bool = False) -> str:
+        """Show current consumables in stock. Optionally filter category ('food'|'household') or
+        show only items at/below their low mark."""
+        return t_stock(category, low_only)
+
+    @mcp.tool()
+    def set_stock(name: str, quantity: float, unit: str = "", location: str = "",
+                  category: str = "food", low_threshold: float = None) -> str:
+        """Set/replace an item's current stock (creates the item if new). category is 'food' or
+        'household'; low_threshold flags the item LOW when quantity drops to/below it."""
+        return t_set_stock(name, quantity, unit, location, category, low_threshold)
+
+    @mcp.tool()
+    def use(name: str, quantity: float = 1) -> str:
+        """Record that some of an item was used up (decrements stock); warns if it's now low."""
+        return t_use(name, quantity)
+
+    @mcp.tool()
+    def low() -> str:
+        """The restock view: everything at/below its low mark, plus the open shopping requests."""
+        return t_low()
+
+    @mcp.tool()
+    def request(item: str, by: str = "", quantity: float = None, notes: str = "") -> str:
+        """Add an item to the household shopping list (free text is fine: 'the cookies Polly likes').
+        `by` = who asked."""
+        return t_request(item, by, quantity, notes)
+
+    @mcp.tool()
+    def shopping_list(status: str = "needed") -> str:
+        """Show the shopping list. status: 'needed' (default), 'bought', or 'declined'."""
+        return t_shopping_list(status)
+
+    @mcp.tool()
+    def bought(request_id: int, restock: float = None) -> str:
+        """Mark a shopping-list request as bought. Pass restock=<qty> to also add it to stock."""
+        return t_bought(request_id, restock)
+
+    @mcp.tool()
+    def decline(request_id: int, why: str = "") -> str:
+        """Decline a shopping-list request (won't buy it), optionally with a reason."""
+        return t_decline(request_id, why)
+
+
+def _selftest():
+    import tempfile
+    global DB_PATH
+    DB_PATH = os.path.join(tempfile.mkdtemp(), "t.db")
+    print("DB:", DB_PATH, "actor:", ACTOR)
+    print(t_set_stock("eggs", 12, unit="ct", location="fridge", category="food", low_threshold=4))
+    print(t_set_stock("paper towels", 2, unit="rolls", category="household", low_threshold=2))
+    print(t_use("eggs", 9))
+    print(t_request("bread", by="polly"))
+    print(t_request("the cookies polly likes", by="karin", notes="any kind"))
+    print("\n" + t_low())
+    print("\n" + t_bought(1, restock=1))
+    print("\n" + t_shopping_list("needed"))
+    print("\n" + t_stock())
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "selftest":
+        _selftest()
+    else:
+        from mcp.server.fastmcp import FastMCP
+        mcp = FastMCP("pds-inventory")
+        _register(mcp)
+        mcp.run()
