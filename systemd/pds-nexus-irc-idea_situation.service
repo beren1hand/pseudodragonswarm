@@ -1,0 +1,22 @@
+[Unit]
+Description=pseudodragon nexus — IRC WORKER room (#idea_situation: swanson + autoneblo, research)
+Documentation=man:pds-nexus-irc
+After=network.target ngircd.service
+Wants=ngircd.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Root for the inject slice (sudo -u <bot> tmux), like the rest of the Nexus family. Confers NO power:
+# this is a WORKER room — the seated bots are capped by their own settings.json (research tools +
+# markdown notes only; no shell/code), so 'firey' here can't elevate them.
+User=root
+Group=pseudodragonswarm
+# Tier/project/roster/router-nick live in the env file (distinct router nick so it coexists with #anvil).
+EnvironmentFile=-/etc/pseudodragonswarm/nexus-irc-idea_situation.env
+ExecStart=/opt/pseudodragonswarm/libexec/pds-nexus-irc
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

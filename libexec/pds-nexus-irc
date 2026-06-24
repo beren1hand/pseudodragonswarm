@@ -88,6 +88,9 @@ EXCLUDE = set(x.strip().lower() for x in os.environ.get("PDS_NEXUS_IRC_EXCLUDE",
 # A worker channel is inherently safe: dispatch can't elevate a bot past its session's allow-list.
 TIER = os.environ.get("PDS_NEXUS_IRC_TIER", "sysadmin").strip().lower()
 PROJECT = os.environ.get("PDS_NEXUS_IRC_PROJECT", "").strip()   # worker-tier: the project the room works on
+# When set (worker tier), dispatch to the project INSTANCE session '<bot>@<PROJECT>' instead of the base
+# '<bot>' session — the bot answers from its project desk. The IRC nick shown stays '<bot>'.
+INSTANCE = os.environ.get("PDS_NEXUS_IRC_INSTANCE", "").strip()
 
 
 def _thread_name(chan):
@@ -191,7 +194,9 @@ class Bridge:
             # WORKER tier -> _worker_prompt (use your tools, no shell/code, research + report). Either way
             # anvil.dispatch == subprocess(pds-session-ask) — the proven inject+capture round-trip.
             prompt = self._worker_prompt(bot, delta) if TIER == "worker" else anvil.firey_prompt(bot, self.seats, delta)
-            reply = anvil.dispatch(bot, prompt, timeout=anvil.FIREY_TIMEOUT)
+            # worker tier may dispatch to the project INSTANCE session (<bot>@<PROJECT>); IRC nick stays <bot>.
+            target = "%s@%s" % (bot, PROJECT) if (TIER == "worker" and INSTANCE and PROJECT) else bot
+            reply = anvil.dispatch(target, prompt, timeout=anvil.FIREY_TIMEOUT)
             content, nxt, done = convo.parse_turn(reply, self.seats)
             if not content or content == "(silence)" or content.startswith("(anvil:"):
                 # Dispatch FAILED (no live session / timeout / error). CRUCIAL: leave the read-pointer

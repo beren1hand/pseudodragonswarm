@@ -21,6 +21,7 @@ Exit/stdout contract (so `pds say` can branch):
 """
 import asyncio
 import os
+import pwd
 import sys
 import tempfile
 from importlib.machinery import SourceFileLoader
@@ -46,10 +47,24 @@ def lookup_user(name):
 
 
 async def ask(name, prompt):
-    bot = nv.Bot(name, lookup_user(name), name, "")
+    persona = name.split("@", 1)[0]                  # 'swanson@idea_situation' -> 'swanson' (base: == name)
+    bot = nv.Bot(name, lookup_user(persona), name, "")
+    if "@" in name:
+        # INSTANCE addressing '<persona>@<project>': the bot runs as USER <persona> on socket
+        # pds-<persona> (per-user, NOT per-instance), tmux session/pane = the full instance name
+        # (Bot already set those from `name`), working at the project DESK
+        # projects/<project>/.bots/<persona> — so its jsonl lives under the persona's HOME there.
+        _, project = name.split("@", 1)
+        bot.tmux_socket = f"pds-{persona}"
+        try:
+            home = pwd.getpwnam(lookup_user(persona)).pw_dir
+            desk = f"/var/lib/pseudodragonswarm/projects/{project}/.bots/{persona}"
+            bot.project_dir = Path(home) / ".claude" / "projects" / nv.encode_cwd(desk)
+        except KeyError:
+            pass
     # Use a PRIVATE throwaway pos file so we never collide with a running
     # nexus-voice tailer that maintains its own <name>-jsonl-pos.
-    bot.jsonl_pos_path = Path(tempfile.gettempdir()) / f"pds-ask-{name}-{os.getpid()}.pos"
+    bot.jsonl_pos_path = Path(tempfile.gettempdir()) / f"pds-ask-{name.replace('@', '-at-')}-{os.getpid()}.pos"
     try:
         if not await nv.ensure_awake(bot):
             return None  # no live session — signal caller to use inbox dispatch

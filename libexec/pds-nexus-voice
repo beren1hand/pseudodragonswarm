@@ -133,9 +133,11 @@ def _as_user(user: str, *cmd: str) -> "list[str]":
 
 def encode_cwd(path: str) -> str:
     """Claude Code encodes a project cwd into a dir name by replacing each
-    '/', '_', and ' ' with '-'. (For /var/lib/pseudodragonswarm/brains/<b>
-    that yields -var-lib-pseudodragonswarm-brains-<b>.)"""
-    return re.sub(r"[/_ ]", "-", path)
+    '/', '_', '.', and ' ' with '-'. (For /var/lib/pseudodragonswarm/brains/<b>
+    that yields -var-lib-pseudodragonswarm-brains-<b>; a project desk like
+    .../idea_situation/.bots/<b> yields ...-idea-situation--bots-<b> — note the
+    '.bots' -> '--bots' from the leading-dot, which a base brain path never has.)"""
+    return re.sub(r"[/_. ]", "-", path)
 
 
 def registry_brain(name: str) -> Path:
