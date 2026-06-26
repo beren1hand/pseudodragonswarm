@@ -734,13 +734,16 @@ class Bridge:
                     self._sent_topic = self._want_topic
                 except Exception:
                     pass
-            socks = [c.s for c in self.conns.values() if c.s]
+            for c in self.conns.values():            # revive any dead conn (e.g. after an ngircd restart)
+                if not c.alive():                    # before select() — a dead fd (-1) would crash the loop
+                    c._reconnect()
+            socks = [c.s for c in self.conns.values() if c.alive()]
             if not socks:
                 time.sleep(0.3)
                 continue
             rl, _, _ = select.select(socks, [], [], 0.3)
             for c in self.conns.values():
-                if c.s not in rl:
+                if not c.alive() or c.s not in rl:
                     continue
                 for line in c.feed():
                     if c is not self.router:             # handle channel traffic on ONE nick -> each msg once

@@ -65,9 +65,14 @@ class Conn:
         try:
             if self.s: self.s.close()
         except Exception: pass
+        # Null s FIRST: if create_connection raises (server restarting), we stay cleanly closed
+        # instead of leaving self.s pointing at the just-closed socket, whose fileno() is -1 — a value
+        # select() rejects with ValueError, crashing the whole bridge loop on every ngircd bounce.
+        self.s = None
         self.buf = b""; self.sent_join = False; self.joined = False
-        self.s = socket.create_connection((HOST, PORT), timeout=10)
-        self.s.setblocking(False)
+        s = socket.create_connection((HOST, PORT), timeout=10)
+        s.setblocking(False)
+        self.s = s
         self._raw(self._reg_payload())
 
     def _reg_payload(self):
@@ -78,6 +83,15 @@ class Conn:
         pw = os.environ.get("PDS_IRC_PASS", "").strip()
         head = ("PASS %s\r\n" % pw) if pw else ""
         return head + "NICK %s\r\nUSER %s 0 * :%s\r\n" % (self.nick, self.nick, self.nick)
+
+    def alive(self):
+        # A conn is safe to hand to select() only if its socket is open with a real fd. A failed
+        # reconnect leaves self.s None; a socket closed under us keeps a fileno() of -1, which select()
+        # rejects. Screen both. The loop reconnects whatever is NOT alive, so dead conns self-heal.
+        try:
+            return self.s is not None and self.s.fileno() >= 0
+        except Exception:
+            return False
 
     def _raw(self, s):
         try: self.s.sendall(s.encode())
@@ -149,10 +163,14 @@ class Forge:
         while True:
             while not self.outq.empty():
                 who, text = self.outq.get(); self.conns[who].say(text)
-            socks = [c.s for c in self.conns.values() if c.s]
+            for c in self.conns.values():            # revive any dead conn (throttled by _reconnect's sleep)
+                if not c.alive(): c._reconnect()
+            socks = [c.s for c in self.conns.values() if c.alive()]
+            if not socks:
+                time.sleep(0.3); continue
             rl, _, _ = select.select(socks, [], [], 0.3)
             for c in self.conns.values():
-                if c.s not in rl: continue
+                if not c.alive() or c.s not in rl: continue
                 for line in c.feed():
                     if c is self.nexus and ("PRIVMSG " + CHAN) in line:
                         sender = line.split("!", 1)[0].lstrip(":")
