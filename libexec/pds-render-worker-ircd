@@ -15,7 +15,7 @@ TEMPLATE="${PDS_WORKER_IRCD_TEMPLATE:-/etc/ngircd/ngircd-worker.conf}"
 OUT="${PDS_WORKER_IRCD_RENDERED:-/run/ngircd-worker/ngircd.conf}"
 # The op:// reference for the server password. Keep this in sync with PDS_IRC_PASS in the worker
 # bridge's env file — the bridge and the server must use the SAME secret.
-REF="${PDS_IRC_PASS_REF:-op://Sysadmins/Worker IRC/password}"
+REF="${PDS_IRC_PASS_REF:-op://Sysadmins/IRC/password}"
 
 export OP_SERVICE_ACCOUNT_TOKEN="${OP_SERVICE_ACCOUNT_TOKEN:-$(cat "$TOKEN_FILE")}"
 
