@@ -421,6 +421,31 @@ def test_round_post_strips_terminator_and_routes_router_lines():
 
 
 @with_tmp_threads
+def test_round_progress_and_complete_markers():
+    nx.ROUND_PAUSE = 0.0
+    b = nx.Bridge(["brontes", "steropes"], "#anvil")
+    b.mode = "safe"
+    orig = anvil.dispatch
+    anvil.dispatch = lambda bot, prompt, timeout=None: "my turn {OVER}"   # plain {OVER} -> full round-robin
+    try:
+        b.handle_line("steve", "@brontes @steropes hash it out $2")       # 2 voices x 2 laps = 4 turns
+        msgs = []
+        for _ in range(120):
+            time.sleep(0.05)
+            msgs += [t for w, t in drain(b)]
+            if any("round complete" in t for t in msgs):
+                break
+        b.round_lock.acquire(timeout=2) and b.round_lock.release()
+        check("a per-lap progress hint posts after lap 1", any("lap 1 of 2 done — 1 to go" in t for t in msgs))
+        check("a round-complete marker posts when the budget is spent", any("round complete — 2 lap" in t for t in msgs))
+        check("no 'lap 2 of 2' hint (the last lap's end IS the complete marker)",
+              not any("lap 2 of 2 done" in t for t in msgs))
+    finally:
+        anvil.dispatch = orig
+        nx.ROUND_PAUSE = 1.0
+
+
+@with_tmp_threads
 def test_round_pre_posts_live_handoff_hint():
     # the handoff hint now fires as the NEXT bot's turn begins (covers plain {OVER} round-robin, not
     # just explicit {OVER: name}) — so a slow turn reads as 'working', not 'stalled'.
@@ -654,7 +679,7 @@ def main():
                test_set_topic_carries_the_mode_badge,
                test_worker_tier_prompt_and_seating, test_worker_tier_round_robin_no_leash,
                test_sysadmin_tier_seating_unchanged,
-               test_round_post_strips_terminator_and_routes_router_lines, test_round_pre_posts_live_handoff_hint, test_safe_status_reports_mode,
+               test_round_post_strips_terminator_and_routes_router_lines, test_round_pre_posts_live_handoff_hint, test_round_progress_and_complete_markers, test_safe_status_reports_mode,
                test_seat_command_validates_and_enqueues, test_unseat_command_validates_and_enqueues,
                test_roster_changes_allowed_in_safe_refused_mid_round, test_seat_operator_requires_force,
                test_seat_into_safe_mode_leashes_newcomer, test_apply_seat_then_unseat_mutates_and_persists):

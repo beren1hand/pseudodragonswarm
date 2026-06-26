@@ -323,6 +323,14 @@ class Bridge:
         anvil.thread_append(self.thread, who + ": " + content)
         self.post(who, content)
         self._last_speaker = who                          # for the handoff hint posted by _round_pre
+        # progress: one full lap = every voice in the lineup spoke once. Post "lap N of M — K to go"
+        # after each lap (the LAST lap's end is the round-complete message instead).
+        self._round_turn = getattr(self, "_round_turn", 0) + 1
+        size, total = getattr(self, "_round_lap_size", 0), getattr(self, "_round_total_laps", 1)
+        if size and self._round_turn % size == 0:
+            lap = self._round_turn // size
+            if lap < total:
+                self.announce("(lap %d of %d done — %d to go)" % (lap, total, total - lap))
         if done:
             self.announce("(%s has left the round)" % who)
 
@@ -346,6 +354,13 @@ class Bridge:
                 anvil.thread_append(self.thread, seed)
             self._round_seen = {b: start for b in self.seats}   # every seat reads from the topic onward
             self._last_speaker = None                            # reset the handoff-hint tracker for this round
+            self._round_turn = 0                                 # progress counters (read by _round_post)
+            self._round_lap_size = len(lineup)
+            self._round_total_laps = laps
+            # The bridge owns the round messaging (start / per-lap progress / done) so it's legible on a
+            # slow round — run_round's own terse announces are suppressed (announce=False).
+            self.announce("(round-robin: %s — %d lap%s. I'll relay each handoff + lap.)"
+                          % (" → ".join(lineup), laps, "" if laps == 1 else "s"))
             # lineup IS the round order (shuffle=False keeps it); run_round leads with lineup[0] and
             # cycles in order, laps x len(lineup) turns hard cap. Tier-aware: a WORKER room dispatches to
             # the project INSTANCE + uses the research prompt (no leash); a sysadmin room uses the leashed
@@ -361,7 +376,10 @@ class Bridge:
                             dispatch=disp,
                             post=self._round_post, transcript=self.transcript,
                             prompt_fn=prompt_fn, pre=self._round_pre, pause=ROUND_PAUSE, shuffle=False,
-                            announce=True, label=("round" if worker else "safe"), log=None)
+                            announce=False, label=("round" if worker else "safe"), log=None)
+            done_laps = self._round_turn // self._round_lap_size if self._round_lap_size else laps
+            self.announce("(✅ round complete — %d lap%s done. The floor's yours, Steve.)"
+                          % (done_laps, "" if done_laps == 1 else "s"))
         finally:
             self.round_lock.release()
 
