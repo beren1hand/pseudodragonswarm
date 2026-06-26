@@ -618,15 +618,22 @@ class Bridge:
             self.announce("(⚠ couldn't confirm @%s restored to full power — check pds-remote@%s.)" % (bot, bot))
 
     def _persist_roster(self):
-        """Write the live roster back to the EnvironmentFile so an in-channel change survives a restart."""
+        """Write the live roster back to the EnvironmentFile so an in-channel change survives a restart.
+        PRESERVES every other line (TIER/PROJECT/PORT/… config) — only the PDS_NEXUS_IRC_MEMBERS line is
+        rewritten — so persisting a roster never clobbers a richer per-room env."""
         with self.state:
             roster = ",".join(self.seats)
         try:
+            keep = []
+            if os.path.exists(ROSTER_ENV):
+                with open(ROSTER_ENV) as f:
+                    keep = [ln for ln in f.read().splitlines() if not ln.startswith("PDS_NEXUS_IRC_MEMBERS=")]
+            if not keep:
+                keep = ["# pds-nexus-irc roster — managed by !seat/!unseat (editable here; restart after a manual edit)."]
+            keep.append("PDS_NEXUS_IRC_MEMBERS=%s" % roster)
             tmp = ROSTER_ENV + ".tmp"
             with open(tmp, "w") as f:
-                f.write("# pds-nexus-irc roster: who is SEATED in #anvil.\n"
-                        "# Managed by !seat/!unseat in-channel; editable here (restart after a manual edit).\n"
-                        "PDS_NEXUS_IRC_MEMBERS=%s\n" % roster)
+                f.write("\n".join(keep) + "\n")
             os.replace(tmp, ROSTER_ENV)
         except Exception as e:
             self.announce("(⚠ couldn't persist roster to %s: %s — runtime change still applied.)" % (ROSTER_ENV, e))

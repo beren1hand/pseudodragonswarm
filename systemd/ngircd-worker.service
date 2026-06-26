@@ -1,0 +1,13 @@
+[Unit]
+Description=ngircd — pseudodragon WORKER IRC (Tailscale-reachable; research rooms only, NO artificers)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+[Service]
+Type=simple
+User=irc
+Group=irc
+ExecStart=/usr/sbin/ngircd -n -f /etc/ngircd/ngircd-worker.conf
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
