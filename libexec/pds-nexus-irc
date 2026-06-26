@@ -295,15 +295,30 @@ class Bridge:
 
     def _worker_round_prompt(self, speaker, roster, transcript):
         """WORKER round-robin turn: like _worker_prompt but framed as TAKE-YOUR-TURN (not parallel).
-        No power — research tools + markdown notes only; the {OVER} protocol passes the floor."""
+        No power — research tools + markdown notes only; the {OVER} protocol passes the floor. The bot
+        is told WHICH LAP it's on (so it can pace) and, on the FINAL lap, to land the output report."""
         others = [m for m in roster if m != speaker] + ["Steve"]
         delta, self._round_seen[speaker] = anvil.catchup(transcript, self._round_seen.get(speaker, 0), speaker)
         proj = (" on the %s project" % PROJECT) if PROJECT else ""
-        head = ("[You (%s) are taking your turn in a round-robin%s in %s with %s. Use YOUR tools (your "
-                "research MCP + web) to engage what's just been said and add your part — you have no shell "
-                "and can only write markdown notes. A few focused sentences, then end with {OVER} to pass "
-                "to the next voice, {OVER: name} to hand to a specific one, or {OVER_AND_OUT} when you've "
-                "said your piece." % (speaker, proj, self.chan, ", ".join(others) or "(no one else)")
+        # lap awareness: _round_turn = turns COMPLETED so far, so THIS turn is in lap (turn // size) + 1.
+        size = getattr(self, "_round_lap_size", len(roster)) or 1
+        total = getattr(self, "_round_total_laps", 1)
+        lap = (getattr(self, "_round_turn", 0) // size) + 1
+        report = "%s/projects/%s/drafts/round-report.md" % ("/var/lib/pseudodragonswarm", PROJECT) if PROJECT else "drafts/round-report.md"
+        if lap >= total:
+            pace = ("This is the FINAL lap (lap %d of %d). WRAP UP: distill the team's work into the shared "
+                    "output report at `%s` — create it if absent, otherwise APPEND your section (don't clobber a "
+                    "teammate's). Cover what you found, conclusions, and concrete recommended next steps. Then "
+                    "{OVER_AND_OUT}." % (lap, total, report))
+        else:
+            pace = ("You're on lap %d of %d — more laps remain, so make concrete progress and tee up the next "
+                    "voice; DON'T try to wrap everything or write the final report yet (jot working notes if useful)."
+                    % (lap, total))
+        head = ("[You (%s) are taking your turn in a round-robin%s in %s with %s. Use YOUR tools (your research "
+                "MCP + web) + the project files (sources/, notes/) to engage what's just been said and add your "
+                "part — you have no shell and can only write markdown (notes/ + drafts/). %s A few focused "
+                "sentences, then end with {OVER} to pass to the next voice (or {OVER: name})."
+                % (speaker, proj, self.chan, ", ".join(others) or "(no one else)", pace)
                 + "]")
         body = "\n".join(delta) if delta else "(the floor is yours — open the round.)"
         return head + "\n" + body

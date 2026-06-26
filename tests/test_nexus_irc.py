@@ -421,6 +421,28 @@ def test_round_post_strips_terminator_and_routes_router_lines():
 
 
 @with_tmp_threads
+def test_worker_round_prompt_lap_awareness_and_final_report():
+    old_tier, old_proj = nx.TIER, nx.PROJECT
+    nx.TIER = "worker"
+    nx.PROJECT = "idea_situation"
+    try:
+        b = nx.Bridge(["swanson", "autoneblo"], "#idea_situation")
+        b._round_lap_size = 2
+        b._round_total_laps = 3
+        b._round_turn = 2                                # lap 1 done -> this turn is lap 2 of 3 (not final)
+        p2 = b._worker_round_prompt("swanson", ["swanson", "autoneblo"], ["steve: go"]).lower()
+        check("a non-final turn tells the bot its lap", "lap 2 of 3" in p2)
+        check("a non-final turn does NOT ask for the report yet", "final lap" not in p2)
+        b._round_turn = 4                               # laps 1-2 done -> this turn is lap 3 of 3 (FINAL)
+        p3 = b._worker_round_prompt("swanson", ["swanson", "autoneblo"], ["steve: go"]).lower()
+        check("the final lap is flagged to the bot", "final lap" in p3 and "lap 3 of 3" in p3)
+        check("the final lap asks for the output report + next steps",
+              "round-report.md" in p3 and "next steps" in p3)
+    finally:
+        nx.TIER, nx.PROJECT = old_tier, old_proj
+
+
+@with_tmp_threads
 def test_round_progress_and_complete_markers():
     nx.ROUND_PAUSE = 0.0
     b = nx.Bridge(["brontes", "steropes"], "#anvil")
@@ -677,7 +699,7 @@ def main():
                test_safe_dispatch_honors_named_lineup_order, test_firey_dollar_n_hint,
                test_status_shows_per_bot_mode_badges, test_status_marks_a_dead_or_transitioning_seat,
                test_set_topic_carries_the_mode_badge,
-               test_worker_tier_prompt_and_seating, test_worker_tier_round_robin_no_leash,
+               test_worker_tier_prompt_and_seating, test_worker_tier_round_robin_no_leash, test_worker_round_prompt_lap_awareness_and_final_report,
                test_sysadmin_tier_seating_unchanged,
                test_round_post_strips_terminator_and_routes_router_lines, test_round_pre_posts_live_handoff_hint, test_round_progress_and_complete_markers, test_safe_status_reports_mode,
                test_seat_command_validates_and_enqueues, test_unseat_command_validates_and_enqueues,
