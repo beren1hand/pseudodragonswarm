@@ -416,10 +416,24 @@ def test_round_post_strips_terminator_and_routes_router_lines():
     seat_posts = [t for w, t in posts if w == "brontes"]
     router_posts = [t for w, t in posts if w == nx.ROUTER_NICK]
     check("a seat reply posts under its nick, terminator stripped", seat_posts == ["i'd weld it"])
-    check("a {OVER: name} handoff is announced as a router line",
-          any("hands to @steropes" in t for t in router_posts))
     check("run_round's nexus announce lines pass through under the router nick",
           any("that is the round" in t for t in router_posts))
+
+
+@with_tmp_threads
+def test_round_pre_posts_live_handoff_hint():
+    # the handoff hint now fires as the NEXT bot's turn begins (covers plain {OVER} round-robin, not
+    # just explicit {OVER: name}) — so a slow turn reads as 'working', not 'stalled'.
+    b = nx.Bridge(["swanson", "autoneblo"], "#idea_situation")
+    b._last_speaker = None
+    b._round_pre("swanson")                              # first turn -> no prior speaker -> no hint
+    check("the first turn posts NO handoff hint", not [t for _, t in drain(b)])
+    b._round_post("swanson", "here's my take {OVER}")    # swanson speaks (plain {OVER}) -> sets last speaker
+    drain(b)
+    b._round_pre("autoneblo")                            # autoneblo's turn begins -> hint
+    posts = [t for w, t in drain(b) if w == nx.ROUTER_NICK]
+    check("a handoff hint posts when the next turn begins (plain {OVER} too)",
+          any("swanson hands to @autoneblo" in t for t in posts))
 
 
 @with_tmp_threads
@@ -640,7 +654,7 @@ def main():
                test_set_topic_carries_the_mode_badge,
                test_worker_tier_prompt_and_seating, test_worker_tier_round_robin_no_leash,
                test_sysadmin_tier_seating_unchanged,
-               test_round_post_strips_terminator_and_routes_router_lines, test_safe_status_reports_mode,
+               test_round_post_strips_terminator_and_routes_router_lines, test_round_pre_posts_live_handoff_hint, test_safe_status_reports_mode,
                test_seat_command_validates_and_enqueues, test_unseat_command_validates_and_enqueues,
                test_roster_changes_allowed_in_safe_refused_mid_round, test_seat_operator_requires_force,
                test_seat_into_safe_mode_leashes_newcomer, test_apply_seat_then_unseat_mutates_and_persists):

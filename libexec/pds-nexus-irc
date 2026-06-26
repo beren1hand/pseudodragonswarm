@@ -322,10 +322,17 @@ class Bridge:
         content = _irc_safe(content)
         anvil.thread_append(self.thread, who + ": " + content)
         self.post(who, content)
-        if nxt:
-            self.announce("(%s hands to @%s)" % (who, nxt))
+        self._last_speaker = who                          # for the handoff hint posted by _round_pre
         if done:
             self.announce("(%s has left the round)" % who)
+
+    def _round_pre(self, spk):
+        """Posted by run_round the moment <spk>'s turn BEGINS — the live handoff hint, so a slow turn
+        reads as 'working', not 'stalled'. Fires on EVERY handoff (plain {OVER} round-robin progression
+        and explicit {OVER: name} alike); the first turn has no prior speaker, so nothing is posted."""
+        last = getattr(self, "_last_speaker", None)
+        if last and last != spk:
+            self.announce("(%s hands to @%s)" % (last, spk))
 
     def _run_round(self, sender, lineup, laps, topic):
         if not self.round_lock.acquire(blocking=False):
@@ -338,6 +345,7 @@ class Bridge:
                 self.transcript.append(seed)
                 anvil.thread_append(self.thread, seed)
             self._round_seen = {b: start for b in self.seats}   # every seat reads from the topic onward
+            self._last_speaker = None                            # reset the handoff-hint tracker for this round
             # lineup IS the round order (shuffle=False keeps it); run_round leads with lineup[0] and
             # cycles in order, laps x len(lineup) turns hard cap. Tier-aware: a WORKER room dispatches to
             # the project INSTANCE + uses the research prompt (no leash); a sysadmin room uses the leashed
@@ -352,7 +360,7 @@ class Bridge:
             convo.run_round(topic, laps, lineup,
                             dispatch=disp,
                             post=self._round_post, transcript=self.transcript,
-                            prompt_fn=prompt_fn, pause=ROUND_PAUSE, shuffle=False,
+                            prompt_fn=prompt_fn, pre=self._round_pre, pause=ROUND_PAUSE, shuffle=False,
                             announce=True, label=("round" if worker else "safe"), log=None)
         finally:
             self.round_lock.release()
