@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# pds-render-worker-ircd — render the worker ngircd config with the server password pulled from
+# 1Password into tmpfs (/run), so the plaintext secret NEVER lands on persistent disk.
+#
+# ngircd has no env/credential support — it reads a static config file — so we template the
+# password (__PDS_IRC_PASS__) in /etc/ngircd/ngircd-worker.conf and substitute it here at
+# service start, writing the result to /run (RAM, wiped on reboot). Run as root from the unit's
+#   ExecStartPre=+/opt/pseudodragonswarm/libexec/pds-render-worker-ircd
+# (the '+' is what gives it root, so it can read the service-account token); ngircd then reads
+# the rendered file as the 'irc' user.
+set -euo pipefail
+
+TOKEN_FILE="${OP_TOKEN_FILE:-/home/hephaestus/.config/op/token}"
+TEMPLATE="${PDS_WORKER_IRCD_TEMPLATE:-/etc/ngircd/ngircd-worker.conf}"
+OUT="${PDS_WORKER_IRCD_RENDERED:-/run/ngircd-worker/ngircd.conf}"
+# The op:// reference for the server password. Keep this in sync with PDS_IRC_PASS in the worker
+# bridge's env file — the bridge and the server must use the SAME secret.
+REF="${PDS_IRC_PASS_REF:-op://Sysadmins/Worker IRC/password}"
+
+export OP_SERVICE_ACCOUNT_TOKEN="${OP_SERVICE_ACCOUNT_TOKEN:-$(cat "$TOKEN_FILE")}"
+
+pw="$(op read "$REF")"
+[ -n "$pw" ] || { echo "pds-render-worker-ircd: empty password from $REF" >&2; exit 1; }
+
+install -d -o irc -g irc -m 0750 "$(dirname "$OUT")"
+umask 077
+# Substitute via python (not sed) so a password containing /, &, | etc. can't corrupt the output.
+PW="$pw" python3 - "$TEMPLATE" >"$OUT" <<'PY'
+import os, sys
+sys.stdout.write(open(sys.argv[1]).read().replace("__PDS_IRC_PASS__", os.environ["PW"]))
+PY
+chown irc:irc "$OUT"; chmod 0600 "$OUT"
+echo "pds-render-worker-ircd: rendered $OUT (password from $REF)"

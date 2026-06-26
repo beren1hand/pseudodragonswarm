@@ -1,8 +1,8 @@
 [Unit]
 Description=pseudodragon nexus — IRC WORKER room (#idea_situation: swanson + autoneblo, research)
 Documentation=man:pds-nexus-irc
-After=network.target ngircd.service
-Wants=ngircd.service
+After=network-online.target ngircd-worker.service
+Wants=network-online.target ngircd-worker.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -13,8 +13,10 @@ Type=simple
 User=root
 Group=pseudodragonswarm
 # Tier/project/roster/router-nick live in the env file (distinct router nick so it coexists with #anvil).
+# The env file also sets PDS_IRC_PASS=op://… ; pds-op-exec resolves it from 1Password into the child's
+# memory (never disk) so the seats can send the server PASS to the password-protected worker bus.
 EnvironmentFile=-/etc/pseudodragonswarm/nexus-irc-idea_situation.env
-ExecStart=/opt/pseudodragonswarm/libexec/pds-nexus-irc
+ExecStart=/opt/pseudodragonswarm/libexec/pds-op-exec /opt/pseudodragonswarm/libexec/pds-nexus-irc
 Restart=always
 RestartSec=5
 

@@ -68,7 +68,16 @@ class Conn:
         self.buf = b""; self.sent_join = False; self.joined = False
         self.s = socket.create_connection((HOST, PORT), timeout=10)
         self.s.setblocking(False)
-        self._raw("NICK %s\r\nUSER %s 0 * :%s\r\n" % (self.nick, self.nick, self.nick))
+        self._raw(self._reg_payload())
+
+    def _reg_payload(self):
+        # The registration lines sent the instant the socket opens. An optional server password —
+        # PASS — MUST precede NICK/USER (RFC 2812). It's set in the bridge's runtime env
+        # (PDS_IRC_PASS, injected from 1Password via `op run`) on the Tailscale-reachable worker bus;
+        # unset/empty on the loopback-only artificer bus, which needs no password.
+        pw = os.environ.get("PDS_IRC_PASS", "").strip()
+        head = ("PASS %s\r\n" % pw) if pw else ""
+        return head + "NICK %s\r\nUSER %s 0 * :%s\r\n" % (self.nick, self.nick, self.nick)
 
     def _raw(self, s):
         try: self.s.sendall(s.encode())
@@ -106,6 +115,8 @@ class Conn:
                 self.joined = True
             if (" 432 " in t or " 433 " in t):               # erroneous / in-use nick: don't spin silently
                 print("[forge] nick error for %s: %s" % (self.nick, t.strip()), flush=True)
+            if " 464 " in t:                                  # ERR_PASSWDMISMATCH: wrong/missing server password
+                print("[forge] BAD SERVER PASSWORD for %s (check PDS_IRC_PASS): %s" % (self.nick, t.strip()), flush=True)
         self._flush()
         return out
 

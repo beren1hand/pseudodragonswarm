@@ -6,7 +6,13 @@ Wants=network-online.target
 Type=simple
 User=irc
 Group=irc
-ExecStart=/usr/sbin/ngircd -n -f /etc/ngircd/ngircd-worker.conf
+# /run/ngircd-worker holds the rendered config (server password substituted from 1Password). tmpfs,
+# so the plaintext secret never persists. Created before ExecStartPre, owned by the irc user.
+RuntimeDirectory=ngircd-worker
+RuntimeDirectoryMode=0750
+# '+' => run the render as root (it reads the service-account token) regardless of User=irc.
+ExecStartPre=+/opt/pseudodragonswarm/libexec/pds-render-worker-ircd
+ExecStart=/usr/sbin/ngircd -n -f /run/ngircd-worker/ngircd.conf
 Restart=always
 RestartSec=3
 [Install]

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# pds-op-exec — exec a command with 1Password `op://…` env references resolved IN MEMORY.
+#
+# Used to start a service that needs a secret (e.g. PDS_IRC_PASS) without ever writing the
+# plaintext to disk: set the env var to an `op://vault/item/field` reference in the unit's
+# EnvironmentFile, then launch via this wrapper. `op run` resolves every op:// value in the
+# environment and execs the child with the real secrets — they live only in the child's memory.
+#
+#   ExecStart=/opt/pseudodragonswarm/libexec/pds-op-exec /opt/pseudodragonswarm/libexec/pds-nexus-irc
+#
+# The service-account token is read from the standard token file (the same one .bashrc exports);
+# it is the ONE credential we accept on disk, mode 0600, per the swarm's secrets policy.
+set -euo pipefail
+
+TOKEN_FILE="${OP_TOKEN_FILE:-/home/hephaestus/.config/op/token}"
+if [ -z "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]; then
+    if [ -r "$TOKEN_FILE" ]; then
+        OP_SERVICE_ACCOUNT_TOKEN="$(cat "$TOKEN_FILE")"
+        export OP_SERVICE_ACCOUNT_TOKEN
+    else
+        echo "pds-op-exec: no OP_SERVICE_ACCOUNT_TOKEN and $TOKEN_FILE unreadable" >&2
+        exit 78  # EX_CONFIG
+    fi
+fi
+
+exec op run --no-masking -- "$@"
