@@ -226,11 +226,8 @@ class Bridge:
         if cmd in ("!seated", "!status"):
             threading.Thread(target=self._status, daemon=True).start()   # per-bot probe shells out -> own thread
             return
-        if cmd == "!safe":
-            if TIER == "worker":
-                self.announce("(this is a worker room — no leash to apply; the bots' own settings cap them. Firey only.)")
-            else:
-                self._enter_safe()
+        if cmd in ("!safe", "!round"):
+            self._enter_safe()    # worker tier: round-robin WITHOUT a leash (the bots are already capped)
             return
         if cmd == "!firey":
             self._enter_firey()
@@ -296,6 +293,21 @@ class Bridge:
         body = "\n".join(delta) if delta else "(no new messages — you have the floor; go ahead.)"
         return head + "\n" + body
 
+    def _worker_round_prompt(self, speaker, roster, transcript):
+        """WORKER round-robin turn: like _worker_prompt but framed as TAKE-YOUR-TURN (not parallel).
+        No power — research tools + markdown notes only; the {OVER} protocol passes the floor."""
+        others = [m for m in roster if m != speaker] + ["Steve"]
+        delta, self._round_seen[speaker] = anvil.catchup(transcript, self._round_seen.get(speaker, 0), speaker)
+        proj = (" on the %s project" % PROJECT) if PROJECT else ""
+        head = ("[You (%s) are taking your turn in a round-robin%s in %s with %s. Use YOUR tools (your "
+                "research MCP + web) to engage what's just been said and add your part — you have no shell "
+                "and can only write markdown notes. A few focused sentences, then end with {OVER} to pass "
+                "to the next voice, {OVER: name} to hand to a specific one, or {OVER_AND_OUT} when you've "
+                "said your piece." % (speaker, proj, self.chan, ", ".join(others) or "(no one else)")
+                + "]")
+        body = "\n".join(delta) if delta else "(the floor is yours — open the round.)"
+        return head + "\n" + body
+
     def _round_post(self, who, text):
         """run_round's per-utterance sink. Router/announce lines pass through under nexus; a seat's
         reply is stripped of its {OVER} terminator, control-cleaned, persisted, and posted under its nick.
@@ -327,18 +339,39 @@ class Bridge:
                 anvil.thread_append(self.thread, seed)
             self._round_seen = {b: start for b in self.seats}   # every seat reads from the topic onward
             # lineup IS the round order (shuffle=False keeps it); run_round leads with lineup[0] and
-            # cycles in order, laps x len(lineup) turns hard cap.
+            # cycles in order, laps x len(lineup) turns hard cap. Tier-aware: a WORKER room dispatches to
+            # the project INSTANCE + uses the research prompt (no leash); a sysadmin room uses the leashed
+            # prompt + base session.
+            worker = (TIER == "worker")
+            prompt_fn = self._worker_round_prompt if worker else self._leashed_prompt
+
+            def disp(b, p):
+                target = "%s@%s" % (b, PROJECT) if (worker and INSTANCE and PROJECT) else b
+                return anvil.dispatch(target, p, timeout=anvil.FIREY_TIMEOUT)
+
             convo.run_round(topic, laps, lineup,
-                            dispatch=lambda b, p: anvil.dispatch(b, p, timeout=anvil.FIREY_TIMEOUT),
+                            dispatch=disp,
                             post=self._round_post, transcript=self.transcript,
-                            prompt_fn=self._leashed_prompt, pause=ROUND_PAUSE, shuffle=False,
-                            announce=True, label="safe", log=None)
+                            prompt_fn=prompt_fn, pause=ROUND_PAUSE, shuffle=False,
+                            announce=True, label=("round" if worker else "safe"), log=None)
         finally:
             self.round_lock.release()
 
     def _enter_safe(self):
-        """Flip to SAFE: relaunch every seat into the leash, then switch to round-robin. Runs in a
-        thread so the main loop keeps pumping announcements during the (slow) relaunches."""
+        """Flip to round-robin (SAFE/round mode). SYSADMIN tier relaunches every seat into the leash
+        first (a thread, since it's slow); WORKER tier has NO leash to apply (the bots are already
+        capped by their own settings), so it just switches the SHAPE — instant, no relaunch."""
+        if TIER == "worker":
+            with self.state:
+                if self.mode == "safe":
+                    self.announce("(already in round-robin.)")
+                    return
+                self.mode = "safe"
+                self.seen = {b: len(self.transcript) for b in self.seats}   # firey pointers start fresh after
+            self._set_topic("safe")
+            self.announce("ROUND-ROBIN mode: post a topic (add $N for N laps; name bots in order to set who "
+                          "leads). They take turns, handing off with {OVER}. !firey for parallel.")
+            return
         if not self.switch_lock.acquire(blocking=False):
             self.announce("(a mode switch is already underway.)")
             return
@@ -379,7 +412,18 @@ class Bridge:
         threading.Thread(target=go, daemon=True).start()
 
     def _enter_firey(self):
-        """Flip to FIREY: restore every seat to full power, then resume async Steve-dispatch."""
+        """Flip to FIREY (parallel). SYSADMIN tier restores every seat from the leash to full power;
+        WORKER tier has no leash to undo — just switches the SHAPE back to parallel, instant."""
+        if TIER == "worker":
+            with self.state:
+                if self.mode == "firey":
+                    self.announce("(already in parallel/firey.)")
+                    return
+                self.mode = "firey"
+                self.seen = {b: len(self.transcript) for b in self.seats}
+            self._set_topic("firey")
+            self.announce("PARALLEL mode: @bot <task> — you dispatch each, they work async. !round for a round-robin.")
+            return
         if not self.switch_lock.acquire(blocking=False):
             self.announce("(a mode switch is already underway.)")
             return
@@ -575,8 +619,12 @@ class Bridge:
         badge (🔥/🔒 in the client title bar) + the lane cheat-sheet."""
         if TIER == "worker":
             proj = (" · %s" % PROJECT) if PROJECT else ""
-            self._want_topic = ("🔬 RESEARCH ROOM%s — @bot <task>, you dispatch each (async) · "
-                                "the bots research + report, NO shell/code (markdown notes only)" % proj)
+            if mode == "safe":
+                self._want_topic = ("🔬 RESEARCH%s — ROUND-ROBIN: post a topic ($N laps; name bots to set order), "
+                                    "they take turns · !firey = parallel · no shell/code, md notes only" % proj)
+            else:
+                self._want_topic = ("🔬 RESEARCH%s — PARALLEL: @bot <task>, you dispatch each · !round = round-robin "
+                                    "· no shell/code, md notes only" % proj)
             return
         lanes = "Hephaestus forges · Steropes fixes · Arges tends · Brontes rest"
         if mode == "safe":

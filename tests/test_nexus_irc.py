@@ -593,16 +593,28 @@ def test_worker_tier_prompt_and_seating():
 
 
 @with_tmp_threads
-def test_worker_tier_refuses_safe_mode():
-    old_tier = nx.TIER
+def test_worker_tier_round_robin_no_leash():
+    old_tier, old_proj = nx.TIER, nx.PROJECT
     nx.TIER = "worker"
+    nx.PROJECT = "idea_situation"
+    leashed = []
+    orig = anvil.restrict_one
+    anvil.restrict_one = lambda b: (leashed.append(b) or "restricted")   # if a leash is attempted, catch it
     try:
         b = nx.Bridge(["swanson", "autoneblo"], "#idea_situation")
-        b.handle_line("steve", "!safe")
-        check("!safe in a worker room is refused (no leash to apply)", any("worker room" in t for _, t in drain(b)))
-        check("mode stays firey in a worker room", b.mode == "firey")
+        b.handle_line("steve", "!round")                 # the worker-room round-robin alias
+        check("'!round' switches a worker room to round-robin (mode=safe)", b.mode == "safe")
+        check("worker round-robin applies NO leash (restrict_one never called)", leashed == [])
+        check("an announce explains round-robin", any("ROUND-ROBIN" in t for _, t in drain(b)))
+        p = b._worker_round_prompt("swanson", ["swanson", "autoneblo"], ["steve: weigh in on X"])
+        low = p.lower()
+        check("worker round prompt is no-power", not any(s in low for s in ("full power", "sudo", "run anything")))
+        check("worker round prompt is turn-taking + {OVER}", "round-robin" in low and "{over}" in low)
+        b.handle_line("steve", "!firey")
+        check("'!firey' switches a worker room back to parallel", b.mode == "firey")
     finally:
-        nx.TIER = old_tier
+        anvil.restrict_one = orig
+        nx.TIER, nx.PROJECT = old_tier, old_proj
 
 
 @with_tmp_threads
@@ -626,7 +638,7 @@ def main():
                test_safe_dispatch_honors_named_lineup_order, test_firey_dollar_n_hint,
                test_status_shows_per_bot_mode_badges, test_status_marks_a_dead_or_transitioning_seat,
                test_set_topic_carries_the_mode_badge,
-               test_worker_tier_prompt_and_seating, test_worker_tier_refuses_safe_mode,
+               test_worker_tier_prompt_and_seating, test_worker_tier_round_robin_no_leash,
                test_sysadmin_tier_seating_unchanged,
                test_round_post_strips_terminator_and_routes_router_lines, test_safe_status_reports_mode,
                test_seat_command_validates_and_enqueues, test_unseat_command_validates_and_enqueues,
