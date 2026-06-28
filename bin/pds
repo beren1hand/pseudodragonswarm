@@ -1067,14 +1067,21 @@ cmd_telegram(){
   case "$sub" in
     add)
       local bot="${1:-}" token="${2:-}"
-      [ -n "$bot" ] && [ -n "$token" ] || die "usage: telegram add <bot> <botfather-token>"
+      [ -n "$bot" ] || die "usage: telegram add <bot> [botfather-token]   (token optional — read from the router vault if omitted)"
       [ "$bot" = council ] || pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
       case "$bot" in *-*) die "telegram bot names must not contain '-' (use '_')";; esac
-      secret_set "telegram/$bot" "$token" || die "could not store token in pass"
+      if [ -n "$token" ]; then
+        secret_set "telegram/$bot" "$token" || die "could not store token"
+      else
+        # No token given: it must already live in the router vault. Verify we can
+        # resolve one now, so we fail loudly here rather than silently at runtime.
+        "$PDS_PREFIX/libexec/pds-telegram-token" "$bot" >/dev/null 2>&1 \
+          || die "no token given and none resolvable from the router vault for '$bot' (add it as 'Telegram - <Bot>')"
+      fi
       touch "$TG_LIST"; grep -qx "$bot" "$TG_LIST" 2>/dev/null || echo "$bot" >> "$TG_LIST"
       cp "$PDS_PREFIX/systemd/pds-telegram.service" /etc/systemd/system/; systemctl daemon-reload
       systemctl enable --now pds-telegram.service >/dev/null 2>&1; systemctl restart pds-telegram.service
-      echo ">> '$bot' wired to Telegram (token saved in pass: telegram/$bot). Bridge running."
+      echo ">> '$bot' wired to Telegram. Bridge running."
       echo "   DM that bot on Telegram to reach it.";;
     list)
       echo "telegram-enabled bots:"; sed 's/^/  /' "$TG_LIST" 2>/dev/null || echo "  (none)"

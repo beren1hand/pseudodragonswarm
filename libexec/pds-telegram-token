@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# pds-telegram-token <bot> — resolve a bot's Telegram bot-token. Prints ONLY the
+# token to stdout; never writes it to disk, never echoes it elsewhere.
+#
+# Source of truth is the 1Password `router` vault: item "Telegram - <Bot>",
+# field `password`. Reaching that vault needs the Router service-account token,
+# which is itself stored (write-once, by a human) in the Sysadmins vault. So the
+# chain, run by root inside the telegram bridge, is:
+#
+#   sysadmin SA token  ->  Router SA token  ->  the bot's Telegram token
+#
+# The first hop is bootstrapped from a sysadmin bot's op token (root can read it).
+# A future hardening can instead drop ONLY the Router token into the bridge's env
+# as $TELEGRAM_ROUTER_TOKEN (a keydrop) — this script prefers that when present,
+# so the bridge never has to touch the full-power Sysadmins token at all.
+set -euo pipefail
+
+bot="${1:?usage: pds-telegram-token <bot>}"
+case "$bot" in *-*) echo "pds-telegram-token: bot names use '_' not '-'" >&2; exit 2;; esac
+
+PDS_CONF="${PDS_CONF:-/etc/pseudodragonswarm/pds.conf}"
+conf(){ sed -n "s/^$1=//p" "$PDS_CONF" 2>/dev/null | tail -1; }
+
+# Defaults describe THIS swarm's router-vault layout; override in pds.conf if it moves.
+ROUTER_TOKEN_REF="$(conf TELEGRAM_ROUTER_TOKEN_REF)"
+ROUTER_TOKEN_REF="${ROUTER_TOKEN_REF:-op://Sysadmins/6wc5qhe5qhgfqeslk5jgesps5q/credential}"  # "Service Account Auth Token: Router" (id avoids the ':' in its name)
+VAULT="$(conf TELEGRAM_OP_VAULT)";  VAULT="${VAULT:-router}"
+FIELD="$(conf TELEGRAM_OP_FIELD)";  FIELD="${FIELD:-password}"
+
+# --- get a token that can read the router vault -----------------------------
+router_token="${TELEGRAM_ROUTER_TOKEN:-}"        # keydrop fast-path (scoped, preferred)
+if [ -z "$router_token" ]; then
+  sa_token="${OP_SERVICE_ACCOUNT_TOKEN:-}"       # else bootstrap from a sysadmin op token
+  if [ -z "$sa_token" ]; then
+    for f in /var/lib/pseudodragonswarm/brains/sysadmins/*/.config/op/token; do
+      [ -r "$f" ] && { sa_token="$(cat "$f")"; break; }
+    done
+  fi
+  [ -n "$sa_token" ] || { echo "pds-telegram-token: no op token available" >&2; exit 1; }
+  router_token="$(OP_SERVICE_ACCOUNT_TOKEN="$sa_token" op read "$ROUTER_TOKEN_REF" 2>/dev/null)" || true
+fi
+[ -n "$router_token" ] || { echo "pds-telegram-token: could not resolve the Router token" >&2; exit 1; }
+
+# --- router token -> the bot's Telegram token -------------------------------
+# Item is "Telegram - <Bot>" with the bot name capitalized (Poppins, Cincinnatus...).
+Bot="$(printf '%s' "${bot:0:1}" | tr '[:lower:]' '[:upper:]')${bot:1}"
+tok="$(OP_SERVICE_ACCOUNT_TOKEN="$router_token" op read "op://$VAULT/Telegram - $Bot/$FIELD" 2>/dev/null)" || true
+[ -n "$tok" ] || { echo "pds-telegram-token: no token for '$bot' in vault '$VAULT'" >&2; exit 1; }
+printf '%s' "$tok"

@@ -2,13 +2,14 @@
 """pds-telegram — bridge Telegram <-> pds bots. Each enabled bot has its
 own Telegram identity (its own BotFather token). stdlib only.
 
-Runs as root so it can read tokens from `pass` (no plaintext token on disk).
+Runs as root so it can resolve per-bot tokens from the 1Password `router` vault
+(via libexec/pds-telegram-token — no plaintext token on disk).
 Incoming Telegram message for bot B from chat C -> B's inbox with
 reply_to=cli:tg-B-C-ts. The bot replies via the normal responses/ mechanism;
 we pick that up and sendMessage it back to C. So the core bot loop is unchanged.
 
 Config: /etc/pseudodragonswarm/telegram.conf = one enabled bot name per line.
-Token:  pass entry  telegram/<bot>  (set via `pds telegram add`).
+Token:  1Password  op://router/Telegram - <Bot>/password  (via pds-telegram-token).
 """
 import glob, json, os, secrets, subprocess, threading, time, urllib.parse, urllib.request
 
@@ -34,10 +35,12 @@ def now():
 
 
 def token_for(bot, prefix):
+    # Tokens live in the 1Password `router` vault; pds-telegram-token resolves one
+    # (sysadmin token -> Router token -> bot token) and prints only the value.
     try:
         r = subprocess.run(
-            ["bash", "-c", "source %s/lib/pdlib.sh; pds_load_config; secret_get telegram/%s" % (prefix, bot)],
-            capture_output=True, text=True, timeout=15)
+            [prefix + "/libexec/pds-telegram-token", bot],
+            capture_output=True, text=True, timeout=25)
         return r.stdout.strip()
     except Exception:
         return ""
