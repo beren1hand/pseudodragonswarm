@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# pds-ls-sessions <claude-projects-session-dir>
+#
+# Scoped, read-only COMPANION to pds-tail-session. Lists the CALLER's OWN Claude
+# session jsonl files in <dir>, one per line as:
+#     <mtime_epoch> <size_bytes> <path>
+# so the cross-user nexus can discover WHICH session file is current (and how big
+# it is) WITHOUT any broad read grant on a bot's .claude/ subtree — which is
+# owner-only (drwx--S---) by design.
+#
+# Invoked as the bot's OWN Unix user:  sudo -u <user> pds-ls-sessions <dir>
+# Security mirrors pds-tail-session: realpath gate to a brains/.../.claude/projects
+# directory (defeats symlink tricks) + only files OWNED by the caller (-O) are
+# listed. Grant: `nexus ALL=(jane) NOPASSWD: /usr/local/sbin/pds-ls-sessions`.
+set -u
+
+d="${1:-}"
+real="$(realpath -e -- "$d" 2>/dev/null)" || { echo "pds-ls-sessions: no such dir" >&2; exit 2; }
+case "$real" in
+  /var/lib/pseudodragonswarm/brains/*/.claude/projects/*) : ;;
+  /home/*/.claude/projects/*) : ;;
+  *) echo "pds-ls-sessions: refused — not a claude projects dir" >&2; exit 3 ;;
+esac
+[[ -d "$real" ]] || { echo "pds-ls-sessions: not a directory" >&2; exit 3; }
+
+shopt -s nullglob
+for f in "$real"/*.jsonl; do
+  [[ -f "$f" && -O "$f" ]] || continue   # regular file, owned by the caller
+  stat -c '%Y %s %n' -- "$f"
+done

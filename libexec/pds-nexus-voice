@@ -72,14 +72,13 @@ BOTS_TSV = SWARM_ROOT / "state" / "bots.tsv"
 NABU_URL = CONF_D["OLLAMA_HOST"].rstrip("/") + "/api/generate"
 NABU_MODEL = CONF_D["NABU_MODEL"]
 TAIL_SESSION = "/usr/local/sbin/pds-tail-session"
+LS_SESSIONS = "/usr/local/sbin/pds-ls-sessions"   # scoped per-bot-user session lister (companion to TAIL_SESSION)
 
 # Timeouts — identical to the proven live router voice path.
 VOICE_FIRST_TIMEOUT = 120.0   # wait for the bot's first reply text
 VOICE_TURN_TIMEOUT = 60.0     # overall cap on collecting one reply (tolerates tool calls)
 VOICE_FLUSH_GAP = 1.0         # speak the text-so-far when blocks pause this long
-JSONL_POLL_INTERVAL = 0.25
-JSONL_RESCAN_INTERVAL = 5.0
-TAIL_BACKOFF_SECONDS = 2.0
+JSONL_POLL_INTERVAL = 0.25    # tail cadence while a voice turn is in flight (snappy capture; no idle polling)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -167,27 +166,10 @@ class Bot:
         self.tmux_pane = f"{name}:0.0"
         brain = registry_brain(name)
         self.project_dir = brain / ".claude" / "projects" / encode_cwd(str(brain))
-        self.jsonl_pos_path = STATE_DIR / f"{name}-jsonl-pos"
-        # live tail state
+        # the session file the current turn is tailing (set per turn)
         self.current_jsonl: "Path | None" = None
         # set for the duration of a voice turn
         self.voice_capture: "VoiceCapture | None" = None
-
-    # -- jsonl byte-offset persistence (survives restart) --
-    def load_jsonl_pos(self, jsonl_path: "Path") -> "int | None":
-        if self.jsonl_pos_path.exists():
-            try:
-                d = json.loads(self.jsonl_pos_path.read_text())
-                if d.get("file") == str(jsonl_path):
-                    return int(d["pos"])
-            except (json.JSONDecodeError, KeyError, ValueError):
-                pass
-        return None
-
-    def save_jsonl_pos(self, jsonl_path: "Path", pos: int):
-        self.jsonl_pos_path.write_text(
-            json.dumps({"file": str(jsonl_path), "pos": pos})
-        )
 
 
 def load_roster():
@@ -257,13 +239,51 @@ class VoiceCapture:
 # ---------------------------------------------------------------------------
 # Cross-user jsonl read + continuous tail (lifted from the live router)
 # ---------------------------------------------------------------------------
-def newest_jsonl(proj_dir: "Path") -> "Path | None":
-    if not proj_dir.exists():
-        return None
-    files = list(proj_dir.glob("*.jsonl"))
-    if not files:
-        return None
-    return max(files, key=lambda p: p.stat().st_mtime)
+def _parse_session_listing(text: str) -> "list[tuple[float, int, Path]]":
+    """Parse pds-ls-sessions output ('<mtime> <size> <path>' per line) into
+    (mtime, size, Path) tuples. Tolerant: malformed lines are skipped."""
+    out: "list[tuple[float, int, Path]]" = []
+    for line in text.splitlines():
+        parts = line.split(" ", 2)
+        if len(parts) != 3:
+            continue
+        try:
+            out.append((float(parts[0]), int(parts[1]), Path(parts[2])))
+        except ValueError:
+            continue
+    return out
+
+
+async def scan_sessions(bot: "Bot") -> "list[tuple[float, int, Path]]":
+    """List the bot's session jsonl files as (mtime, size, Path). Fast path:
+    read the dir directly when we can (same-user, or a deployment where it's
+    readable). Else go through the scoped per-bot-user lister `pds-ls-sessions`.
+
+    The nexus user has NO standing access to a bot's owner-only .claude/ subtree
+    (drwx--S---) by design — so the directory SCAN, not just the file read, must
+    run as the owning bot. This mirrors read_jsonl_chunk's direct-or-sudo split;
+    doing the scan directly as nexus was the bug that hung every voice turn
+    (PermissionError → tailer crash-loop → the capture was never fed → the
+    sidecar timed out with 'taking too long' even though the bot had answered)."""
+    proj = bot.project_dir
+    if os.access(proj, os.R_OK | os.X_OK):
+        out: "list[tuple[float, int, Path]]" = []
+        for p in proj.glob("*.jsonl"):
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            out.append((st.st_mtime, st.st_size, p))
+        return out
+    argv = _as_user(bot.user, LS_SESSIONS, str(proj))
+    proc = await asyncio.create_subprocess_exec(
+        *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out_b, err_b = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"cross-user session scan failed rc={proc.returncode}: "
+            f"{err_b.decode('utf-8', 'replace').strip()[:160]}")
+    return _parse_session_listing(out_b.decode("utf-8", "replace"))
 
 
 async def read_jsonl_chunk(bot: "Bot", path: "Path", pos: int) -> bytes:
@@ -284,66 +304,61 @@ async def read_jsonl_chunk(bot: "Bot", path: "Path", pos: int) -> bytes:
     return out
 
 
-async def tail_jsonl(bot: "Bot"):
-    """Watch the latest .jsonl in the bot's project dir; feed assistant text
-    to an in-flight VoiceCapture. When no voice turn is active, just advance
-    the offset (so a turn captures only fresh output)."""
-    last_rescan = 0.0
+async def _consume(bot: "Bot", path: "Path", pos: int) -> int:
+    """Read new bytes from `path` since `pos`, feed each COMPLETE jsonl line to
+    process_event, and return the new pos (advanced only past whole lines, so a
+    half-written trailing line is re-read next poll)."""
+    chunk = await read_jsonl_chunk(bot, path, pos)
+    consumed = 0
+    while True:
+        nl = chunk.find(b"\n", consumed)
+        if nl == -1:
+            break
+        line = chunk[consumed:nl + 1]
+        consumed = nl + 1
+        try:
+            evt = json.loads(line.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError:
+            continue
+        try:
+            process_event(bot, evt)
+        except Exception:
+            logger.exception("[%s] process_event failed", bot.name)
+    return pos + consumed
+
+
+async def snapshot_eof(bot: "Bot") -> "tuple[Path, int] | None":
+    """Pick the bot's newest session jsonl and return (path, end-byte). Taken at
+    turn start, BEFORE the inject, so only output produced afterward counts as
+    this turn's reply. Cross-user via scan_sessions when needed."""
+    sessions = await scan_sessions(bot)
+    if not sessions:
+        return None
+    _m, size, latest = max(sessions, key=lambda t: t[0])
+    bot.current_jsonl = latest
+    return latest, size
+
+
+async def tail_forward(bot: "Bot", path: "Path", start_pos: int):
+    """Tail ONE session file forward for the life of a single voice turn, feeding
+    assistant text into bot.voice_capture. Started right after the inject and
+    cancelled when the turn ends — so the cross-user lister/reader run ONLY during
+    an active turn, never idly (idle polling would spam sudo/auth.log). Stays on
+    the snapshotted file; a mid-turn session rotation is rare and the turn cap
+    bounds the wait regardless."""
+    pos = start_pos
     while True:
         try:
-            now = asyncio.get_event_loop().time()
-            if bot.current_jsonl is None or now - last_rescan > JSONL_RESCAN_INTERVAL:
-                latest = newest_jsonl(bot.project_dir)
-                last_rescan = now
-                if latest is None:
-                    logger.warning("[%s] no .jsonl in %s; waiting", bot.name, bot.project_dir)
-                    await asyncio.sleep(JSONL_RESCAN_INTERVAL)
-                    continue
-                if bot.current_jsonl != latest:
-                    bot.current_jsonl = latest
-                    saved = bot.load_jsonl_pos(latest)
-                    if saved is None:
-                        pos = latest.stat().st_size
-                        bot.save_jsonl_pos(latest, pos)
-                        logger.info("[%s] tailing %s from end (pos=%d)", bot.name, latest.name, pos)
-                    else:
-                        logger.info("[%s] resuming %s at pos=%d", bot.name, latest.name, saved)
-
-            pos = bot.load_jsonl_pos(bot.current_jsonl) or 0
-            try:
-                size = bot.current_jsonl.stat().st_size
-            except OSError:
-                size = None
-            if size is not None and size <= pos:
-                await asyncio.sleep(JSONL_POLL_INTERVAL)
-                continue
-            chunk = await read_jsonl_chunk(bot, bot.current_jsonl, pos)
-            consumed = 0
-            while True:
-                nl = chunk.find(b"\n", consumed)
-                if nl == -1:
+            have = pos
+            for mtime, sz, p in await scan_sessions(bot):
+                if p == path:
+                    have = sz
                     break
-                line = chunk[consumed:nl + 1]
-                consumed = nl + 1
-                try:
-                    evt = json.loads(line.decode("utf-8", errors="replace"))
-                except json.JSONDecodeError:
-                    continue
-                try:
-                    process_event(bot, evt)
-                except Exception:
-                    logger.exception("[%s] process_event failed", bot.name)
-            if consumed:
-                pos += consumed
-                bot.save_jsonl_pos(bot.current_jsonl, pos)
-            await asyncio.sleep(JSONL_POLL_INTERVAL)
-        except FileNotFoundError:
-            logger.warning("[%s] jsonl vanished; rescanning", bot.name)
-            bot.current_jsonl = None
-            await asyncio.sleep(JSONL_RESCAN_INTERVAL)
+            if have > pos:
+                pos = await _consume(bot, path, pos)
         except Exception:
-            logger.exception("[%s] tail error; backoff %.1fs", bot.name, TAIL_BACKOFF_SECONDS)
-            await asyncio.sleep(TAIL_BACKOFF_SECONDS)
+            logger.exception("[%s] turn tail error", bot.name)
+        await asyncio.sleep(JSONL_POLL_INTERVAL)
 
 
 def process_event(bot: "Bot", evt: dict):
@@ -520,14 +535,28 @@ async def stream_dispatch(transcript: str, emit, target: "str | None" = None):
                         "bot": name, "voice": bot.voice_name})
             continue
         bot.voice_capture = VoiceCapture()
+        tail_task = None
         try:
+            # Snapshot the session's end BEFORE the inject so only the reply that
+            # follows is captured; then tail that file forward for this turn only.
+            start = await snapshot_eof(bot)
+            if start is None:
+                logger.warning("[%s] no session jsonl to capture from", name)
             await tmux_send_text(bot, f"[nabu] Steve says '{transcript}'")
+            if start is not None:
+                tail_task = asyncio.create_task(tail_forward(bot, start[0], start[1]))
             await stream_one(bot, name, emit)
         except Exception:
             logger.exception("[%s] voice dispatch failed", name)
             await emit({"chunk": f"I couldn't reach {name.capitalize()}.",
                         "bot": name, "voice": bot.voice_name})
         finally:
+            if tail_task is not None:
+                tail_task.cancel()
+                try:
+                    await tail_task
+                except (asyncio.CancelledError, Exception):
+                    pass
             bot.voice_capture = None
         replied.append(name)
     await emit({"done": True, "bots": replied})
@@ -574,9 +603,9 @@ async def main():
     load_roster()
     if not BOTS:
         logger.error("no voice bots — nothing to serve (populate %s); idling", VOICE_ROSTER)
-    # one continuous tailer per voice bot
-    for bot in BOTS.values():
-        asyncio.create_task(tail_jsonl(bot), name=f"tail:{bot.name}")
+    # No persistent tailer: each turn snapshots the session's EOF and tails it
+    # forward only for that turn's duration (see stream_dispatch). Idle = zero
+    # cross-user subprocesses, so no sudo/auth.log churn between turns.
     # the socket
     if VOICE_SOCKET.exists():
         VOICE_SOCKET.unlink()

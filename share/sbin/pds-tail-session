@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# pds-tail-session <session-jsonl-path> <start-byte-N>
+#
+# Scoped, read-only stand-in for `tail -c +N` so the cross-user router/nexus can
+# read a bot's Claude session output WITHOUT a broad file-read grant.
+#
+# Invoked as the bot's OWN Unix user: `sudo -u <user> pds-tail-session <f> <N>`.
+# Security = realpath (defeats symlink tricks) + a coarse brains/ path gate +
+# the REAL guarantee: the file must be OWNED by the calling user (-O). Ownership
+# is what makes it safe AND relocation-proof — a bot's session jsonl is owned by
+# that bot wherever its brain lives (brains/<name> or a relocated
+# brains/<group>/<name>_<role>), while a planted symlink to a credential resolves
+# either outside brains/ (gate) or to a file the caller doesn't own (-O) and is
+# refused. Grant: `topham ALL=(jane) NOPASSWD: /usr/local/sbin/pds-tail-session`.
+set -u
+
+f="${1:-}"; n="${2:-}"
+me="$(id -un)"
+
+# N must be a positive integer (tail's 1-based byte offset).
+[[ "$n" =~ ^[1-9][0-9]*$ ]] || { echo "pds-tail-session: N must be a positive integer" >&2; exit 2; }
+
+# Resolve symlinks first, then require the REAL path to be a session jsonl under
+# brains/ (any depth) or the legacy /home root.
+real="$(realpath -e -- "$f" 2>/dev/null)" || { echo "pds-tail-session: no such file" >&2; exit 2; }
+case "$real" in
+  /var/lib/pseudodragonswarm/brains/*/.claude/projects/*/*.jsonl) : ;;
+  /home/*/.claude/projects/*/*.jsonl) : ;;
+  *) echo "pds-tail-session: refused — not a session jsonl under brains/" >&2; exit 3 ;;
+esac
+[[ -f "$real" ]] || { echo "pds-tail-session: not a regular file" >&2; exit 3; }
+# The real guarantee: it must be the CALLER's own file (owned by our euid).
+[[ -O "$real" ]] || { echo "pds-tail-session: refused — not owned by ${me}" >&2; exit 3; }
+
+exec tail -c "+$n" -- "$real"
