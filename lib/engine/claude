@@ -29,6 +29,10 @@ if ! command -v claude >/dev/null 2>&1; then
 fi
 args=(-p)
 [ -n "$CLAUDE_MODEL" ] && args+=(--model "$CLAUDE_MODEL")
+# Per-bot MCP tools: load the bot's brain .mcp.json explicitly. cwd is pinned to /
+# (above) so claude never auto-discovers it; --strict-mcp-config = use ONLY this file,
+# nothing ambient. Tool access is still gated by the bot's .claude/settings.json allow/deny.
+[ -n "${HOME:-}" ] && [ -f "$HOME/.mcp.json" ] && args+=(--mcp-config "$HOME/.mcp.json" --strict-mcp-config)
 if [ -n "$resume" ] && [ -n "$session_id" ]; then
   args+=(--resume "$session_id")                 # continue the room's session (persona + history persist)
 elif [ -n "$session_id" ]; then
