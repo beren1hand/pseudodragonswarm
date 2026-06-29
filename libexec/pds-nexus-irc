@@ -196,14 +196,16 @@ class Bridge:
             prompt = self._worker_prompt(bot, delta) if TIER == "worker" else anvil.firey_prompt(bot, self.seats, delta)
             # worker tier may dispatch to the project INSTANCE session (<bot>@<PROJECT>); IRC nick stays <bot>.
             target = "%s@%s" % (bot, PROJECT) if (TIER == "worker" and INSTANCE and PROJECT) else bot
-            reply = anvil.dispatch(target, prompt, timeout=anvil.FIREY_TIMEOUT)
+            reply = anvil.dispatch(target, prompt, timeout=anvil.FIREY_TIMEOUT, announce=self.announce)
             content, nxt, done = convo.parse_turn(reply, self.seats)
             if not content or content == "(silence)" or content.startswith("(anvil:"):
-                # Dispatch FAILED (no live session / timeout / error). CRUCIAL: leave the read-pointer
+                # Dispatch FAILED (timeout / launch failure / error). CRUCIAL: leave the read-pointer
                 # where it was — the unread task is NOT marked seen, so it is re-served on the next tag
-                # (and survives a restart, since Steve's tag is already in the thread log). Just notify;
-                # don't post a useless "(silence)" under the bot's nick.
-                self.announce("(%s didn't answer — is its session up?  systemctl start pds-remote@%s)" % (bot, bot))
+                # (and survives a restart, since Steve's tag is already in the thread log). dispatch()
+                # self-heals (announces + launches a down seat); only add a note for a live-but-silent
+                # or timed-out turn, and don't double-post on a launch failure it already announced.
+                if not str(reply).startswith("(anvil:"):
+                    self.announce("(%s didn't answer in time — re-tag it to retry.)" % bot)
                 self.busy[bot] = False
                 continue
             content = _irc_safe(content)               # strip CR / control bytes so a reply can't corrupt IRC

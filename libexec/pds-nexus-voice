@@ -340,22 +340,32 @@ async def snapshot_eof(bot: "Bot") -> "tuple[Path, int] | None":
 
 
 async def tail_forward(bot: "Bot", path: "Path", start_pos: int):
-    """Tail ONE session file forward for the life of a single voice turn, feeding
-    assistant text into bot.voice_capture. Started right after the inject and
+    """Tail the bot's session forward for ONE turn, feeding assistant text into
+    bot.voice_capture. Started right after the inject and
     cancelled when the turn ends — so the cross-user lister/reader run ONLY during
-    an active turn, never idly (idle polling would spam sudo/auth.log). Stays on
-    the snapshotted file; a mid-turn session rotation is rare and the turn cap
-    bounds the wait regardless."""
-    pos = start_pos
+    an active turn, never idly (idle polling would spam sudo/auth.log).
+
+    FOLLOWS the newest jsonl rather than pinning to `path`: a FRESHLY-LAUNCHED
+    session (the pds-session-ask self-heal case) writes its first turn to a
+    BRAND-NEW file created AFTER the pre-inject snapshot, so a pinned tail would
+    miss the whole reply. A newer file is read from its start (it is entirely this
+    turn); the snapshot file from start_pos (skip prior output). For a stable
+    long-running session (voice/Jane) the newest IS `path`, so behaviour is
+    unchanged."""
+    cur, pos = path, start_pos
+    base = {str(path): start_pos}
     while True:
         try:
-            have = pos
-            for mtime, sz, p in await scan_sessions(bot):
-                if p == path:
-                    have = sz
-                    break
-            if have > pos:
-                pos = await _consume(bot, path, pos)
+            sessions = await scan_sessions(bot)
+            if sessions:
+                _m, _sz, newest = max(sessions, key=lambda t: t[0])
+                if newest != cur:
+                    cur = newest
+                    pos = base.get(str(newest), 0)   # a new file is entirely this turn → from 0
+                have = next((sz for _mt, sz, p in sessions if p == cur), pos)
+                if have > pos:
+                    pos = await _consume(bot, cur, pos)
+                    base[str(cur)] = pos
         except Exception:
             logger.exception("[%s] turn tail error", bot.name)
         await asyncio.sleep(JSONL_POLL_INTERVAL)

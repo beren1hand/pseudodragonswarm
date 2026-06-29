@@ -233,13 +233,62 @@ def artificers(roles):
 
 
 def live(bot):
+    """True iff the seat's session exists AND a claude engine — not a fallen-back shell — is
+    its foreground. has-session ALONE passes for a DEAD seat (the shell outlives claude when an
+    on-demand instance exits or hangs on the resume prompt), which is why the desk used to
+    announce 'didn't answer' on a corpse instead of relaunching. `bot` may be 'persona@project'."""
+    persona = bot.split("@", 1)[0]
+    sock = "pds-" + persona
     try:
-        r = subprocess.run(["sudo", "-n", "-u", bot, "tmux", "-L", "pds-" + bot,
+        r = subprocess.run(["sudo", "-n", "-u", persona, "tmux", "-L", sock,
                             "has-session", "-t", bot],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-        return r.returncode == 0
+        if r.returncode != 0:
+            return False
+        fg = subprocess.run(["sudo", "-n", "-u", persona, "tmux", "-L", sock,
+                             "display-message", "-t", bot, "-p", "#{pane_current_command}"],
+                            capture_output=True, text=True, timeout=15)
+        return (fg.stdout or "").strip().lower() not in ("", "bash", "sh", "zsh", "-bash", "dash", "fish")
     except Exception:
         return False
+
+
+PDS = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin", "pds")
+
+
+def launch(bot, wait=40):
+    """Bring a dead/absent seat up DETACHED and block until it's live (≤ `wait`s). `bot` may be
+    an instance 'persona@project'. `pds remote … --detach` kills any dead remnant and starts a
+    FRESH session (no --continue → no interactive resume prompt to hang a headless launch).
+    Runs as root (the desk does). Returns True once a claude engine is the seat's foreground."""
+    persona = bot.split("@", 1)[0]
+    project = bot.split("@", 1)[1] if "@" in bot else ""
+    sock = "pds-" + persona
+    argv = [PDS, "remote", persona, "--detach"] + (["--project", project] if project else [])
+    try:
+        subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+    except Exception:
+        return False
+    for _ in range(wait):
+        if live(bot):
+            break
+        time.sleep(1)
+    else:
+        return False
+    # The claude process is up, but a research bot keeps loading (MCP / corpus) for a few
+    # seconds before its INPUT is ready — inject too early and the first prompt is dropped (a
+    # silent first turn). Wait for the ready footer before declaring the seat usable.
+    for _ in range(25):
+        try:
+            pane = subprocess.run(["sudo", "-n", "-u", persona, "tmux", "-L", sock,
+                                   "capture-pane", "-t", bot, "-p"],
+                                  capture_output=True, text=True, timeout=15).stdout or ""
+        except Exception:
+            pane = ""
+        if "? for shortcuts" in pane:
+            return True
+        time.sleep(1)
+    return True   # footer not seen but the process is up — best effort
 
 
 def _proc_cmdlines(bot):
@@ -321,10 +370,23 @@ def restore_one(bot):
     return wait_unrestricted(bot)
 
 
-def dispatch(spk, user_prompt, timeout=ASK_TIMEOUT):
-    """Inject into the artificer's LIVE session and capture the reply (pds-session-ask, as
-    root). Blocks until the bot finishes its turn ({OVER}/quiescence) or `timeout`. In the
-    anvil the session is leashed; in the firey anvil it's full-power — same inject/capture."""
+def dispatch(spk, user_prompt, timeout=ASK_TIMEOUT, announce=None):
+    """Inject into the seat's LIVE session and capture the reply (pds-session-ask, as root).
+    Blocks until the bot finishes its turn ({OVER}/quiescence) or `timeout`.
+
+    SELF-HEAL: if the seat isn't live when a prompt arrives, announce + launch it first, then
+    dispatch — so a prompt to a down bot brings it up instead of just reporting 'didn't answer'.
+    `announce` (optional) posts the 'launching…' notice to the room."""
+    if not live(spk):
+        name = spk.split("@", 1)[0]
+        if announce:
+            announce("(%s is down — launching it, one moment…)" % name)
+        if not launch(spk):
+            if announce:
+                announce("(%s wouldn't come up — check its session.)" % name)
+            return "(anvil: %s failed to launch)" % spk
+        if announce:
+            announce("(%s is up — taking your prompt.)" % name)
     try:
         r = subprocess.run([SESSION_ASK, spk, user_prompt],
                            capture_output=True, text=True, timeout=timeout)

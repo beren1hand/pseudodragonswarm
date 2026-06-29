@@ -1156,11 +1156,12 @@ cmd_remote(){
   # --project <proj>: launch this persona as an INSTANCE on a project — HOME stays the persona
   # mind, cwd becomes the project desk (see persona-instance-model). The desk must already exist
   # (pds spawn). Per-project conversation isolation is free: --continue keys to the desk (cwd).
-  local cont="" proj=""
+  local cont="" proj="" detach=""
   while [ $# -gt 0 ]; do case "$1" in
     --continue|-c) cont="--continue"; shift;;
     --resume) cont="--resume ${2:-}"; shift 2;;
     --project|-p) proj="${2:-}"; shift 2;;
+    --detach) detach=1; shift;;
     *) shift;; esac
   done
   pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
@@ -1241,6 +1242,22 @@ cmd_remote(){
   # /usr/sbin/nologin and the session exits instantly ("[exited]"). `new-session -A` = attach the
   # existing session or create it. This is what let an on-demand interactive bot (Sangha) drop its
   # bespoke launcher.
+  # --detach (headless self-heal — e.g. the nexus desk auto-launching a dead seat when a
+  # prompt arrives): create the session DETACHED and return, instead of exec-attaching this
+  # terminal to it. Kill any dead remnant first so we create FRESH — `new-session -A` would
+  # just re-attach a fallen-back shell. Caller is expected to have checked the seat is NOT live.
+  if [ -n "$detach" ]; then
+    sudo -u "$user" tmux -L "pds-$bot" kill-session -t "$iname" 2>/dev/null || true
+    # Launch FRESH (no --continue): resuming a big old session pops an interactive
+    # "resume from summary / full?" prompt that blocks a headless launch forever — the real
+    # cause of the silent seat-deaths. A dead seat revived to take a NEW prompt wants a clean
+    # session anyway (its durable work is on disk in the desk + the bot's memory store).
+    local dinner="cd '$workdir' && exec claude $fresh --remote-control '$iname' 2> >(tee -a '$log' >&2)"
+    sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" SHELL=/bin/bash \
+      tmux -L "pds-$bot" "${fopt[@]}" new-session -d -s "$iname" "$dinner"
+    echo ">> '$iname' launched detached (headless, fresh session)."
+    return 0
+  fi
   exec sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" SHELL=/bin/bash \
     tmux -L "pds-$bot" "${fopt[@]}" new-session -A -s "$iname" "$inner"
 }
