@@ -82,15 +82,15 @@ def load_roster(swarm, bot):
     return roster
 
 
-def write_inbox(swarm, bot, body, reply_to, thread=""):
+def write_inbox(swarm, bot, body, reply_to, thread="", frm="telegram"):
     dest = os.path.join(swarm, "brains", bot, "inbox")
     if not os.path.isdir(dest):
         return
     fn = "%d-%s__from-telegram.msg" % (int(time.time()), secrets.token_hex(3))
     tmp = os.path.join(dest, "." + fn)
     with open(tmp, "w") as f:
-        f.write("from: telegram\nto: %s\nsubject: telegram\nthread: %s\nreply_to: %s\ndate: %s\n---\n%s\n"
-                % (bot, thread, reply_to, now(), body))
+        f.write("from: %s\nto: %s\nsubject: telegram\nthread: %s\nreply_to: %s\ndate: %s\n---\n%s\n"
+                % (frm, bot, thread, reply_to, now(), body))
     os.replace(tmp, os.path.join(dest, fn))
 
 
@@ -143,8 +143,11 @@ def main():
                                 continue
                         else:
                             thread = "tg-%s" % chat_s
+                        # When rostered, attribute the message to the person (so the bot's
+                        # prompt reads "Polly wrote: ..." and it knows who it's talking to).
+                        frm = thread if roster else "telegram"
                         write_inbox(swarm, bot, text,
-                                    "cli:tg-%s-%s-%d" % (bot, chat, int(time.time())), thread)
+                                    "cli:tg-%s-%s-%d" % (bot, chat, int(time.time())), thread, frm)
                     log("in  %s <- %s [%s]: %.50s" % (bot, chat, locals().get("thread", "-"), text))
         # outgoing: replies the bots spooled for Telegram
         for f in sorted(glob.glob(os.path.join(resp, "tg-*.reply"))):
