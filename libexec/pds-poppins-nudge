@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""pds-poppins-nudge — fire each person's daily chore reminder at their chosen time.
+
+Run every minute by a systemd timer. For each active person whose reminder_time matches the
+current LOCAL HH:MM and who hasn't already been nudged today, drop a 'scheduled nudge' tick into
+Poppins's inbox IN THAT PERSON'S THREAD. Her poller then composes a warm, context-aware reminder
+(it can see that thread's history and call her chores tools), and the Telegram bridge delivers it
+to that person's chat. So the schedule is just data the family negotiates with her — change a
+reminder_time (via her set_reminder_time tool) and the next tick fires at the new time.
+
+stdlib only. Idempotent per person per day (nudge_log UNIQUE(person, day)).
+
+Env: PDS_CHORES_DB, SWARM_ROOT.  Dry run (print, don't inject):  pds-poppins-nudge --dry [HH:MM]
+"""
+import datetime
+import os
+import secrets
+import sqlite3
+import sys
+
+DB = os.environ.get("PDS_CHORES_DB", "/var/lib/pseudodragonswarm/household/chores.db")
+SWARM = os.environ.get("SWARM_ROOT", "/var/lib/pseudodragonswarm")
+BOT = "poppins"
+
+NUDGE_BODY = (
+    "[scheduled nudge] It is {person}'s daily reminder time. Look up {person}'s chores for today "
+    "with your chores_today tool, see what is still not done, and send {person} a warm, brief "
+    "reminder of what's left — gently, with your usual spoonful of sugar, never nagging. If "
+    "everything is already done, send a little praise instead. Speak directly to {person}; this "
+    "is you reaching out to them, not a reply."
+)
+
+
+def inject_tick(inbox, person, chat_id, now):
+    ts = int(now.timestamp())
+    fn = "%d-%s__from-scheduler.msg" % (ts, secrets.token_hex(3))
+    reply_to = "cli:tg-%s-%s-%d" % (BOT, chat_id, ts)
+    body = NUDGE_BODY.format(person=person)
+    hdr = ("from: scheduler\nto: %s\nsubject: nudge\nthread: %s\nreply_to: %s\ndate: %s\n---\n%s\n"
+           % (BOT, person, reply_to, now.strftime("%Y-%m-%dT%H:%M:%SZ"), body))
+    tmp = os.path.join(inbox, "." + fn)
+    with open(tmp, "w") as f:
+        f.write(hdr)
+    os.chmod(tmp, 0o644)                     # the poller (poppins) must read it
+    os.replace(tmp, os.path.join(inbox, fn))
+
+
+def main():
+    dry = "--dry" in sys.argv
+    now = datetime.datetime.now()
+    # optional override "HH:MM" for testing: pds-poppins-nudge --dry 16:00
+    override = next((a for a in sys.argv[1:] if a != "--dry" and ":" in a), None)
+    hhmm = override or now.strftime("%H:%M")
+    day = now.strftime("%Y-%m-%d")
+    inbox = os.path.join(SWARM, "brains", BOT, "inbox")
+    if not os.path.isdir(inbox):
+        return
+    con = sqlite3.connect(DB, timeout=15)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA busy_timeout=8000")
+    due = con.execute(
+        "SELECT p.* FROM people p WHERE p.active=1 AND p.chat_id IS NOT NULL AND p.chat_id<>'' "
+        "AND p.reminder_time=? AND EXISTS (SELECT 1 FROM chores c WHERE c.person=p.name AND c.active=1)",
+        (hhmm,)).fetchall()
+    for p in due:
+        if dry:
+            print("would nudge %s (chat %s) at %s" % (p["name"], p["chat_id"], hhmm))
+            continue
+        try:                                  # claim the slot first: one nudge per person per day
+            con.execute("INSERT INTO nudge_log(person, day) VALUES (?,?)", (p["name"], day))
+            con.commit()
+        except sqlite3.IntegrityError:
+            continue                          # already nudged today
+        inject_tick(inbox, p["name"], p["chat_id"], now)
+        con.execute("INSERT INTO log(actor, action, detail) VALUES ('scheduler','nudge',?)",
+                    ("%s @ %s" % (p["name"], hhmm),))
+        con.commit()
+    con.close()
+
+
+if __name__ == "__main__":
+    main()

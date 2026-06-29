@@ -1,0 +1,11 @@
+[Unit]
+Description=Poppins daily chore-reminder nudge (one tick)
+After=network.target
+
+[Service]
+Type=oneshot
+# root: reads the chores DB and drops a tick into Poppins's inbox. No eval, no network.
+# (Harden later to a scoped user in the `inv` + pseudodragonswarm groups.)
+User=root
+EnvironmentFile=/etc/pseudodragonswarm/pds.conf
+ExecStart=/opt/pseudodragonswarm/libexec/pds-poppins-nudge

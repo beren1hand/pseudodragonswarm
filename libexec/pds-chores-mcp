@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""pds-chores-mcp — Poppins's household chores + reminder schedule (a FastMCP server).
+
+Per-person DAILY chores, plus a negotiable per-person reminder TIME. A child negotiates their
+reminder time with Poppins in their own thread; she calls set_reminder_time, and the nudge
+scheduler (pds-poppins-nudge, a per-minute systemd timer) reads it and fires that child's
+reminder at the new time. Same shared-DB / group-`inv` pattern as the inventory gateway: any
+`inv`-group bot can wire this in; a bot gets ONLY these fixed tools — never a shell, never raw SQL.
+
+Storage: one SQLite DB (default /var/lib/pseudodragonswarm/household/chores.db), WAL mode. "Today"
+is always LOCAL date, so a chore done at 11pm counts for that calendar day.
+
+Env:
+  PDS_CHORES_DB     path to the shared DB
+  PDS_CHORES_ACTOR  who is acting (the bot name) — stamped into the audit log
+
+Self-test (no MCP client, temp DB):  pds-chores-mcp selftest
+"""
+import datetime
+import getpass
+import os
+import re
+import sqlite3
+import sys
+
+os.umask(0o002)   # WAL/SHM files stay group-writable (multi-bot, same `inv` group)
+
+DB_PATH = os.environ.get("PDS_CHORES_DB", "/var/lib/pseudodragonswarm/household/chores.db")
+ACTOR = os.environ.get("PDS_CHORES_ACTOR") or getpass.getuser()
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS people (
+    name          TEXT PRIMARY KEY COLLATE NOCASE,
+    chat_id       TEXT,
+    reminder_time TEXT NOT NULL DEFAULT '16:00',     -- local HH:MM, 24h
+    active        INTEGER NOT NULL DEFAULT 1,
+    updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS chores (
+    id         INTEGER PRIMARY KEY,
+    person     TEXT NOT NULL COLLATE NOCASE,
+    title      TEXT NOT NULL,
+    active     INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS chore_log (
+    id       INTEGER PRIMARY KEY,
+    chore_id INTEGER NOT NULL,
+    person   TEXT NOT NULL COLLATE NOCASE,
+    day      TEXT NOT NULL,                           -- YYYY-MM-DD (local)
+    status   TEXT NOT NULL DEFAULT 'done',
+    at       TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(chore_id, day)
+);
+CREATE TABLE IF NOT EXISTS nudge_log (
+    id     INTEGER PRIMARY KEY,
+    person TEXT NOT NULL COLLATE NOCASE,
+    day    TEXT NOT NULL,
+    at     TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(person, day)
+);
+CREATE TABLE IF NOT EXISTS log (
+    id     INTEGER PRIMARY KEY,
+    at     TEXT NOT NULL DEFAULT (datetime('now')),
+    actor  TEXT,
+    action TEXT NOT NULL,
+    detail TEXT
+);
+"""
+
+
+def _db():
+    con = sqlite3.connect(DB_PATH, timeout=15)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA busy_timeout=8000")
+    con.executescript(SCHEMA)
+    return con
+
+
+def _today():
+    return datetime.datetime.now().strftime("%Y-%m-%d")     # LOCAL date
+
+
+def _log(con, action, detail=""):
+    con.execute("INSERT INTO log(actor, action, detail) VALUES (?,?,?)", (ACTOR, action, detail))
+
+
+def _norm_time(t):
+    """Accept '7', '7:5', '7pm', '07:05', '19:00' -> 'HH:MM' 24h, or None if unparseable."""
+    t = (t or "").strip().lower()
+    m = re.match(r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$", t)
+    if not m:
+        return None
+    h = int(m.group(1)); mins = int(m.group(2) or 0); ap = m.group(3)
+    if ap == "pm" and h != 12:
+        h += 12
+    if ap == "am" and h == 12:
+        h = 0
+    if not (0 <= h <= 23 and 0 <= mins <= 59):
+        return None
+    return "%02d:%02d" % (h, mins)
+
+
+def _resolve_chore(con, person, which):
+    """which = a chore id (numeric str) or a title fragment. Returns the active chore row or None."""
+    which = str(which).strip()
+    if which.isdigit():
+        return con.execute("SELECT * FROM chores WHERE id=? AND person=? AND active=1",
+                           (int(which), person)).fetchone()
+    return con.execute("SELECT * FROM chores WHERE person=? AND active=1 AND title LIKE ? ORDER BY id LIMIT 1",
+                       (person, "%" + which + "%")).fetchone()
+
+
+# --------------------------------------------------------------- operations (plain fns)
+def t_chores_today(person):
+    con = _db()
+    day = _today()
+    rows = con.execute("SELECT * FROM chores WHERE person=? AND active=1 ORDER BY id", (person,)).fetchall()
+    done = {r["chore_id"] for r in con.execute("SELECT chore_id FROM chore_log WHERE day=? AND status='done'", (day,))}
+    p = con.execute("SELECT * FROM people WHERE name=?", (person,)).fetchone()
+    con.close()
+    if not rows:
+        return "%s has no chores set." % person
+    out = ["%s's chores for today (%s):" % (person, day)]
+    for r in rows:
+        out.append("  %s #%d %s" % ("[x]" if r["id"] in done else "[ ]", r["id"], r["title"]))
+    left = [r for r in rows if r["id"] not in done]
+    out.append("(%d of %d done%s)" % (len(rows) - len(left), len(rows),
+               "" if not p else "; reminder at " + p["reminder_time"]))
+    return "\n".join(out)
+
+
+def t_all_today():
+    con = _db()
+    day = _today()
+    people = con.execute("SELECT name FROM people WHERE active=1 ORDER BY name").fetchall()
+    extra = con.execute("SELECT DISTINCT person FROM chores WHERE active=1").fetchall()
+    names = []
+    for r in list(people) + list(extra):
+        if r[0] not in names:
+            names.append(r[0])
+    done = {r["chore_id"] for r in con.execute("SELECT chore_id FROM chore_log WHERE day=? AND status='done'", (day,))}
+    out = ["Everyone's chores for today (%s):" % day]
+    for n in names:
+        rows = con.execute("SELECT * FROM chores WHERE person=? AND active=1 ORDER BY id", (n,)).fetchall()
+        if not rows:
+            continue
+        d = sum(1 for r in rows if r["id"] in done)
+        items = ", ".join(("%s%s" % (r["title"], " ✓" if r["id"] in done else "")) for r in rows)
+        out.append("  %s (%d/%d): %s" % (n, d, len(rows), items))
+    con.close()
+    return "\n".join(out) if len(out) > 1 else "No chores are set for anyone yet."
+
+
+def t_add_chore(person, title):
+    con = _db()
+    cur = con.execute("INSERT INTO chores(person, title) VALUES (?,?)", (person, title))
+    _log(con, "add_chore", "%s: %s" % (person, title))
+    con.commit(); cid = cur.lastrowid; con.close()
+    return "Added chore #%d for %s: %s." % (cid, person, title)
+
+
+def t_remove_chore(person, which):
+    con = _db()
+    row = _resolve_chore(con, person, which)
+    if not row:
+        con.close(); return "No active chore matching '%s' for %s." % (which, person)
+    con.execute("UPDATE chores SET active=0 WHERE id=?", (row["id"],))
+    _log(con, "remove_chore", "%s: #%d %s" % (person, row["id"], row["title"]))
+    con.commit(); con.close()
+    return "Removed %s's chore: %s." % (person, row["title"])
+
+
+def t_complete_chore(person, which):
+    con = _db()
+    row = _resolve_chore(con, person, which)
+    if not row:
+        con.close(); return "No active chore matching '%s' for %s." % (which, person)
+    day = _today()
+    try:
+        con.execute("INSERT INTO chore_log(chore_id, person, day, status) VALUES (?,?,?, 'done')",
+                    (row["id"], person, day))
+    except sqlite3.IntegrityError:
+        con.close(); return "%s's '%s' was already marked done today." % (person, row["title"])
+    _log(con, "complete_chore", "%s: #%d %s" % (person, row["id"], row["title"]))
+    con.commit()
+    remaining = con.execute(
+        "SELECT COUNT(*) FROM chores WHERE person=? AND active=1 AND id NOT IN "
+        "(SELECT chore_id FROM chore_log WHERE day=? AND status='done')", (person, day)).fetchone()[0]
+    con.close()
+    tail = " All done for today! \U0001f389" if remaining == 0 else " %d still to go." % remaining
+    return "Marked done: %s — %s.%s" % (person, row["title"], tail)
+
+
+def t_uncomplete_chore(person, which):
+    con = _db()
+    row = _resolve_chore(con, person, which)
+    if not row:
+        con.close(); return "No active chore matching '%s' for %s." % (which, person)
+    n = con.execute("DELETE FROM chore_log WHERE chore_id=? AND day=?", (row["id"], _today())).rowcount
+    if n:
+        _log(con, "uncomplete_chore", "%s: #%d %s" % (person, row["id"], row["title"]))
+    con.commit(); con.close()
+    return "Marked NOT done: %s — %s." % (person, row["title"]) if n else "That wasn't marked done today."
+
+
+def t_roster():
+    con = _db()
+    rows = con.execute("SELECT * FROM people ORDER BY name").fetchall()
+    con.close()
+    if not rows:
+        return "No people set up yet."
+    out = ["Reminder schedule:"]
+    for r in rows:
+        flag = "" if r["active"] else "  (off)"
+        ch = "" if r["chat_id"] else "  (no Telegram chat — won't be nudged)"
+        out.append("  %s — %s%s%s" % (r["name"], r["reminder_time"], flag, ch))
+    return "\n".join(out)
+
+
+def t_set_reminder_time(person, time):
+    norm = _norm_time(time)
+    if not norm:
+        return "I couldn't read '%s' as a time — try something like '4:30pm' or '16:30'." % time
+    con = _db()
+    p = con.execute("SELECT * FROM people WHERE name=?", (person,)).fetchone()
+    if not p:
+        con.execute("INSERT INTO people(name, reminder_time) VALUES (?,?)", (person, norm))
+    else:
+        con.execute("UPDATE people SET reminder_time=?, updated_at=datetime('now') WHERE name=?", (norm, person))
+    _log(con, "set_reminder_time", "%s -> %s" % (person, norm))
+    con.commit(); con.close()
+    return "Done — I'll remind %s at %s from now on." % (person, norm)
+
+
+def t_add_person(name, chat_id="", reminder_time="16:00"):
+    norm = _norm_time(reminder_time) or "16:00"
+    con = _db()
+    con.execute(
+        """INSERT INTO people(name, chat_id, reminder_time) VALUES (?,?,?)
+           ON CONFLICT(name) DO UPDATE SET
+             chat_id=COALESCE(NULLIF(excluded.chat_id,''), people.chat_id),
+             reminder_time=excluded.reminder_time, active=1, updated_at=datetime('now')""",
+        (name, str(chat_id) or None, norm))
+    _log(con, "add_person", "%s (%s) @ %s" % (name, chat_id or "no-chat", norm))
+    con.commit(); con.close()
+    return "Set up %s (reminder at %s)%s." % (name, norm, "" if chat_id else " — add their Telegram chat id so I can reach them")
+
+
+# --------------------------------------------------------------- MCP wiring
+def _register(mcp):
+    @mcp.tool()
+    def chores_today(person: str) -> str:
+        """List one person's chores for today and which are done. Use when they ask 'what do I
+        need to do?' or before reminding them."""
+        return t_chores_today(person)
+
+    @mcp.tool()
+    def all_today() -> str:
+        """Overview: every person's chores for today and how many are done. For Steve, or a whole-house glance."""
+        return t_all_today()
+
+    @mcp.tool()
+    def add_chore(person: str, title: str) -> str:
+        """Give a person a recurring daily chore (e.g., add_chore('Nick','dishes'))."""
+        return t_add_chore(person, title)
+
+    @mcp.tool()
+    def remove_chore(person: str, which: str) -> str:
+        """Stop a person's chore. `which` = its number or part of its title."""
+        return t_remove_chore(person, which)
+
+    @mcp.tool()
+    def complete_chore(person: str, which: str) -> str:
+        """Mark a person's chore done for today. `which` = its number or part of its title."""
+        return t_complete_chore(person, which)
+
+    @mcp.tool()
+    def uncomplete_chore(person: str, which: str) -> str:
+        """Undo today's completion of a chore (if marked done by mistake)."""
+        return t_uncomplete_chore(person, which)
+
+    @mcp.tool()
+    def roster() -> str:
+        """Show everyone's daily reminder time (and who has no Telegram chat set)."""
+        return t_roster()
+
+    @mcp.tool()
+    def set_reminder_time(person: str, time: str) -> str:
+        """Change when a person gets their daily chore reminder. Accepts '4:30pm', '16:30', etc.
+        This is how a child negotiates their reminder time with you — it changes the schedule."""
+        return t_set_reminder_time(person, time)
+
+    @mcp.tool()
+    def add_person(name: str, chat_id: str = "", reminder_time: str = "16:00") -> str:
+        """Add a family member to the chore schedule (Steve sets this up; chat_id is their Telegram id)."""
+        return t_add_person(name, chat_id, reminder_time)
+
+
+def _selftest():
+    import tempfile
+    global DB_PATH
+    DB_PATH = os.path.join(tempfile.mkdtemp(), "chores.db")
+    print("DB:", DB_PATH, "actor:", ACTOR)
+    print(t_add_person("Polly", "7616085726", "5pm"))
+    print(t_add_person("Nick", "8661840087", "18:30"))
+    print(t_add_chore("Polly", "scrub the pots"))
+    print(t_add_chore("Nick", "do the dishes"))
+    print(t_add_chore("Nick", "take out recycling"))
+    print("\n" + t_chores_today("Nick"))
+    print("\n" + t_complete_chore("Nick", "dishes"))
+    print(t_complete_chore("Nick", "dishes"))      # dup
+    print("\n" + t_chores_today("Nick"))
+    print("\n" + t_set_reminder_time("Nick", "7:15 pm"))
+    print(t_set_reminder_time("Nick", "lunchtime"))   # unparseable
+    print("\n" + t_all_today())
+    print("\n" + t_roster())
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "selftest":
+        _selftest()
+    else:
+        from mcp.server.fastmcp import FastMCP
+        mcp = FastMCP("pds-chores")
+        _register(mcp)
+        mcp.run()

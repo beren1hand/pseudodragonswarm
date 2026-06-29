@@ -1,0 +1,10 @@
+[Unit]
+Description=Fire Poppins's chore reminders at each person's chosen time
+
+[Timer]
+OnCalendar=*:0/1
+AccuracySec=20s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
