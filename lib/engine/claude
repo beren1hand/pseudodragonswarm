@@ -9,6 +9,7 @@
 # CLAUDE_CONFIG_DIR (the admin runs `claude /login` once against that dir).
 set -uo pipefail
 : "${CLAUDE_MODEL:=}"
+: "${CLAUDE_EFFORT:=}"
 : "${CLAUDE_CONFIG_DIR:=}"
 [ -n "$CLAUDE_CONFIG_DIR" ] && export CLAUDE_CONFIG_DIR
 
@@ -29,6 +30,7 @@ if ! command -v claude >/dev/null 2>&1; then
 fi
 args=(-p)
 [ -n "$CLAUDE_MODEL" ] && args+=(--model "$CLAUDE_MODEL")
+[ -n "$CLAUDE_EFFORT" ] && args+=(--effort "$CLAUDE_EFFORT")   # reasoning effort (low|medium|high), per-bot via engine.conf
 # Per-bot MCP tools: load the bot's brain .mcp.json explicitly. cwd is pinned to /
 # (above) so claude never auto-discovers it; --strict-mcp-config = use ONLY this file,
 # nothing ambient. Tool access is still gated by the bot's .claude/settings.json allow/deny.
