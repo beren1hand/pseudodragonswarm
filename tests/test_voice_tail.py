@@ -128,6 +128,15 @@ with tempfile.TemporaryDirectory() as d:
     check("_consume leaves a partial trailing line for next poll", pos2 == newpos)
 
 
+# --- API contract: pds-session-ask imports pds-nexus-voice as a library and calls
+#     these names. The per-turn refactor (2026-06-28) renamed the capture API; this
+#     pins the surface so removing/renaming it again can't silently break every
+#     continuous-bot dispatch (pds-session-ask -> pds-anvil / pds-nexus-irc desk). ---
+for sym in ("Bot", "VoiceCapture", "ensure_awake", "tmux_send_text", "encode_cwd",
+            "scan_sessions", "snapshot_eof", "tail_forward", "BOTS_TSV", "VOICE_FLUSH_GAP"):
+    check("pds-nexus-voice exports %s (pds-session-ask depends on it)" % sym, hasattr(nv, sym))
+
+
 if _FAILS:
     print("\n%d FAILED" % len(_FAILS))
     sys.exit(1)

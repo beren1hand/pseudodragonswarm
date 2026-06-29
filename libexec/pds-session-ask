@@ -23,7 +23,6 @@ import asyncio
 import os
 import pwd
 import sys
-import tempfile
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -62,48 +61,42 @@ async def ask(name, prompt):
             bot.project_dir = Path(home) / ".claude" / "projects" / nv.encode_cwd(desk)
         except KeyError:
             pass
-    # Use a PRIVATE throwaway pos file so we never collide with a running
-    # nexus-voice tailer that maintains its own <name>-jsonl-pos.
-    bot.jsonl_pos_path = Path(tempfile.gettempdir()) / f"pds-ask-{name.replace('@', '-at-')}-{os.getpid()}.pos"
+    if not await nv.ensure_awake(bot):
+        return None  # no live session — signal caller to use inbox dispatch
+    bot.voice_capture = nv.VoiceCapture()
+    # Snapshot the session's EOF BEFORE injecting, then tail that file forward, so
+    # we capture only THIS turn. Mirrors pds-nexus-voice.stream_dispatch; the old
+    # nv.tail_jsonl + per-bot jsonl-pos API was replaced by the per-turn
+    # snapshot_eof/tail_forward pair in the 2026-06-28 capture refactor.
+    start = await nv.snapshot_eof(bot)
+    await nv.tmux_send_text(bot, prompt)
+    tail = asyncio.create_task(nv.tail_forward(bot, start[0], start[1])) if start else None
     try:
-        if not await nv.ensure_awake(bot):
-            return None  # no live session — signal caller to use inbox dispatch
-        bot.voice_capture = nv.VoiceCapture()
-        tail = asyncio.create_task(nv.tail_jsonl(bot))
-        # let the tailer attach + seek to EOF before we inject, so we capture
-        # only THIS turn (not whatever was already on screen)
-        await asyncio.sleep(0.3)
+        cap = bot.voice_capture
+        loop = asyncio.get_event_loop()
+        deadline = loop.time() + ASK_TURN_TIMEOUT
         try:
-            await nv.tmux_send_text(bot, prompt)
-            cap = bot.voice_capture
-            loop = asyncio.get_event_loop()
-            deadline = loop.time() + ASK_TURN_TIMEOUT
+            await asyncio.wait_for(cap.event.wait(), timeout=ASK_FIRST_TIMEOUT)
+        except asyncio.TimeoutError:
+            return ""
+        while loop.time() < deadline:
+            if cap.saw_later:
+                break
+            cap.event.clear()
             try:
-                await asyncio.wait_for(cap.event.wait(), timeout=ASK_FIRST_TIMEOUT)
+                await asyncio.wait_for(cap.event.wait(), timeout=nv.VOICE_FLUSH_GAP)
+                continue  # more text within the gap — keep collecting
             except asyncio.TimeoutError:
-                return ""
-            while loop.time() < deadline:
-                if cap.saw_later:
-                    break
-                cap.event.clear()
-                try:
-                    await asyncio.wait_for(cap.event.wait(), timeout=nv.VOICE_FLUSH_GAP)
-                    continue  # more text within the gap — keep collecting
-                except asyncio.TimeoutError:
-                    if cap.ended_mid is not None:
-                        break  # turn ended + a quiet gap → done
-            return cap.joined_full()
-        finally:
+                if cap.ended_mid is not None:
+                    break  # turn ended + a quiet gap → done
+        return cap.joined_full()
+    finally:
+        if tail is not None:
             tail.cancel()
             try:
                 await tail
             except asyncio.CancelledError:
                 pass
-    finally:
-        try:
-            bot.jsonl_pos_path.unlink()
-        except OSError:
-            pass
 
 
 def main():
