@@ -11,7 +11,21 @@ we pick that up and sendMessage it back to C. So the core bot loop is unchanged.
 Config: /etc/pseudodragonswarm/telegram.conf = one enabled bot name per line.
 Token:  1Password  op://router/Telegram - <Bot>/password  (via pds-telegram-token).
 """
-import glob, json, os, secrets, subprocess, threading, time, urllib.parse, urllib.request
+import glob, json, os, re, secrets, subprocess, threading, time, urllib.parse, urllib.request
+
+
+def strip_md(s):
+    """Telegram messages are sent as plain text (no parse_mode), so stray markdown shows up
+    raw ('**bold**' with the asterisks). Bots don't always obey 'plain text', so we strip the
+    common markers here: a deterministic backstop that benefits every Telegram bot."""
+    s = re.sub(r"\*\*(.+?)\*\*", r"\1", s, flags=re.S)          # **bold**
+    s = re.sub(r"__(.+?)__", r"\1", s, flags=re.S)              # __bold__
+    s = re.sub(r"~~(.+?)~~", r"\1", s, flags=re.S)              # ~~strike~~
+    s = re.sub(r"(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])", r"\1", s)   # *italic*
+    s = re.sub(r"`([^`]+)`", r"\1", s)                          # `code`
+    s = re.sub(r"^\s{0,3}#{1,6}\s+", "", s, flags=re.M)         # # headings
+    s = re.sub(r"^(\s*)[-*]\s+", r"\1• ", s, flags=re.M)        # - bullets -> •
+    return s
 
 CONF = "/etc/pseudodragonswarm/pds.conf"
 TG_LIST = "/etc/pseudodragonswarm/telegram.conf"
@@ -166,7 +180,7 @@ def main():
                 os.remove(f); continue
             tok = tokens.get(bot) or token_for(bot, prefix)
             if tok:
-                api(tok, "sendMessage", chat_id=chat, text=open(f).read()[:4000])
+                api(tok, "sendMessage", chat_id=chat, text=strip_md(open(f).read())[:4000])
                 log("out %s -> %s" % (bot, chat))
             pending.pop((bot, chat), None)
             os.remove(f)
