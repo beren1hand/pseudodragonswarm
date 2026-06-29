@@ -109,7 +109,7 @@ def main():
             pass
 
     log("pds-telegram start; enabled=%s" % enabled_bots())
-    offsets, tokens = {}, {}
+    offsets, tokens, pending = {}, {}, {}
     while True:
         for bot in enabled_bots():
             tok = tokens.get(bot) or token_for(bot, prefix)
@@ -148,7 +148,15 @@ def main():
                         frm = thread if roster else "telegram"
                         write_inbox(swarm, bot, text,
                                     "cli:tg-%s-%s-%d" % (bot, chat, int(time.time())), thread, frm)
+                        pending[(bot, chat_s)] = time.time()   # show "typing…" until the reply ships
                     log("in  %s <- %s [%s]: %.50s" % (bot, chat, locals().get("thread", "-"), text))
+        # keep a "typing…" bubble alive for chats whose reply is still cooking (Telegram's
+        # chat action lasts ~5s; we re-send every loop, and give up after 3 min)
+        for (b, c), t0 in list(pending.items()):
+            if time.time() - t0 > 180:
+                pending.pop((b, c), None); continue
+            if tokens.get(b):
+                api(tokens[b], "sendChatAction", chat_id=c, action="typing")
         # outgoing: replies the bots spooled for Telegram
         for f in sorted(glob.glob(os.path.join(resp, "tg-*.reply"))):
             base = os.path.basename(f)[:-6][3:]      # strip ".reply" then "tg-"
@@ -160,6 +168,7 @@ def main():
             if tok:
                 api(tok, "sendMessage", chat_id=chat, text=open(f).read()[:4000])
                 log("out %s -> %s" % (bot, chat))
+            pending.pop((bot, chat), None)
             os.remove(f)
         time.sleep(2)
 
