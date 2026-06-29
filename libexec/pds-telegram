@@ -62,15 +62,35 @@ def enabled_bots():
     return [l.strip() for l in open(TG_LIST) if l.strip() and not l.startswith("#")]
 
 
-def write_inbox(swarm, bot, body, reply_to):
+def load_roster(swarm, bot):
+    """Per-bot Telegram roster: brains/<bot>/telegram-roster.conf, lines '<chat_id> <name>'
+    ('#' comments). Returns {chat_id_str: name}. When non-empty it is also an ALLOWLIST —
+    only listed chats are accepted, and each gets its own named session thread. Absent/empty
+    -> {} (no allowlist; every chat still gets its own 'tg-<chat>' thread). Read fresh each
+    message so a member can be added live, no bridge restart."""
+    roster = {}
+    try:
+        for line in open(os.path.join(swarm, "brains", bot, "telegram-roster.conf")):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split(None, 1)
+            if len(parts) == 2:
+                roster[parts[0]] = parts[1].strip()
+    except OSError:
+        pass
+    return roster
+
+
+def write_inbox(swarm, bot, body, reply_to, thread=""):
     dest = os.path.join(swarm, "brains", bot, "inbox")
     if not os.path.isdir(dest):
         return
     fn = "%d-%s__from-telegram.msg" % (int(time.time()), secrets.token_hex(3))
     tmp = os.path.join(dest, "." + fn)
     with open(tmp, "w") as f:
-        f.write("from: telegram\nto: %s\nsubject: telegram\nthread: \nreply_to: %s\ndate: %s\n---\n%s\n"
-                % (bot, reply_to, now(), body))
+        f.write("from: telegram\nto: %s\nsubject: telegram\nthread: %s\nreply_to: %s\ndate: %s\n---\n%s\n"
+                % (bot, thread, reply_to, now(), body))
     os.replace(tmp, os.path.join(dest, fn))
 
 
@@ -110,8 +130,22 @@ def main():
                             [prefix + "/libexec/pds-council", "--telegram", str(c)],
                             input=t, text=True, env={**os.environ, "TG_TOKEN": k}, timeout=900)).start()
                     else:
-                        write_inbox(swarm, bot, text, "cli:tg-%s-%s-%d" % (bot, chat, int(time.time())))
-                    log("in  %s <- %s: %.50s" % (bot, chat, text))
+                        # Per-member session: a roster maps chat_id -> a named thread (and
+                        # acts as an allowlist); otherwise each chat gets its own tg-<chat>
+                        # thread. The bot keys one resumable session per thread, so members
+                        # stay isolated while sharing the bot's tools + brain.
+                        roster = load_roster(swarm, bot)
+                        chat_s = str(chat)
+                        if roster:
+                            thread = roster.get(chat_s)
+                            if not thread:
+                                log("drop %s <- %s (not in roster): %.40s" % (bot, chat_s, text))
+                                continue
+                        else:
+                            thread = "tg-%s" % chat_s
+                        write_inbox(swarm, bot, text,
+                                    "cli:tg-%s-%s-%d" % (bot, chat, int(time.time())), thread)
+                    log("in  %s <- %s [%s]: %.50s" % (bot, chat, locals().get("thread", "-"), text))
         # outgoing: replies the bots spooled for Telegram
         for f in sorted(glob.glob(os.path.join(resp, "tg-*.reply"))):
             base = os.path.basename(f)[:-6][3:]      # strip ".reply" then "tg-"
