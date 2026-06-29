@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""pds-kitchen-mcp — Poppins's kitchen camera (a FastMCP server).
+
+The `cameras` service (Docker, http://localhost:8787) exposes named kitchen REGIONS, each with
+a crop + a 'watch_for' note (sink should be empty, main_counter clear, etc.). This tool fetches a
+fresh snapshot of every region to a file and hands Poppins the paths + notes; she opens each image
+with her own (multimodal) eyes and judges it. No separate vision API or key — she sees them herself.
+
+Env:
+  PDS_CAMERAS_URL     base url of the cameras service (default http://localhost:8787)
+  PDS_KITCHEN_CAMERA  camera name (default 'kitchen')
+
+Self-test (fetch + report, no MCP):  pds-kitchen-mcp selftest
+"""
+import json
+import os
+import sys
+import urllib.request
+
+CAMERAS = os.environ.get("PDS_CAMERAS_URL", "http://localhost:8787")
+CAMERA = os.environ.get("PDS_KITCHEN_CAMERA", "kitchen")
+SNAPDIR = os.path.join(os.environ.get("HOME", "/tmp"), ".kitchen")
+
+# Who handles what (so Poppins addresses the right child) — matches the chore assignments.
+ADDRESSEES = ("pots & pans -> Polly; dishes (plates, bowls, mugs, glasses, cutlery) -> Nick; "
+              "general clutter, food, or packaging -> whoever's about")
+
+
+def _regions():
+    with urllib.request.urlopen("%s/cameras/%s/regions" % (CAMERAS, CAMERA), timeout=10) as r:
+        return json.loads(r.read()).get("regions", {})
+
+
+def _snapshot(region):
+    url = "%s/cameras/%s/snapshot?region=%s" % (CAMERAS, CAMERA, region)
+    with urllib.request.urlopen(url, timeout=30) as r:
+        return r.read()
+
+
+def t_check_kitchen():
+    try:
+        regions = _regions()
+    except Exception as e:
+        return ("I couldn't reach the kitchen camera just now (%s). If it keeps up, best tell "
+                "Steve so arges can have a look." % e)
+    if not regions:
+        return "The kitchen camera is up but has no regions configured."
+    os.makedirs(SNAPDIR, exist_ok=True)
+    out = [
+        "Kitchen camera — I've pulled a fresh snapshot of each region. Open EACH image below with "
+        "the Read tool and actually look at it, then judge it against its note. Only flag a real "
+        "mess (several dirty items, anything in the sink, food or packaging out of place) — never "
+        "a single clean item drying. Who to address: " + ADDRESSEES + ".",
+        "",
+    ]
+    ok = 0
+    for region, meta in regions.items():
+        path = os.path.join(SNAPDIR, region + ".jpg")
+        try:
+            with open(path, "wb") as f:
+                f.write(_snapshot(region))
+            ok += 1
+            out.append("- %s — %s" % (region, meta.get("watch_for", "")))
+            out.append("  image: %s" % path)
+        except Exception as e:
+            out.append("- %s — (couldn't get this snapshot: %s)" % (region, e))
+    if ok == 0:
+        return "The kitchen camera answered, but I couldn't fetch any snapshots just now."
+    out += ["", "Once you've looked, give a short, warm summary of how the kitchen is doing. If "
+            "something needs attention, say who and what — gently, one or two sentences."]
+    return "\n".join(out)
+
+
+def _register(mcp):
+    @mcp.tool()
+    def check_kitchen() -> str:
+        """Look at the kitchen. Fetches a fresh snapshot of each camera region and returns their
+        image paths + what to watch for; THEN open each image with Read and report how the kitchen
+        is doing (and who, if anyone, should tidy). Use whenever someone asks about the kitchen."""
+        return t_check_kitchen()
+
+    @mcp.tool()
+    def kitchen_regions() -> str:
+        """List the kitchen camera's named regions and what each should look like (no snapshots)."""
+        try:
+            regions = _regions()
+        except Exception as e:
+            return "Couldn't reach the kitchen camera (%s)." % e
+        return "\n".join("- %s: %s" % (r, m.get("watch_for", "")) for r, m in regions.items()) or "No regions."
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "selftest":
+        print(t_check_kitchen())
+    else:
+        from mcp.server.fastmcp import FastMCP
+        mcp = FastMCP("pds-kitchen")
+        _register(mcp)
+        mcp.run()
