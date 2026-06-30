@@ -108,6 +108,31 @@ def write_inbox(swarm, bot, body, reply_to, thread="", frm="telegram"):
     os.replace(tmp, os.path.join(dest, fn))
 
 
+def tg_download_photo(token, msg, dest_dir):
+    """Download a Telegram photo (the largest size) into dest_dir; return the saved path or None.
+    The bot then opens it with the Read tool — same as the kitchen camera. Runs as root (bridge)."""
+    photos = msg.get("photo") or []
+    if not photos:
+        return None
+    info = api(token, "getFile", file_id=photos[-1].get("file_id"))
+    fp = (info.get("result") or {}).get("file_path") if info.get("ok") else None
+    if not fp:
+        return None
+    try:
+        os.makedirs(dest_dir, exist_ok=True)
+        os.chmod(dest_dir, 0o755)                          # so the bot user can traverse + read
+        ext = os.path.splitext(fp)[1] or ".jpg"
+        path = os.path.join(dest_dir, "%d-%s%s" % (int(time.time()), secrets.token_hex(3), ext))
+        with urllib.request.urlopen("https://api.telegram.org/file/bot%s/%s" % (token, fp), timeout=40) as resp:
+            data = resp.read()
+        with open(path, "wb") as f:
+            f.write(data)
+        os.chmod(path, 0o644)
+        return path
+    except Exception:
+        return None
+
+
 def main():
     conf = load_conf()
     swarm, prefix = conf["SWARM_ROOT"], conf["PDS_PREFIX"]
@@ -137,33 +162,42 @@ def main():
                 offsets[bot] = upd["update_id"] + 1
                 msg = upd.get("message") or {}
                 chat = (msg.get("chat") or {}).get("id")
+                if not chat:
+                    continue
                 text = msg.get("text")
-                if chat and text:
-                    if bot == "council":          # one front door -> moderated multi-philosopher dialogue
+                if bot == "council":              # one text-only front door -> moderated dialogue
+                    if text:
                         threading.Thread(target=lambda c=chat, t=text, k=tok: subprocess.run(
                             [prefix + "/libexec/pds-council", "--telegram", str(c)],
                             input=t, text=True, env={**os.environ, "TG_TOKEN": k}, timeout=900)).start()
-                    else:
-                        # Per-member session: a roster maps chat_id -> a named thread (and
-                        # acts as an allowlist); otherwise each chat gets its own tg-<chat>
-                        # thread. The bot keys one resumable session per thread, so members
-                        # stay isolated while sharing the bot's tools + brain.
-                        roster = load_roster(swarm, bot)
-                        chat_s = str(chat)
-                        if roster:
-                            thread = roster.get(chat_s)
-                            if not thread:
-                                log("drop %s <- %s (not in roster): %.40s" % (bot, chat_s, text))
-                                continue
-                        else:
-                            thread = "tg-%s" % chat_s
-                        # When rostered, attribute the message to the person (so the bot's
-                        # prompt reads "Polly wrote: ..." and it knows who it's talking to).
-                        frm = thread if roster else "telegram"
-                        write_inbox(swarm, bot, text,
-                                    "cli:tg-%s-%s-%d" % (bot, chat, int(time.time())), thread, frm)
-                        pending[(bot, chat_s)] = time.time()   # show "typing…" until the reply ships
-                    log("in  %s <- %s [%s]: %.50s" % (bot, chat, locals().get("thread", "-"), text))
+                        log("in  council <- %s: %.50s" % (chat, text))
+                    continue
+                # Accept text and/or a photo. A photo is downloaded to a file the bot can open with
+                # Read (like the kitchen camera); its caption (if any) rides along as text.
+                body = text or msg.get("caption") or ""
+                if msg.get("photo"):
+                    p = tg_download_photo(tok, msg, os.path.join(swarm, "brains", bot, ".incoming"))
+                    if p:
+                        note = "[The sender sent a photo. Open it with the Read tool to see it: %s]" % p
+                        body = (body + "\n\n" + note) if body else note
+                if not body:
+                    continue                      # nothing actionable (sticker, etc.)
+                # Per-member session: a roster maps chat_id -> a named thread (and acts as an
+                # allowlist); otherwise each chat gets its own tg-<chat> thread.
+                roster = load_roster(swarm, bot)
+                chat_s = str(chat)
+                if roster:
+                    thread = roster.get(chat_s)
+                    if not thread:
+                        log("drop %s <- %s (not in roster)" % (bot, chat_s))
+                        continue
+                else:
+                    thread = "tg-%s" % chat_s
+                frm = thread if roster else "telegram"     # attribute to the person when rostered
+                write_inbox(swarm, bot, body,
+                            "cli:tg-%s-%s-%d" % (bot, chat, int(time.time())), thread, frm)
+                pending[(bot, chat_s)] = time.time()       # show "typing…" until the reply ships
+                log("in  %s <- %s [%s]: %.50s" % (bot, chat, thread, body))
         # keep a "typing…" bubble alive for chats whose reply is still cooking (Telegram's
         # chat action lasts ~5s; we re-send every loop, and give up after 3 min)
         for (b, c), t0 in list(pending.items()):
