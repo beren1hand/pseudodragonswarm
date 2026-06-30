@@ -66,13 +66,33 @@ def main():
     con = sqlite3.connect(DB, timeout=15)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA busy_timeout=8000")
-    due = con.execute(
+
+    # CATCH-UP WINDOW: fire anything whose time fell in the last GRACE minutes and hasn't fired
+    # today — so a minute the timer skipped (busy/suspended box) doesn't silently drop a reminder.
+    # Per-day dedup (nudge_log / last_fired) means a window can't double-fire.
+    GRACE = 5
+
+    def _min(hm):
+        try:
+            h, m = hm.split(":"); return int(h) * 60 + int(m)
+        except Exception:
+            return -1
+
+    now_min = _min(override) if override else now.hour * 60 + now.minute
+
+    def _due(at):
+        d = now_min - _min(at)
+        return 0 <= d <= GRACE
+
+    # Daily CHORE nudges: each active person who has chores, at their reminder_time (once/day).
+    people = con.execute(
         "SELECT p.* FROM people p WHERE p.active=1 AND p.chat_id IS NOT NULL AND p.chat_id<>'' "
-        "AND p.reminder_time=? AND EXISTS (SELECT 1 FROM chores c WHERE c.person=p.name AND c.active=1)",
-        (hhmm,)).fetchall()
-    for p in due:
+        "AND EXISTS (SELECT 1 FROM chores c WHERE c.person=p.name AND c.active=1)").fetchall()
+    for p in people:
+        if not _due(p["reminder_time"]):
+            continue
         if dry:
-            print("would nudge %s (chat %s) at %s" % (p["name"], p["chat_id"], hhmm))
+            print("would nudge %s (chat %s) at %s" % (p["name"], p["chat_id"], p["reminder_time"]))
             continue
         try:                                  # claim the slot first: one nudge per person per day
             con.execute("INSERT INTO nudge_log(person, day) VALUES (?,?)", (p["name"], day))
@@ -81,26 +101,30 @@ def main():
             continue                          # already nudged today
         inject_tick(inbox, p["name"], p["chat_id"], now, NUDGE_BODY.format(person=p["name"]))
         con.execute("INSERT INTO log(actor, action, detail) VALUES ('scheduler','nudge',?)",
-                    ("%s @ %s" % (p["name"], hhmm),))
+                    ("%s @ %s" % (p["name"], p["reminder_time"]),))
         con.commit()
 
-    # Reminders (one-off + daily): fire those due now that haven't already fired today.
+    # REMINDERS (one-off + daily): fire those due (within the window) that haven't fired today.
     rems = con.execute(
         "SELECT * FROM reminders WHERE active=1 AND chat_id IS NOT NULL AND chat_id<>'' "
-        "AND at_time=? AND (last_fired IS NULL OR last_fired<>?) "
-        "AND (recurrence='daily' OR on_date=?)", (hhmm, day, day)).fetchall()
+        "AND (last_fired IS NULL OR last_fired<>?) AND (recurrence='daily' OR on_date=?)",
+        (day, day)).fetchall()
     for r in rems:
-        if dry:
-            print("would remind %s (chat %s) at %s: %s" % (r["person"], r["chat_id"], hhmm, r["text"]))
+        if not _due(r["at_time"]):
             continue
-        inject_tick(inbox, r["person"], r["chat_id"], now,
-                    REMINDER_BODY.format(person=r["person"], text=r["text"]), subject="reminder")
+        if dry:
+            print("would remind %s (chat %s) at %s: %s" % (r["person"], r["chat_id"], r["at_time"], r["text"]))
+            continue
+        # claim first (dedup) so a slow inject can't double-fire on the next tick
         if r["recurrence"] == "once":
             con.execute("UPDATE reminders SET last_fired=?, active=0 WHERE id=?", (day, r["id"]))
         else:
             con.execute("UPDATE reminders SET last_fired=? WHERE id=?", (day, r["id"]))
+        con.commit()
+        inject_tick(inbox, r["person"], r["chat_id"], now,
+                    REMINDER_BODY.format(person=r["person"], text=r["text"]), subject="reminder")
         con.execute("INSERT INTO log(actor, action, detail) VALUES ('scheduler','reminder',?)",
-                    ("%s: %s @ %s" % (r["person"], r["text"], hhmm),))
+                    ("%s: %s @ %s" % (r["person"], r["text"], r["at_time"]),))
         con.commit()
     con.close()
 
