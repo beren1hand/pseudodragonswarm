@@ -133,6 +133,12 @@ class Bridge:
         # MODE: 'firey' (full-power async, the default) | 'safe' (leashed round-robin) |
         # 'switching' (mid-relaunch — the firey workers stand down so nothing double-drives a seat).
         self.mode = "firey"
+        # COALESCE buffer: an IRC client splits a long PRIVMSG (~400 chars) into chunks; we merge a
+        # same-sender burst before dispatch so a kickoff's '$N' budget (often in a later chunk) isn't
+        # lost. Commands bypass it. PDS_NEXUS_IRC_COALESCE = debounce seconds.
+        self._inbuf = {}
+        self._inflush = {}
+        self._COALESCE_S = float(os.environ.get("PDS_NEXUS_IRC_COALESCE", "1.3"))
         self.switch_lock = threading.Lock()          # one mode switch at a time
         self.round_lock = threading.Lock()           # one safe-mode round at a time
         self._round_seen = {}                        # per-round read-pointers feeding the leashed prompt
@@ -222,8 +228,37 @@ class Bridge:
                 self.announce("(%s has left the anvil)" % bot)
                 break
 
-    # ---- Steve's input: mode commands, then per-mode dispatch ----
+    # ---- Steve's input: COALESCE split lines, then mode commands + per-mode dispatch ----
     def handle_line(self, sender, text):
+        # An IRC client splits a long line (>~400 chars) into several PRIVMSGs; a kickoff's '$N'
+        # budget often rides in a LATER chunk that arrives after the round already opened (so it's
+        # dropped, and you silently get the default 1 lap). Buffer a same-sender burst and dispatch
+        # it JOINED, so the whole line (incl. '$N') is parsed once. Commands ('!') act immediately,
+        # flushing any pending topic first so order is preserved.
+        if text.lstrip().startswith("!"):
+            self._flush_inbuf(sender)
+            self._handle_one(sender, text)
+            return
+        with self.state:
+            self._inbuf.setdefault(sender, []).append(text)
+            old = self._inflush.get(sender)
+            if old:
+                old.cancel()
+            t = threading.Timer(self._COALESCE_S, self._flush_inbuf, args=(sender,))
+            t.daemon = True
+            self._inflush[sender] = t
+            t.start()
+
+    def _flush_inbuf(self, sender):
+        """Dispatch a coalesced burst from `sender` as one line — on debounce, or before a command.
+        Joins the buffered chunks so a split-off '$N' budget reaches the parser."""
+        with self.state:
+            lines = self._inbuf.pop(sender, [])
+            self._inflush.pop(sender, None)
+        if lines:
+            self._handle_one(sender, " ".join(lines))
+
+    def _handle_one(self, sender, text):
         cmd = text.strip().lower()
         if cmd in ("!seated", "!status"):
             threading.Thread(target=self._status, daemon=True).start()   # per-bot probe shells out -> own thread
