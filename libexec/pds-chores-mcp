@@ -59,6 +59,18 @@ CREATE TABLE IF NOT EXISTS nudge_log (
     at     TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(person, day)
 );
+CREATE TABLE IF NOT EXISTS reminders (
+    id         INTEGER PRIMARY KEY,
+    person     TEXT NOT NULL COLLATE NOCASE,
+    chat_id    TEXT,                                -- resolved at add time, from people
+    text       TEXT NOT NULL,
+    at_time    TEXT NOT NULL,                       -- local HH:MM
+    recurrence TEXT NOT NULL DEFAULT 'once',        -- 'once' | 'daily'
+    on_date    TEXT,                                -- YYYY-MM-DD for 'once'; NULL for 'daily'
+    active     INTEGER NOT NULL DEFAULT 1,
+    last_fired TEXT,                                -- YYYY-MM-DD it last fired (dedupe)
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS log (
     id     INTEGER PRIMARY KEY,
     at     TEXT NOT NULL DEFAULT (datetime('now')),
@@ -248,6 +260,80 @@ def t_add_person(name, chat_id="", reminder_time="16:00"):
     return "Set up %s (reminder at %s)%s." % (name, norm, "" if chat_id else " — add their Telegram chat id so I can reach them")
 
 
+# -------------------------------------------------------------------- reminders
+def _resolve_chat(con, person):
+    r = con.execute("SELECT chat_id FROM people WHERE name=?", (person,)).fetchone()
+    return r["chat_id"] if r else None
+
+
+def _resolve_when(when):
+    """Return (recurrence, on_date). Accepts today/tonight, tomorrow, daily/every day, or YYYY-MM-DD."""
+    w = (when or "today").strip().lower()
+    today = datetime.date.today()
+    if w in ("daily", "everyday", "every day", "each day", "every morning", "every night"):
+        return ("daily", None)
+    if w in ("today", "tonight", ""):
+        return ("once", today.isoformat())
+    if w == "tomorrow":
+        return ("once", (today + datetime.timedelta(days=1)).isoformat())
+    try:
+        return ("once", datetime.date.fromisoformat(w).isoformat())
+    except ValueError:
+        return ("once", today.isoformat())
+
+
+def t_add_reminder(person, text, time, when="today"):
+    norm = _norm_time(time)
+    if not norm:
+        return "I couldn't read '%s' as a time — try '7am', '5pm', or '17:00'." % time
+    recurrence, on_date = _resolve_when(when)
+    con = _db()
+    chat = _resolve_chat(con, person)
+    cur = con.execute(
+        "INSERT INTO reminders(person, chat_id, text, at_time, recurrence, on_date) VALUES (?,?,?,?,?,?)",
+        (person, chat, text, norm, recurrence, on_date))
+    _log(con, "add_reminder", "%s: '%s' @ %s %s" % (person, text, norm, recurrence if recurrence == "daily" else on_date))
+    con.commit(); rid = cur.lastrowid; con.close()
+    sched = "every day at %s" % norm if recurrence == "daily" else "at %s on %s" % (norm, on_date)
+    warn = "" if chat else "  (I don't have a Telegram chat for %s yet, so I can't deliver it until Steve adds their id.)" % person
+    return "Reminder #%d set — I'll remind %s to %s, %s.%s" % (rid, person, text, sched, warn)
+
+
+def t_list_reminders(person=""):
+    con = _db()
+    if person:
+        rows = con.execute("SELECT * FROM reminders WHERE active=1 AND person=? ORDER BY at_time", (person,)).fetchall()
+    else:
+        rows = con.execute("SELECT * FROM reminders WHERE active=1 ORDER BY person, at_time").fetchall()
+    con.close()
+    if not rows:
+        return "No reminders set%s." % ((" for " + person) if person else "")
+    out = ["Reminders:"]
+    for r in rows:
+        sched = "daily" if r["recurrence"] == "daily" else r["on_date"]
+        flag = "" if r["chat_id"] else "  (no Telegram chat — won't deliver)"
+        out.append("  #%d %s — %s at %s (%s)%s" % (r["id"], r["person"], r["text"], r["at_time"], sched, flag))
+    return "\n".join(out)
+
+
+def t_cancel_reminder(which, person=""):
+    con = _db()
+    if str(which).strip().isdigit():
+        row = con.execute("SELECT * FROM reminders WHERE id=? AND active=1", (int(which),)).fetchone()
+    else:
+        q = "SELECT * FROM reminders WHERE active=1 AND text LIKE ?"
+        args = ["%" + str(which) + "%"]
+        if person:
+            q += " AND person=?"; args.append(person)
+        row = con.execute(q + " ORDER BY id LIMIT 1", args).fetchone()
+    if not row:
+        con.close(); return "I couldn't find an active reminder matching '%s'." % which
+    con.execute("UPDATE reminders SET active=0 WHERE id=?", (row["id"],))
+    _log(con, "cancel_reminder", "#%d %s: %s" % (row["id"], row["person"], row["text"]))
+    con.commit(); con.close()
+    return "Cancelled reminder #%d (%s — %s)." % (row["id"], row["person"], row["text"])
+
+
 # --------------------------------------------------------------- MCP wiring
 def _register(mcp):
     @mcp.tool()
@@ -297,6 +383,24 @@ def _register(mcp):
         """Add a family member to the chore schedule (Steve sets this up; chat_id is their Telegram id)."""
         return t_add_person(name, chat_id, reminder_time)
 
+    @mcp.tool()
+    def add_reminder(person: str, text: str, time: str, when: str = "today") -> str:
+        """Schedule a real reminder you'll actually deliver. `text` = what to remind them of
+        ('do your yoga', 'get cat food'); `time` = '7am'/'5pm'/'17:00'; `when` = 'today' (default),
+        'tomorrow', 'daily', or a date 'YYYY-MM-DD'. ALWAYS call this when someone asks to be
+        reminded of something at a time — don't just promise it."""
+        return t_add_reminder(person, text, time, when)
+
+    @mcp.tool()
+    def list_reminders(person: str = "") -> str:
+        """List active reminders (optionally just for one person)."""
+        return t_list_reminders(person)
+
+    @mcp.tool()
+    def cancel_reminder(which: str, person: str = "") -> str:
+        """Cancel a reminder by its number or by part of its text."""
+        return t_cancel_reminder(which, person)
+
 
 def _selftest():
     import tempfile
@@ -316,6 +420,11 @@ def _selftest():
     print(t_set_reminder_time("Nick", "lunchtime"))   # unparseable
     print("\n" + t_all_today())
     print("\n" + t_roster())
+    print("\n" + t_add_reminder("Steve", "do your yoga", "7am", "daily"))
+    print(t_add_reminder("Steve", "get cat food", "5pm", "today"))
+    print(t_add_reminder("Johnny", "walk the dog", "8am", "daily"))   # no chat -> warns
+    print("\n" + t_list_reminders())
+    print("\n" + t_cancel_reminder("cat food"))
 
 
 if __name__ == "__main__":

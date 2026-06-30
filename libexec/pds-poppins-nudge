@@ -31,13 +31,21 @@ NUDGE_BODY = (
 )
 
 
-def inject_tick(inbox, person, chat_id, now):
+REMINDER_BODY = (
+    "[scheduled reminder] It is time to remind {person} of something they asked you to remind "
+    "them about: \"{text}\". Send {person} a warm, brief reminder now — this is you reaching out "
+    "to them, not a reply. A spoonful of sugar, never a scold."
+)
+
+
+def inject_tick(inbox, person, chat_id, now, body, subject="nudge"):
     ts = int(now.timestamp())
-    fn = "%d-%s__from-scheduler.msg" % (ts, secrets.token_hex(3))
-    reply_to = "cli:tg-%s-%s-%d" % (BOT, chat_id, ts)
-    body = NUDGE_BODY.format(person=person)
-    hdr = ("from: scheduler\nto: %s\nsubject: nudge\nthread: %s\nreply_to: %s\ndate: %s\n---\n%s\n"
-           % (BOT, person, reply_to, now.strftime("%Y-%m-%dT%H:%M:%SZ"), body))
+    uid = secrets.token_hex(3)
+    fn = "%d-%s__from-scheduler.msg" % (ts, uid)
+    # uid in the reply id keeps concurrent ticks to one chat from colliding on the .reply file
+    reply_to = "cli:tg-%s-%s-%d%s" % (BOT, chat_id, ts, uid)
+    hdr = ("from: scheduler\nto: %s\nsubject: %s\nthread: %s\nreply_to: %s\ndate: %s\n---\n%s\n"
+           % (BOT, subject, person, reply_to, now.strftime("%Y-%m-%dT%H:%M:%SZ"), body))
     tmp = os.path.join(inbox, "." + fn)
     with open(tmp, "w") as f:
         f.write(hdr)
@@ -71,9 +79,28 @@ def main():
             con.commit()
         except sqlite3.IntegrityError:
             continue                          # already nudged today
-        inject_tick(inbox, p["name"], p["chat_id"], now)
+        inject_tick(inbox, p["name"], p["chat_id"], now, NUDGE_BODY.format(person=p["name"]))
         con.execute("INSERT INTO log(actor, action, detail) VALUES ('scheduler','nudge',?)",
                     ("%s @ %s" % (p["name"], hhmm),))
+        con.commit()
+
+    # Reminders (one-off + daily): fire those due now that haven't already fired today.
+    rems = con.execute(
+        "SELECT * FROM reminders WHERE active=1 AND chat_id IS NOT NULL AND chat_id<>'' "
+        "AND at_time=? AND (last_fired IS NULL OR last_fired<>?) "
+        "AND (recurrence='daily' OR on_date=?)", (hhmm, day, day)).fetchall()
+    for r in rems:
+        if dry:
+            print("would remind %s (chat %s) at %s: %s" % (r["person"], r["chat_id"], hhmm, r["text"]))
+            continue
+        inject_tick(inbox, r["person"], r["chat_id"], now,
+                    REMINDER_BODY.format(person=r["person"], text=r["text"]), subject="reminder")
+        if r["recurrence"] == "once":
+            con.execute("UPDATE reminders SET last_fired=?, active=0 WHERE id=?", (day, r["id"]))
+        else:
+            con.execute("UPDATE reminders SET last_fired=? WHERE id=?", (day, r["id"]))
+        con.execute("INSERT INTO log(actor, action, detail) VALUES ('scheduler','reminder',?)",
+                    ("%s: %s @ %s" % (r["person"], r["text"], hhmm),))
         con.commit()
     con.close()
 
