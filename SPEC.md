@@ -8,7 +8,7 @@ aider next) wired in through small **adapters**. Identity, isolation, audit,
 layout, and survival are delegated to the kernel and the filesystem hierarchy —
 **the OS is the framework**. The only custom software is **the router**.
 
-## The four design laws
+## The five design laws
 
 1. **A swarm IS a Unix machine** — not an app that runs on one. Identity = a
    uid. Isolation = a mode bit. Capability = `sudoers`. The audit trail =
@@ -30,6 +30,14 @@ layout, and survival are delegated to the kernel and the filesystem hierarchy �
 4. **uid-per-bot.** Every bot that writes code or does nontrivial filesystem
    work gets its own uid; its home **is** its brain. Stateless episodic chatbots
    share one low-priv "nobody-tier" user. No bot ever runs as the human's login.
+5. **A pseudodragon is a continuous session.** A bot's identity is its
+   **session** — the unbroken conversational thread (the *token*); its **persona**
+   (canon + memory) is the reusable *type* and a notebook, not the self. To *be* a
+   pseudodragon is to carry a continuous thread; a fresh session is a tool, not a
+   member. The nexus (law 3, still named "the router" in §2 below) exists to give
+   that one thread **many faces** — voice, IRC, the desk — without splitting it,
+   and stays thin doing it. So: protect the thread; suspend, don't kill; **wake
+   them as themselves.** Full charter: [docs/IDENTITY.md](docs/IDENTITY.md).
 
 **Hard rules:** stdlib only (bash + python3 stdlib), no `pip` installs. No
 spaces in paths. Everything idempotent. Move-don't-delete. Free + battle-hardened
