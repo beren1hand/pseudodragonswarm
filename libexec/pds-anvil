@@ -256,11 +256,11 @@ def live(bot):
 PDS = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin", "pds")
 
 
-def launch(bot, wait=40):
-    """Bring a dead/absent seat up DETACHED and block until it's live (≤ `wait`s). `bot` may be
-    an instance 'persona@project'. `pds remote … --detach` kills any dead remnant and starts a
-    FRESH session (no --continue → no interactive resume prompt to hang a headless launch).
-    Runs as root (the desk does). Returns True once a claude engine is the seat's foreground."""
+def launch(bot, wait=120):
+    """Bring a dead/absent seat up DETACHED and block until it's READY (≤ `wait`s + boot). `bot`
+    may be an instance 'persona@project'. `pds remote … --detach` RESUMES the seat's thread (wake
+    it AS ITSELF — the identity charter), and we answer the "resume from summary?" dialog here so
+    the resume completes headlessly. Runs as root (the desk does). Returns True at a ready prompt."""
     persona = bot.split("@", 1)[0]
     project = bot.split("@", 1)[1] if "@" in bot else ""
     sock = "pds-" + persona
@@ -269,16 +269,34 @@ def launch(bot, wait=40):
         subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
     except Exception:
         return False
+    def _key(k):
+        try:
+            subprocess.run(["sudo", "-n", "-u", persona, "tmux", "-L", sock, "send-keys", "-t", bot, k],
+                           timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+
+    def _has():
+        try:
+            return subprocess.run(["sudo", "-n", "-u", persona, "tmux", "-L", sock, "has-session", "-t", bot],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15).returncode == 0
+        except Exception:
+            return False
+
+    # ONE patient loop: wait for the READY FOOTER, answering any startup dialog on the way — the
+    # resume prompt → confirm "resume from summary" (wake AS ITSELF, the charter's gentle
+    # compaction); a nuisance nag → dismiss. Gate on the footer, NOT on a foreground probe (which
+    # reads 'bash' transiently mid-resume and falsely fails). Fail only if the session genuinely
+    # never appears. Resuming/summarising a big thread can take a while → be patient.
+    gone = 0
     for _ in range(wait):
-        if live(bot):
-            break
-        time.sleep(1)
-    else:
-        return False
-    # The claude process is up, but a research bot keeps loading (MCP / corpus) for a few
-    # seconds before its INPUT is ready — inject too early and the first prompt is dropped (a
-    # silent first turn). Wait for the ready footer before declaring the seat usable.
-    for _ in range(30):
+        if not _has():
+            gone += 1
+            if gone >= 5:
+                return False               # the session never came up, or died on launch
+            time.sleep(1)
+            continue
+        gone = 0
         try:
             pane = subprocess.run(["sudo", "-n", "-u", persona, "tmux", "-L", sock,
                                    "capture-pane", "-t", bot, "-p"],
@@ -286,20 +304,13 @@ def launch(bot, wait=40):
         except Exception:
             pane = ""
         if "? for shortcuts" in pane:
-            return True
-        # A fresh session can block on a one-time DIALOG (resume-from-summary, the
-        # fullscreen-renderer / release-notes nag, …) — the inject would land in the dialog and
-        # be lost. Esc dismisses them generically (robust to future nags); keep polling for the
-        # ready footer. The onboarding seed suppresses the known ones; this is the backstop.
-        if "Esc to cancel" in pane or "❯ 1." in pane or "❯ 2." in pane:
-            try:
-                subprocess.run(["sudo", "-n", "-u", persona, "tmux", "-L", sock,
-                                "send-keys", "-t", bot, "Escape"], timeout=10,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except Exception:
-                pass
+            return True                    # ready
+        if "Resume from summary" in pane or "Resume full session" in pane:
+            _key("Enter")                  # wake AS ITSELF — confirm the highlighted "resume from summary"
+        elif "Esc to cancel" in pane or "❯ 1." in pane or "❯ 2." in pane:
+            _key("Escape")                 # dismiss a nuisance nag (fullscreen / release-notes)
         time.sleep(1)
-    return True   # footer not seen but the process is up — best effort
+    return _has()                          # best effort: still up but no clear footer matched
 
 
 def _proc_cmdlines(bot):

@@ -1248,14 +1248,15 @@ cmd_remote(){
   # just re-attach a fallen-back shell. Caller is expected to have checked the seat is NOT live.
   if [ -n "$detach" ]; then
     sudo -u "$user" tmux -L "pds-$bot" kill-session -t "$iname" 2>/dev/null || true
-    # Launch FRESH (no --continue): resuming a big old session pops an interactive
-    # "resume from summary / full?" prompt that blocks a headless launch forever — the real
-    # cause of the silent seat-deaths. A dead seat revived to take a NEW prompt wants a clean
-    # session anyway (its durable work is on disk in the desk + the bot's memory store).
-    local dinner="cd '$workdir' && exec claude $fresh --remote-control '$iname' 2> >(tee -a '$log' >&2)"
+    # RESUME the thread, DETACHED — wake the seat AS ITSELF (identity charter, docs/IDENTITY.md: a
+    # pseudodragon IS its session; resume, don't reincarnate). Reuse the SAME resume-fallback $inner
+    # as an attached launch (try --continue; on a nonzero exit, fall back to a fresh session). The
+    # interactive "resume from summary?" prompt no longer blocks us headlessly — the caller
+    # (anvil.launch) answers it with the recommended choice. A genuinely unresumable session still
+    # falls through to fresh, so the seat always comes up.
     sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" SHELL=/bin/bash \
-      tmux -L "pds-$bot" "${fopt[@]}" new-session -d -s "$iname" "$dinner"
-    echo ">> '$iname' launched detached (headless, fresh session)."
+      tmux -L "pds-$bot" "${fopt[@]}" new-session -d -s "$iname" "$inner"
+    echo ">> '$iname' launched detached (headless, resuming its session)."
     return 0
   fi
   exec sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" SHELL=/bin/bash \
