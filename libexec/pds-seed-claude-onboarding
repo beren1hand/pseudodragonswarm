@@ -15,7 +15,22 @@ keys) and writes atomically.
 """
 import json
 import os
+import re
+import subprocess
 import sys
+
+
+def _claude_version():
+    """The installed claude's version string (e.g. '2.1.177'), or None. Used to mark the
+    release notes as already-seen so a fresh session doesn't stall on the 'new feature?'
+    announcement dialog (e.g. the fullscreen-renderer prompt) — fatal for a headless launch."""
+    try:
+        out = subprocess.run(["claude", "--version"], capture_output=True, text=True, timeout=10).stdout
+        m = re.search(r"\d+\.\d+\.\d+", out or "")
+        return m.group(0) if m else None
+    except Exception:
+        return None
+
 
 PROJECT_TRUST_KEYS = (
     "hasTrustDialogAccepted",
@@ -35,6 +50,14 @@ def seed(config_path, brains):
     # bypass-mode consent so the headless/remote-control session doesn't stall on the dialog.
     d.setdefault("bypassPermissionsModeAccepted", True)
     d.setdefault("theme", "dark")                # only if the user hasn't picked one
+    # Mark release notes / notifications as seen so a fresh session boots straight to a ready
+    # prompt instead of an interactive 'try the new …?' dialog (re-set each launch to the CURRENT
+    # version, so a claude upgrade doesn't re-pop it). Best-effort — the launcher Esc-dismisses
+    # any dialog that slips through.
+    d.setdefault("seenNotifications", {})
+    ver = _claude_version()
+    if ver:
+        d["lastReleaseNotesSeen"] = ver
     projects = d.setdefault("projects", {})
     for brain in brains:
         entry = projects.setdefault(brain, {})
