@@ -685,20 +685,17 @@ class Bridge:
             self._want_topic = "🔥 FIREY · full power, async — @bot <task>, you dispatch each ($N→!safe) · " + lanes
 
     def _worker_prompt(self, bot, delta):
-        """WORKER-tier dispatch prompt: a non-sysadmin bot working a project in this room. NO 'full
-        power' framing — the bot's OWN settings.json caps it (research tools + markdown notes only, no
-        shell/code). Steve dispatches; bots work in PARALLEL; each reports and ends with {OVER}."""
-        others = [m for m in self.seats if m != bot]
-        proj = (" on the %s project" % PROJECT) if PROJECT else ""
-        head = ("[You (%s) are working%s in %s with %s and Steve. Steve dispatches each task; you and the "
-                "others work in PARALLEL. Use YOUR tools (your research MCP + web search) for your part — "
-                "you have NO shell and can only write markdown notes, so RESEARCH and REPORT, don't try to "
-                "run or build anything. Read everything in the thread since you last responded, act on/answer "
-                "it, then report what you found and end with {OVER} ({OVER_AND_OUT} when fully done)."
-                % (bot, proj, self.chan, ", ".join(others) or "(no one else)"))
-        head += "]"
-        body = "\n".join(delta) if delta else "(nothing new — Steve addressed you; go ahead.)"
-        return head + "\n" + body
+        """WORKER-tier dispatch — kept THIN. The nexus's framing is a token tax paid EVERY turn
+        (identity charter, docs/IDENTITY.md: keep the nexus thin; lean on intelligence, not
+        prompting). The bot already knows its role from its persona and its OWN resumed thread, and
+        its settings.json already caps it to research tools + markdown notes — so we don't re-lecture
+        that each turn. The minimum that does the job: whose turn, what's new, and the {OVER}
+        terminator the desk must parse."""
+        body = "\n".join(delta) if delta else "(Steve addressed you; go ahead.)"
+        return ("[%s — your turn in %s (a parallel work room; Steve dispatches). New since you last "
+                "spoke:]\n%s\n[do your part with your tools + notes, then end with {OVER} "
+                "({OVER_AND_OUT} when fully done).]"
+                % (bot, self.chan, body))
 
     def _channel_privmsg(self, line):
         """(sender, message) iff `line` is a PRIVMSG to OUR channel, else None. TOKENIZED, not a
