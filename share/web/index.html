@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>nexus · reader</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">nexus <span class="dim">· reader</span></div>
+    <select id="thread" title="thread"></select>
+    <label class="follow"><input type="checkbox" id="follow" checked> follow</label>
+    <span id="status" class="dim"></span>
+  </header>
+  <main id="log" aria-live="polite"></main>
+  <script src="/marked.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

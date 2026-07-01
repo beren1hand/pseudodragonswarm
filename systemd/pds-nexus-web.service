@@ -1,0 +1,24 @@
+[Unit]
+Description=pseudodragon nexus — web reader (pretty, markdown-rendered view of the thread logs)
+Documentation=man:pds-nexus-web
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Steve's own user: broadest read of the group-readable thread logs, and it's his reader.
+User=beren1hand
+Group=pseudodragonswarm
+Environment=PDS_NEXUS_WEB_HOST=127.0.0.1
+Environment=PDS_NEXUS_WEB_PORT=8790
+ExecStart=/opt/pseudodragonswarm/libexec/pds-nexus-web
+Restart=always
+RestartSec=5
+# Read-only reader: it only opens files under the swarm root for reading.
+ProtectSystem=strict
+ReadOnlyPaths=/var/lib/pseudodragonswarm
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

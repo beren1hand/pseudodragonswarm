@@ -1,0 +1,99 @@
+:root {
+  --bg: #14161a;
+  --panel: #1b1e24;
+  --panel-2: #21252c;
+  --ink: #e6e8ec;
+  --dim: #8a91a0;
+  --line: #2a2f38;
+  --accent: #7aa2f7;
+  --tag: #e0af68;
+  --sys: #6b7280;
+  --code-bg: #0f1115;
+  --max: 900px;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.6 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  display: flex;
+  flex-direction: column;
+}
+header {
+  display: flex; align-items: center; gap: 14px;
+  padding: 10px 18px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  position: sticky; top: 0; z-index: 5;
+}
+.brand { font-weight: 600; letter-spacing: .2px; }
+.dim { color: var(--dim); font-weight: 400; }
+header select {
+  background: var(--panel-2); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 7px;
+  padding: 4px 8px; font-size: 13px;
+}
+.follow { color: var(--dim); font-size: 13px; display: flex; align-items: center; gap: 5px; cursor: pointer; }
+#status { margin-left: auto; font-size: 12px; }
+
+main {
+  flex: 1; overflow-y: auto;
+  padding: 22px 18px 40vh;
+  width: 100%; max-width: var(--max); margin: 0 auto;
+}
+.msg { margin: 0 0 20px; }
+.msg .who {
+  font-weight: 600; font-size: 13px; margin-bottom: 3px;
+  display: flex; align-items: baseline; gap: 8px;
+}
+.msg .who .idx { color: var(--dim); font-weight: 400; font-size: 11px; }
+.msg .body {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--who, var(--accent));
+  border-radius: 4px 10px 10px 10px;
+  padding: 10px 14px;
+}
+.msg .body > :first-child { margin-top: 0; }
+.msg .body > :last-child { margin-bottom: 0; }
+.msg .body p { margin: .5em 0; }
+.msg .body ul, .msg .body ol { margin: .5em 0; padding-left: 1.4em; }
+.msg .body li { margin: .2em 0; }
+.msg .body h1, .msg .body h2, .msg .body h3 { margin: .7em 0 .3em; line-height: 1.3; }
+.msg .body h1 { font-size: 1.3em; } .msg .body h2 { font-size: 1.15em; } .msg .body h3 { font-size: 1.05em; }
+.msg .body a { color: var(--accent); }
+.msg .body code {
+  background: var(--code-bg); border: 1px solid var(--line);
+  border-radius: 4px; padding: .1em .35em; font-size: .88em;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+.msg .body pre {
+  background: var(--code-bg); border: 1px solid var(--line);
+  border-radius: 8px; padding: 12px 14px; overflow-x: auto;
+}
+.msg .body pre code { background: none; border: 0; padding: 0; }
+.msg .body blockquote {
+  margin: .5em 0; padding: .1em 1em; color: var(--dim);
+  border-left: 3px solid var(--line);
+}
+.msg .body table { border-collapse: collapse; margin: .5em 0; }
+.msg .body th, .msg .body td { border: 1px solid var(--line); padding: 4px 9px; }
+
+/* Steve's dispatch tag */
+.tag {
+  margin: 26px 0 20px; padding: 8px 14px;
+  border: 1px dashed var(--tag); border-radius: 8px;
+  color: var(--tag); background: rgba(224,175,104,.06);
+  font-size: 14px;
+}
+.tag .to { font-weight: 600; }
+.tag .task { color: var(--ink); }
+
+/* router narration / seeds */
+.system {
+  text-align: center; color: var(--sys); font-size: 12px;
+  margin: 16px 0; letter-spacing: .3px;
+}
+.system::before, .system::after { content: "·"; margin: 0 8px; opacity: .5; }
