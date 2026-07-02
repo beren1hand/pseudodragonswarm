@@ -12,6 +12,7 @@ runs as `scotty` (no sudo, contained), a buggy or hostile check can only ever go
 """
 import json
 import os
+import secrets
 import subprocess
 import time
 
@@ -21,6 +22,10 @@ CHECKS_DIR = os.path.join(SDIR, "checks")
 TSV = os.path.join(SDIR, "checks.tsv")
 OUT = os.path.join(SDIR, "report.json")
 VERDICT = {0: "ok", 1: "degraded", 2: "down"}
+# Scotty's own brain (for injecting alert ticks) + who to alert (his telegram roster).
+BRAIN = os.path.join(ROOT, "brains", "engineering", "scotty_engineering")
+ROSTER = os.path.join(BRAIN, "telegram-roster.conf")
+PROBLEM = ("down", "degraded")
 
 
 def queue():
@@ -50,6 +55,70 @@ def run_check(cid):
         return {"status": "down", "evidence": "check error: %s" % e, "code": 1}
 
 
+def _roster():
+    """[(chat_id, name)] Scotty may alert — his telegram roster (Arges-staged, Steve-only)."""
+    out = []
+    try:
+        with open(ROSTER) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split(None, 1)
+                if len(parts) == 2 and parts[0].isdigit():
+                    out.append((parts[0], parts[1].strip()))
+    except OSError:
+        pass
+    return out
+
+
+def _transitions(old_checks, new_checks):
+    """Checks whose status CHANGED since the last sweep (ignore unknowns) -> alert-worthy events."""
+    prev = {c["id"]: c["status"] for c in old_checks}
+    out = []
+    for c in new_checks:
+        p, n = prev.get(c["id"]), c["status"]
+        if p is None or p == n or "unknown" in (p, n):
+            continue
+        out.append({"title": c["title"], "prev": p, "new": n, "evidence": c.get("evidence", "")})
+    return out
+
+
+def _inject_alert(transitions):
+    """Drop a tick in Scotty's inbox so his poller composes + pushes a Telegram alert (via the
+    bridge). Reuses Arges's proactive path: reply_to `cli:tg-scotty-<chat>-<uid>` is what delivers;
+    `thread` must match the roster name so alert + reply share one session."""
+    if not transitions:
+        return
+    inbox = os.path.join(BRAIN, "inbox")
+    roster = _roster()
+    if not os.path.isdir(inbox) or not roster:
+        return
+    problems = [t for t in transitions if t["new"] in PROBLEM]
+    recovered = [t for t in transitions if t["new"] == "ok"]
+    lines = ["PROBLEM   %(title)s: %(prev)s -> %(new)s  (%(evidence)s)" % t for t in problems]
+    lines += ["RECOVERED %(title)s: %(prev)s -> %(new)s  (%(evidence)s)" % t for t in recovered]
+    summary = "\n".join(lines)
+    for chat_id, name in roster:
+        ts, uid = int(time.time()), secrets.token_hex(3)
+        reply_to = "cli:tg-scotty-%s-%d%s" % (chat_id, ts, uid)
+        body = (
+            "[health change] Your sweep just detected a state change:\n%s\n\n"
+            "Send %s a short, plain alert about this — what changed and whether it needs a wrench "
+            "(or a brief 'all clear' for a recovery). This is you reaching out, not a reply; keep it "
+            "to a sentence or two, ye can say more if they ask." % (summary, name)
+        )
+        hdr = ("from: scotty-sweep\nto: scotty\nsubject: health alert\nthread: %s\nreply_to: %s\n"
+               "date: %s\n---\n%s\n"
+               % (name, reply_to, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), body))
+        fn = "%d-%s__from-scotty-sweep.msg" % (ts, uid)
+        tmp = os.path.join(inbox, "." + fn)
+        with open(tmp, "w") as f:
+            f.write(hdr)
+        os.chmod(tmp, 0o644)                          # the poller must read it
+        os.replace(tmp, os.path.join(inbox, fn))
+
+
 def main():
     checks = []
     for cid, title in queue():
@@ -69,10 +138,11 @@ def main():
     checks.sort(key=lambda c: (rank.get(c["status"], 2), c["title"].lower()))
 
     # preserve Scotty's daily narrative across sweeps (he writes it; the sweep must not clobber it)
-    narrative, narrated = "", 0
+    # AND capture the previous statuses so we can alert on state CHANGES.
+    narrative, narrated, old_checks = "", 0, []
     try:
         prev = json.load(open(OUT))
-        narrative, narrated = prev.get("narrative", ""), prev.get("narrated", 0)
+        narrative, narrated, old_checks = prev.get("narrative", ""), prev.get("narrated", 0), prev.get("checks", [])
     except Exception:
         pass
 
@@ -82,6 +152,10 @@ def main():
     with open(tmp, "w") as f:
         json.dump(payload, f, indent=2)
     os.replace(tmp, OUT)
+
+    # Alert only on a CHANGE (a fresh problem, or a recovery) — never nag while it's still broken.
+    # First sweep ever (no old_checks) is a silent baseline.
+    _inject_alert(_transitions(old_checks, checks))
     print("scotty-sweep: overall=%s (%d checks)" % (overall, len(checks)))
 
 
