@@ -23,6 +23,7 @@ import re
 import secrets
 import sqlite3
 import sys
+import time
 
 os.umask(0o002)   # WAL/SHM files stay group-writable (multi-bot, same `inv` group)
 
@@ -36,6 +37,7 @@ CREATE TABLE IF NOT EXISTS people (
     name          TEXT PRIMARY KEY COLLATE NOCASE,
     chat_id       TEXT,
     reminder_time TEXT NOT NULL DEFAULT '16:00',     -- local HH:MM, 24h
+    role          TEXT NOT NULL DEFAULT 'child',      -- 'child' | 'parent' (for "the kids"/"everyone")
     active        INTEGER NOT NULL DEFAULT 1,
     updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -74,6 +76,19 @@ CREATE TABLE IF NOT EXISTS reminders (
     last_fired TEXT,                                -- YYYY-MM-DD it last fired (dedupe)
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS tasks (
+    id           INTEGER PRIMARY KEY,
+    assignee     TEXT NOT NULL COLLATE NOCASE,
+    chat_id      TEXT,                              -- assignee's chat, resolved at add
+    text         TEXT NOT NULL,
+    requested_by TEXT,                              -- who asked (for report-back)
+    by_chat      TEXT,                              -- requester's chat, for the "it's done" note
+    status       TEXT NOT NULL DEFAULT 'open',      -- 'open' | 'done' | 'cancelled'
+    nudges       INTEGER NOT NULL DEFAULT 0,        -- times chased
+    next_nudge   TEXT,                              -- 'YYYY-MM-DD HH:MM' local, when to chase next
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    done_at      TEXT
+);
 CREATE TABLE IF NOT EXISTS log (
     id     INTEGER PRIMARY KEY,
     at     TEXT NOT NULL DEFAULT (datetime('now')),
@@ -90,6 +105,10 @@ def _db():
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA busy_timeout=8000")
     con.executescript(SCHEMA)
+    # migrate: add people.role to an already-created DB (CREATE IF NOT EXISTS won't)
+    if "role" not in [r[1] for r in con.execute("PRAGMA table_info(people)")]:
+        con.execute("ALTER TABLE people ADD COLUMN role TEXT NOT NULL DEFAULT 'child'")
+        con.commit()
     return con
 
 
@@ -115,6 +134,115 @@ def _norm_time(t):
     if not (0 <= h <= 23 and 0 <= mins <= 59):
         return None
     return "%02d:%02d" % (h, mins)
+
+
+# --- natural-language "when" parsing (Feature 1) -----------------------------
+# Household conventions for vague times. Sensible defaults; tune to taste.
+_NAMED_TIMES = {
+    "midnight": "00:00", "noon": "12:00", "midday": "12:00",
+    "breakfast": "08:00", "morning": "08:00",
+    "lunchtime": "12:00", "lunch": "12:00",
+    "after school": "15:30", "afterschool": "15:30", "afternoon": "15:00",
+    "before dinner": "17:15", "dinnertime": "17:30", "dinner": "17:30",
+    "suppertime": "17:30", "supper": "17:30",
+    "after dinner": "19:00", "evening": "18:30",
+    "tonight": "20:00", "night": "20:00",
+    "bedtime": "20:30", "bed": "20:30",
+}
+
+
+def _rel_minutes(t):
+    """'in 5 minutes' / 'in an hour' / 'in half an hour' / 'in 2 and a half hours' -> minutes, or None."""
+    m = re.search(r"\bin\s+([a-z0-9 ]+?)\s*(hours?|hrs?|minutes?|mins?)\b", t)
+    if not m:
+        return None
+    q, unit = m.group(1).strip(), m.group(2)
+    per = 60 if unit[0] == "h" else 1
+    dig = re.search(r"\d+", q)
+    n = float(dig.group()) if dig else 0.0
+    if "half" in q:
+        n += 0.5
+    elif not dig and re.search(r"\b(a|an)\b", q):
+        n = 1.0
+    return int(round(n * per)) if n > 0 else None
+
+
+def _find_clock(t):
+    """Find a clock time in free text. Returns (h, m, ampm_known) or None."""
+    m = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?\b", t)      # 5pm / 5:45 p.m.
+    if m:
+        h, mn, ap = int(m.group(1)), int(m.group(2) or 0), m.group(3)
+        if ap == "p" and h != 12:
+            h += 12
+        if ap == "a" and h == 12:
+            h = 0
+        return (h, mn, True) if 0 <= h <= 23 and 0 <= mn <= 59 else None
+    m = re.search(r"\b(\d{1,2}):(\d{2})\b", t)                            # 5:45 (ambiguous) / 17:00 (24h)
+    if m:
+        h, mn = int(m.group(1)), int(m.group(2))
+        # h>=12 or 0 reads as an explicit 24h time; 1..11 is am/pm-ambiguous like "5:45"
+        return (h, mn, h == 0 or h >= 12) if 0 <= h <= 23 and 0 <= mn <= 59 else None
+    m = re.search(r"\bat\s+(\d{1,2})\b", t)                               # "at 5" (ambiguous hour)
+    if m:
+        h = int(m.group(1))
+        return (h, 0, False) if 0 <= h <= 23 else None
+    return None
+
+
+def _parse_when(text, now=None):
+    """Natural 'when' -> (at_time 'HH:MM', on_date 'YYYY-MM-DD' or None if daily, recurrence).
+    Handles relative ('in 2 minutes'), named ('tonight','before dinner','after school'),
+    'tomorrow at 5', bare clock times, and daily ('every morning','daily at 7'). None if unparseable."""
+    if now is None:
+        now = datetime.datetime.now()
+    t = " " + (text or "").strip().lower() + " "
+    today = now.date()
+
+    daily = bool(re.search(r"\b(every\s?day|everyday|daily|each day|every morning|"
+                           r"every night|every evening|every afternoon)\b", t))
+    if not daily:
+        rel = _rel_minutes(t)
+        if rel is not None:
+            tgt = now + datetime.timedelta(minutes=rel)
+            return (tgt.strftime("%H:%M"), tgt.strftime("%Y-%m-%d"), "once")
+
+    clock = _find_clock(t)                          # (h, m, known) — a clock time beats a named period
+    if clock:
+        h, mn, known = clock
+    else:
+        named = next((v for k in sorted(_NAMED_TIMES, key=len, reverse=True)
+                      for v in [_NAMED_TIMES[k]] if re.search(r"\b" + re.escape(k) + r"\b", t)), None)
+        if not named:
+            return None
+        h, mn, known = int(named[:2]), int(named[3:]), True
+
+    if daily:
+        return ("%02d:%02d" % (h, mn), None, "daily")
+
+    if re.search(r"\btomorrow\b", t):
+        return ("%02d:%02d" % (h, mn), (today + datetime.timedelta(days=1)).isoformat(), "once")
+
+    explicit_today = bool(re.search(r"\b(today|tonight|this (morning|afternoon|evening|eve))\b", t))
+
+    def at(hh, mm):
+        return now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+
+    if not known and 1 <= h <= 11:                 # ambiguous hour: honour an am/pm hint, else next
+        force_pm = bool(re.search(r"\b(evening|night|tonight|afternoon|noon|this eve)\b", t))
+        force_am = bool(re.search(r"\b(morning|forenoon)\b", t))
+        if force_pm and not force_am:
+            cands = [at(h + 12, mn)]
+        elif force_am and not force_pm:
+            cands = [at(h, mn)]
+        else:
+            cands = sorted([at(h, mn), at(h + 12, mn)])
+        fut = [c for c in cands if c > now]
+        tgt = fut[0] if fut else cands[0] + datetime.timedelta(days=1)
+        return (tgt.strftime("%H:%M"), tgt.date().isoformat(), "once")
+
+    if at(h, mn) <= now and not explicit_today:    # time already past today -> tomorrow
+        return ("%02d:%02d" % (h, mn), (today + datetime.timedelta(days=1)).isoformat(), "once")
+    return ("%02d:%02d" % (h, mn), today.isoformat(), "once")
 
 
 def _resolve_chore(con, person, which):
@@ -249,16 +377,17 @@ def t_set_reminder_time(person, time):
     return "Done — I'll remind %s at %s from now on." % (person, norm)
 
 
-def t_add_person(name, chat_id="", reminder_time="16:00"):
+def t_add_person(name, chat_id="", reminder_time="16:00", role="child"):
     norm = _norm_time(reminder_time) or "16:00"
+    role = "parent" if str(role).strip().lower().startswith("parent") else "child"
     con = _db()
     con.execute(
-        """INSERT INTO people(name, chat_id, reminder_time) VALUES (?,?,?)
+        """INSERT INTO people(name, chat_id, reminder_time, role) VALUES (?,?,?,?)
            ON CONFLICT(name) DO UPDATE SET
              chat_id=COALESCE(NULLIF(excluded.chat_id,''), people.chat_id),
              reminder_time=excluded.reminder_time, active=1, updated_at=datetime('now')""",
-        (name, str(chat_id) or None, norm))
-    _log(con, "add_person", "%s (%s) @ %s" % (name, chat_id or "no-chat", norm))
+        (name, str(chat_id) or None, norm, role))
+    _log(con, "add_person", "%s (%s) @ %s [%s]" % (name, chat_id or "no-chat", norm, role))
     con.commit(); con.close()
     return "Set up %s (reminder at %s)%s." % (name, norm, "" if chat_id else " — add their Telegram chat id so I can reach them")
 
@@ -269,37 +398,77 @@ def _resolve_chat(con, person):
     return r["chat_id"] if r else None
 
 
-def _resolve_when(when):
-    """Return (recurrence, on_date). Accepts today/tonight, tomorrow, daily/every day, or YYYY-MM-DD."""
-    w = (when or "today").strip().lower()
-    today = datetime.date.today()
-    if w in ("daily", "everyday", "every day", "each day", "every morning", "every night"):
-        return ("daily", None)
-    if w in ("today", "tonight", ""):
-        return ("once", today.isoformat())
-    if w == "tomorrow":
-        return ("once", (today + datetime.timedelta(days=1)).isoformat())
+def _resolve_people(con, spec):
+    """Recipient spec -> list of canonical person names. Accepts a name, 'Nick and Polly',
+    'Nick, Polly', 'everyone'/'all'/'the family', 'the kids'/'children', 'the parents'.
+    Unknown names are passed through (so the caller can warn about a missing chat)."""
+    s = (spec or "").strip().lower()
+    allp = con.execute("SELECT name, role FROM people WHERE active=1").fetchall()
+    lut = {r["name"].lower(): r["name"] for r in allp}
+    if s in ("everyone", "everybody", "all", "the family", "family", "the whole family", "the house"):
+        return [r["name"] for r in allp]
+    if s in ("the kids", "kids", "the children", "children", "the little ones"):
+        return [r["name"] for r in allp if r["role"] == "child"]
+    if s in ("the parents", "parents", "steve and ellie", "ellie and steve", "mum and dad", "mom and dad"):
+        return [r["name"] for r in allp if r["role"] == "parent"]
+    out, seen = [], set()
+    for p in re.split(r"\s*(?:,|/|&|\+|\band\b)\s*", spec or "", flags=re.I):
+        p = p.strip()
+        if not p:
+            continue
+        name = lut.get(p.lower(), p)
+        if name.lower() not in seen:
+            seen.add(name.lower()); out.append(name)
+    return out
+
+
+def _spool(kind, chat, body):
+    """Drop an outbound file the telegram bridge delivers. kind='reply' (text) or 'photo'.
+    Filename tg-<bot>-<chat>-<uid>.<kind> ; bridge parses bot+chat from it."""
     try:
-        return ("once", datetime.date.fromisoformat(w).isoformat())
-    except ValueError:
-        return ("once", today.isoformat())
+        os.makedirs(RESPONSES_DIR, exist_ok=True)
+        fn = "tg-%s-%s-%s%d.%s" % (ACTOR, chat, secrets.token_hex(4), int(time.time()), kind)
+        tmp = os.path.join(RESPONSES_DIR, "." + fn)
+        with open(tmp, "w") as f:
+            f.write(body)
+        os.replace(tmp, os.path.join(RESPONSES_DIR, fn))
+        return True
+    except Exception:
+        return False
 
 
-def t_add_reminder(person, text, time, when="today"):
-    norm = _norm_time(time)
-    if not norm:
-        return "I couldn't read '%s' as a time — try '7am', '5pm', or '17:00'." % time
-    recurrence, on_date = _resolve_when(when)
+def t_add_reminder(person, text, when):
+    """person may be one name or several ('Nick and Polly', 'the kids', 'everyone').
+    when is natural language ('in 10 minutes', 'at 5pm', 'tonight', 'tomorrow at 9', 'every morning')."""
+    parsed = _parse_when(when)
+    if not parsed:
+        return ("I couldn't work out when '%s' means — try 'in 10 minutes', 'at 5pm', 'tonight', "
+                "'tomorrow at 9', or 'every morning'." % when)
+    at_time, on_date, recurrence = parsed
     con = _db()
-    chat = _resolve_chat(con, person)
-    cur = con.execute(
-        "INSERT INTO reminders(person, chat_id, text, at_time, recurrence, on_date) VALUES (?,?,?,?,?,?)",
-        (person, chat, text, norm, recurrence, on_date))
-    _log(con, "add_reminder", "%s: '%s' @ %s %s" % (person, text, norm, recurrence if recurrence == "daily" else on_date))
-    con.commit(); rid = cur.lastrowid; con.close()
-    sched = "every day at %s" % norm if recurrence == "daily" else "at %s on %s" % (norm, on_date)
-    warn = "" if chat else "  (I don't have a Telegram chat for %s yet, so I can't deliver it until Steve adds their id.)" % person
-    return "Reminder #%d set — I'll remind %s to %s, %s.%s" % (rid, person, text, sched, warn)
+    names = _resolve_people(con, person)
+    if not names:
+        con.close(); return "I'm not sure who to remind — give me a name, or 'the kids'/'everyone'."
+    missing = []
+    for name in names:
+        chat = _resolve_chat(con, name)
+        if not chat:
+            missing.append(name)
+        con.execute("INSERT INTO reminders(person, chat_id, text, at_time, recurrence, on_date) VALUES (?,?,?,?,?,?)",
+                    (name, chat, text, at_time, recurrence, on_date))
+        _log(con, "add_reminder", "%s: '%s' @ %s %s" % (name, text, at_time, recurrence if recurrence == "daily" else on_date))
+    con.commit(); con.close()
+    sched = "every day at %s" % at_time if recurrence == "daily" else "at %s on %s" % (at_time, on_date)
+    warn = "" if not missing else ("  (No Telegram chat yet for %s, so that one can't be delivered until "
+                                   "they've messaged me.)" % ", ".join(missing))
+    return "Reminder set — I'll remind %s to %s, %s.%s" % (_and(names), text, sched, warn)
+
+
+def _and(names):
+    names = list(names)
+    if len(names) <= 1:
+        return names[0] if names else "no one"
+    return ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def t_list_reminders(person=""):
@@ -337,28 +506,153 @@ def t_cancel_reminder(which, person=""):
     return "Cancelled reminder #%d (%s — %s)." % (row["id"], row["person"], row["text"])
 
 
+def _deliver(con, kind, names, body, action):
+    """Send `body` (a text reply or 'imgpath\\ncaption' photo) to each resolved person.
+    Returns (sent_names, missing_names)."""
+    sent, missing = [], []
+    for name in names:
+        chat = _resolve_chat(con, name)
+        if chat and _spool(kind, chat, body):
+            _log(con, action, "%s: %.50s" % (name, body.replace("\n", " ")))
+            sent.append(name)
+        else:
+            missing.append(name)
+    return sent, missing
+
+
 def t_message_now(person, text):
-    """Send a message to a person's Telegram RIGHT NOW by spooling a reply the bridge delivers.
-    Resolves their chat from `people`; needs them reachable (they've messaged the bot once)."""
+    """Send a message to one or more people's Telegram RIGHT NOW (person may be 'Nick and Polly',
+    'everyone', etc.). Spools replies the bridge delivers; needs them reachable."""
     con = _db()
-    chat = _resolve_chat(con, person)
-    if chat:
-        _log(con, "message_now", "%s: %.50s" % (person, text))
-        con.commit()
+    names = _resolve_people(con, person)
+    if not names:
+        con.close(); return "Who should I send that to?"
+    sent, missing = _deliver(con, "reply", names, text, "message_now")
+    con.commit(); con.close()
+    parts = []
+    if sent:
+        parts.append("Sent to %s just now." % _and(sent))
+    if missing:
+        parts.append("I couldn't reach %s (no Telegram chat on file yet)." % _and(missing))
+    return " ".join(parts) or "I couldn't send that to anyone."
+
+
+_PHOTO_ROOTS = ("/var/lib/pseudodragonswarm/brains/", "/tmp/")
+
+
+def t_send_photo(person, image, caption=""):
+    """Forward a photo (a file someone sent you) to one or more people's Telegram right now."""
+    img = os.path.realpath(image or "")
+    if not (os.path.isfile(img) and img.startswith(_PHOTO_ROOTS)):
+        return "I can only pass along a photo someone's actually sent me — I can't reach that file."
+    con = _db()
+    names = _resolve_people(con, person)
+    if not names:
+        con.close(); return "Who should I send the photo to?"
+    sent, missing = _deliver(con, "photo", names, img + "\n" + (caption or ""), "send_photo")
+    con.commit(); con.close()
+    parts = []
+    if sent:
+        parts.append("Photo sent to %s." % _and(sent))
+    if missing:
+        parts.append("I couldn't reach %s (no Telegram chat on file yet)." % _and(missing))
+    return " ".join(parts) or "I couldn't send the photo to anyone."
+
+
+# ---------------------------------------------------------------------- tasks (Feature 4)
+TASK_FIRST_CHASE_H = 2      # first gentle chase this many hours after assigning
+TASK_CHASE_EVERY_H = 3      # then re-chase this often
+TASK_MAX_CHASES = 3         # after this many, escalate to the requester and stop nagging
+
+
+def _resolve_task(con, assignee, which):
+    which = str(which).strip()
+    if which.isdigit():
+        return con.execute("SELECT * FROM tasks WHERE id=? AND status='open'", (int(which),)).fetchone()
+    q = "SELECT * FROM tasks WHERE status='open' AND text LIKE ?"
+    args = ["%" + which + "%"]
+    if assignee:
+        q += " AND assignee=?"; args.append(assignee)
+    return con.execute(q + " ORDER BY id LIMIT 1", args).fetchone()
+
+
+def t_assign_task(assignee, text, by=""):
+    """Give a one-off job to a person and START tracking it: tell them now, chase gently, and
+    report back to `by` when it's done. `by` = who asked (so I can close the loop)."""
+    con = _db()
+    names = _resolve_people(con, assignee)
+    if not names:
+        con.close(); return "Who should I give that job to?"
+    by_names = _resolve_people(con, by) if by else []
+    by_name = by_names[0] if by_names else None
+    by_chat = _resolve_chat(con, by_name) if by_name else None
+    next_nudge = (datetime.datetime.now() + datetime.timedelta(hours=TASK_FIRST_CHASE_H)).strftime("%Y-%m-%d %H:%M")
+    made, missing = [], []
+    for name in names:
+        chat = _resolve_chat(con, name)
+        con.execute("INSERT INTO tasks(assignee, chat_id, text, requested_by, by_chat, next_nudge) VALUES (?,?,?,?,?,?)",
+                    (name, chat, text, by_name, by_chat, next_nudge))
+        _log(con, "assign_task", "%s: %s (by %s)" % (name, text, by_name or "?"))
+        if chat:
+            _spool("reply", chat, "Hello %s, love — a little job for you when you have a moment: %s. "
+                                  "Give me a shout when it's done. \U0001f302" % (name, text))
+            made.append(name)
+        else:
+            missing.append(name)
+    con.commit(); con.close()
+    msg = "Right — I've set %s to %s, told them, and I'll chase it up and let %s know when it's done." % (
+        _and(names), text, by_name or "you")
+    if missing:
+        msg += "  (I couldn't message %s yet — no Telegram chat on file.)" % _and(missing)
+    return msg
+
+
+def t_task_done(assignee, which):
+    """Mark a delegated task done and tell whoever asked for it."""
+    con = _db()
+    names = _resolve_people(con, assignee)
+    row = _resolve_task(con, names[0] if names else "", which)
+    if not row:
+        con.close(); return "I couldn't find an open job matching '%s'." % which
+    con.execute("UPDATE tasks SET status='done', done_at=datetime('now') WHERE id=?", (row["id"],))
+    _log(con, "task_done", "#%d %s: %s" % (row["id"], row["assignee"], row["text"]))
+    con.commit(); con.close()
+    note = ""
+    if row["by_chat"]:
+        _spool("reply", row["by_chat"], "Good news — %s has finished %s, just as you asked. \U0001f302"
+               % (row["assignee"], row["text"]))
+        note = " I've let %s know." % (row["requested_by"] or "them")
+    return "Lovely — marked '%s' done for %s.%s" % (row["text"], row["assignee"], note)
+
+
+def t_open_tasks(person=""):
+    con = _db()
+    if person:
+        names = _resolve_people(con, person)
+        rows = con.execute("SELECT * FROM tasks WHERE status='open' AND assignee IN (%s) ORDER BY id"
+                           % ",".join("?" * len(names)), names).fetchall() if names else []
+    else:
+        rows = con.execute("SELECT * FROM tasks WHERE status='open' ORDER BY assignee, id").fetchall()
     con.close()
-    if not chat:
-        return ("I don't have a Telegram chat for %s on file, so I can't reach them directly yet "
-                "(they may need to message me once first)." % person)
-    try:
-        os.makedirs(RESPONSES_DIR, exist_ok=True)
-        fn = "tg-%s-%s-%s.reply" % (ACTOR, chat, secrets.token_hex(6))
-        tmp = os.path.join(RESPONSES_DIR, "." + fn)
-        with open(tmp, "w") as f:
-            f.write(text)
-        os.replace(tmp, os.path.join(RESPONSES_DIR, fn))
-    except Exception as e:
-        return "I couldn't send that to %s just now (%s)." % (person, e)
-    return "Sent to %s just now." % person
+    if not rows:
+        return "No open jobs%s." % ((" for " + person) if person else "")
+    out = ["Open jobs:"]
+    for r in rows:
+        by = (" (for %s)" % r["requested_by"]) if r["requested_by"] else ""
+        out.append("  #%d %s — %s%s" % (r["id"], r["assignee"], r["text"], by))
+    return "\n".join(out)
+
+
+def t_cancel_task(which, person=""):
+    con = _db()
+    names = _resolve_people(con, person) if person else []
+    row = _resolve_task(con, names[0] if names else "", which)
+    if not row:
+        con.close(); return "I couldn't find an open job matching '%s'." % which
+    con.execute("UPDATE tasks SET status='cancelled', done_at=datetime('now') WHERE id=?", (row["id"],))
+    _log(con, "cancel_task", "#%d %s: %s" % (row["id"], row["assignee"], row["text"]))
+    con.commit(); con.close()
+    return "Cancelled the job '%s' for %s." % (row["text"], row["assignee"])
 
 
 # --------------------------------------------------------------- MCP wiring
@@ -406,17 +700,18 @@ def _register(mcp):
         return t_set_reminder_time(person, time)
 
     @mcp.tool()
-    def add_person(name: str, chat_id: str = "", reminder_time: str = "16:00") -> str:
-        """Add a family member to the chore schedule (Steve sets this up; chat_id is their Telegram id)."""
-        return t_add_person(name, chat_id, reminder_time)
+    def add_person(name: str, chat_id: str = "", reminder_time: str = "16:00", role: str = "child") -> str:
+        """Add a family member to the chore schedule. chat_id is their Telegram id; role is
+        'child' (default) or 'parent' — used so 'the kids' / 'the parents' resolve correctly."""
+        return t_add_person(name, chat_id, reminder_time, role)
 
     @mcp.tool()
-    def add_reminder(person: str, text: str, time: str, when: str = "today") -> str:
-        """Schedule a real reminder you'll actually deliver. `text` = what to remind them of
-        ('do your yoga', 'get cat food'); `time` = '7am'/'5pm'/'17:00'; `when` = 'today' (default),
-        'tomorrow', 'daily', or a date 'YYYY-MM-DD'. ALWAYS call this when someone asks to be
-        reminded of something at a time — don't just promise it."""
-        return t_add_reminder(person, text, time, when)
+    def add_reminder(person: str, text: str, when: str) -> str:
+        """Schedule a real reminder you'll actually deliver. `person` = who (one name, or several
+        like 'Nick and Polly', or 'the kids'/'everyone'); `text` = what to remind them of; `when` =
+        natural language: 'in 10 minutes', 'at 5pm', 'tonight', 'before dinner', 'tomorrow at 9',
+        'every morning'. ALWAYS call this when asked to be reminded of something — don't just promise."""
+        return t_add_reminder(person, text, when)
 
     @mcp.tool()
     def list_reminders(person: str = "") -> str:
@@ -430,36 +725,83 @@ def _register(mcp):
 
     @mcp.tool()
     def message_now(person: str, text: str) -> str:
-        """Send a message to a family member RIGHT NOW (not scheduled) — use when asked to pass a
-        word along this instant, e.g. relay praise or a request to another person. `person` = who
-        to send to; `text` = exactly what to say to them, in your own warm voice. It reaches only
-        people who can receive your messages (they've written to you at least once)."""
+        """Send a message RIGHT NOW (not scheduled) to one or more people — relay praise, pass a
+        word along. `person` may be one name, several ('Nick and Polly'), or 'the kids'/'everyone'.
+        `text` = exactly what to say, in your own warm voice. Reaches only people who can receive
+        your messages (they've written to you once)."""
         return t_message_now(person, text)
+
+    @mcp.tool()
+    def send_photo(person: str, image: str, caption: str = "") -> str:
+        """Forward a PHOTO someone sent you on to one or more people. `image` = the file path from
+        the '[The sender sent a photo ... : <path>]' note you received; `person` = who to send it to
+        ('Johnny and Polly', 'the kids', ...); `caption` = an optional note to go with it."""
+        return t_send_photo(person, image, caption)
+
+    @mcp.tool()
+    def assign_task(assignee: str, text: str, by: str = "") -> str:
+        """Delegate a ONE-OFF job to someone and TRACK it: I tell them, gently chase it up, and
+        report back to `by` (whoever asked) when it's done. Use for 'have Johnny sweep the spill',
+        'ask Nick to take the bins out' — as opposed to a recurring chore (add_chore) or a plain
+        message (message_now). `assignee` may be several people; `by` = who requested it."""
+        return t_assign_task(assignee, text, by)
+
+    @mcp.tool()
+    def task_done(assignee: str, which: str) -> str:
+        """Mark a delegated job done (I'll tell whoever asked for it). `which` = its number or part
+        of its text."""
+        return t_task_done(assignee, which)
+
+    @mcp.tool()
+    def open_tasks(person: str = "") -> str:
+        """List open delegated jobs (optionally for one person)."""
+        return t_open_tasks(person)
+
+    @mcp.tool()
+    def cancel_task(which: str, person: str = "") -> str:
+        """Cancel a delegated job by its number or part of its text."""
+        return t_cancel_task(which, person)
 
 
 def _selftest():
     import tempfile
-    global DB_PATH
-    DB_PATH = os.path.join(tempfile.mkdtemp(), "chores.db")
-    print("DB:", DB_PATH, "actor:", ACTOR)
-    print(t_add_person("Polly", "7616085726", "5pm"))
-    print(t_add_person("Nick", "8661840087", "18:30"))
-    print(t_add_chore("Polly", "scrub the pots"))
-    print(t_add_chore("Nick", "do the dishes"))
-    print(t_add_chore("Nick", "take out recycling"))
-    print("\n" + t_chores_today("Nick"))
-    print("\n" + t_complete_chore("Nick", "dishes"))
-    print(t_complete_chore("Nick", "dishes"))      # dup
-    print("\n" + t_chores_today("Nick"))
-    print("\n" + t_set_reminder_time("Nick", "7:15 pm"))
-    print(t_set_reminder_time("Nick", "lunchtime"))   # unparseable
-    print("\n" + t_all_today())
-    print("\n" + t_roster())
-    print("\n" + t_add_reminder("Steve", "do your yoga", "7am", "daily"))
-    print(t_add_reminder("Steve", "get cat food", "5pm", "today"))
-    print(t_add_reminder("Johnny", "walk the dog", "8am", "daily"))   # no chat -> warns
-    print("\n" + t_list_reminders())
-    print("\n" + t_cancel_reminder("cat food"))
+    global DB_PATH, RESPONSES_DIR
+    d = tempfile.mkdtemp()
+    DB_PATH = os.path.join(d, "chores.db")
+    RESPONSES_DIR = os.path.join(d, "responses")
+    now = datetime.datetime(2026, 7, 2, 14, 0)     # fixed 'now' for deterministic parse tests
+    print("== _parse_when (now = 2:00pm, Jul 2) ==")
+    for w in ["in 10 minutes", "in an hour", "in half an hour", "at 5pm", "at 5", "5:45",
+              "tonight", "before dinner", "after school", "tomorrow at 9am", "every morning",
+              "daily at 7", "noon", "gibberdegook"]:
+        print("  %-16s -> %s" % (w, _parse_when(w, now)))
+    print("\n== people + roles ==")
+    print(t_add_person("Steve", "111", "16:00", "parent"))
+    print(t_add_person("Ellie", "222", "16:00", "parent"))
+    for k in ("Nick", "Polly"):
+        print(t_add_person(k, "3%s" % k, "16:00"))
+    print(t_add_person("Johnny", "", "16:00"))     # no chat
+    con = _db()
+    for spec in ["Nick and Polly", "the kids", "everyone", "the parents"]:
+        print("  %-16s -> %s" % (spec, _resolve_people(con, spec)))
+    con.close()
+    print("\n== reminders (natural when + multi-recipient) ==")
+    print(t_add_reminder("Nick and Polly", "pack your lunch", "tomorrow at 7am"))
+    print(t_add_reminder("everyone", "family dinner", "in 5 minutes"))
+    print(t_add_reminder("Johnny", "walk the dog", "tonight"))   # no chat -> warns
+    print(t_add_reminder("Nick", "homework", "flibbertigibbet"))  # bad time
+    print("\n== message_now (multi) ==")
+    print(t_message_now("Nick and Polly", "Great work today!"))
+    print(t_message_now("Johnny", "hi"))
+    print("\n== send_photo ==")
+    img = "/tmp/pds-selftest.jpg"; open(img, "wb").write(b"\xff\xd8\xff\x00")
+    print(t_send_photo("Nick", img, "spill by the cart"))
+    print(t_send_photo("Nick", "/etc/passwd"))   # blocked path
+    print("\n== tasks ==")
+    print(t_assign_task("Nick", "sweep the spill", "Ellie"))
+    print(t_open_tasks())
+    print(t_task_done("Nick", "spill"))
+    print(t_open_tasks())
 
 
 if __name__ == "__main__":

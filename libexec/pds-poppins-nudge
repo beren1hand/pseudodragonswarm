@@ -22,6 +22,19 @@ DB = os.environ.get("PDS_CHORES_DB", "/var/lib/pseudodragonswarm/household/chore
 SWARM = os.environ.get("SWARM_ROOT", "/var/lib/pseudodragonswarm")
 BOT = "poppins"
 
+TASK_CHASE_EVERY_H = 2      # re-chase an unfinished delegated job this often
+TASK_MAX_CHASES = 2         # after this many chases, escalate to whoever asked, and stop nagging
+
+TASK_CHASE_BODY = (
+    "[task reminder] {assignee} still has a job that isn't marked done: \"{text}\". Send {assignee} "
+    "a warm, gentle nudge about it — never nagging, just a kind reminder. If they say it's done, "
+    "mark it done with your task_done tool."
+)
+TASK_ESCALATE_BODY = (
+    "[task update] {assignee} still hasn't done the job \"{text}\" that {by} asked about, despite a "
+    "couple of gentle reminders. Let {by} know kindly, so they can decide what to do."
+)
+
 NUDGE_BODY = (
     "[scheduled nudge] It is {person}'s daily reminder time. Look up {person}'s chores for today "
     "with your chores_today tool, see what is still not done, and send {person} a warm, brief "
@@ -126,6 +139,31 @@ def main():
         con.execute("INSERT INTO log(actor, action, detail) VALUES ('scheduler','reminder',?)",
                     ("%s: %s @ %s" % (r["person"], r["text"], r["at_time"]),))
         con.commit()
+
+    # DELEGATED TASKS: chase open jobs whose next_nudge has come due; escalate after a few tries.
+    now_str = now.strftime("%Y-%m-%d %H:%M")
+    nxt = (now + datetime.timedelta(hours=TASK_CHASE_EVERY_H)).strftime("%Y-%m-%d %H:%M")
+    for tk in con.execute("SELECT * FROM tasks WHERE status='open' AND next_nudge IS NOT NULL "
+                          "AND next_nudge<=?", (now_str,)).fetchall():
+        if dry:
+            what = "escalate" if tk["nudges"] >= TASK_MAX_CHASES else "chase"
+            print("would %s task #%d %s: %s (nudges=%d)" % (what, tk["id"], tk["assignee"], tk["text"], tk["nudges"]))
+            continue
+        if tk["nudges"] >= TASK_MAX_CHASES:                    # escalate once, then stop nagging
+            con.execute("UPDATE tasks SET next_nudge=NULL WHERE id=?", (tk["id"],)); con.commit()
+            if tk["by_chat"] and tk["requested_by"]:
+                inject_tick(inbox, tk["requested_by"], tk["by_chat"], now,
+                            TASK_ESCALATE_BODY.format(assignee=tk["assignee"], text=tk["text"], by=tk["requested_by"]),
+                            subject="task")
+                con.execute("INSERT INTO log(actor,action,detail) VALUES ('scheduler','task_escalate',?)",
+                            ("#%d %s: %s" % (tk["id"], tk["assignee"], tk["text"]),)); con.commit()
+            continue
+        con.execute("UPDATE tasks SET nudges=nudges+1, next_nudge=? WHERE id=?", (nxt, tk["id"])); con.commit()
+        if tk["chat_id"]:                                       # gentle chase to the assignee
+            inject_tick(inbox, tk["assignee"], tk["chat_id"], now,
+                        TASK_CHASE_BODY.format(assignee=tk["assignee"], text=tk["text"]), subject="task")
+            con.execute("INSERT INTO log(actor,action,detail) VALUES ('scheduler','task_chase',?)",
+                        ("#%d %s: %s" % (tk["id"], tk["assignee"], tk["text"]),)); con.commit()
     con.close()
 
 

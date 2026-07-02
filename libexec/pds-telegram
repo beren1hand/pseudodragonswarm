@@ -133,6 +133,42 @@ def tg_download_photo(token, msg, dest_dir):
         return None
 
 
+_PHOTO_ROOTS = ("/var/lib/pseudodragonswarm/brains/", "/tmp/")
+
+
+def send_photo_out(token, chat, img_path, caption=""):
+    """POST sendPhoto (multipart) with a local image. Only sends files under known roots
+    (defence in depth: the spool dir is group-writable). Returns ok bool."""
+    img_path = os.path.realpath(img_path)
+    if not (os.path.isfile(img_path) and img_path.startswith(_PHOTO_ROOTS)):
+        return False
+    boundary = "----pds" + secrets.token_hex(12)
+    with open(img_path, "rb") as fh:
+        data = fh.read()
+    buf = []
+
+    def part(name, value):
+        buf.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n"
+                    % (boundary, name, value)).encode())
+
+    part("chat_id", str(chat))
+    if caption:
+        part("caption", strip_md(caption)[:1000])
+    buf.append(("--%s\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"%s\"\r\n"
+                "Content-Type: application/octet-stream\r\n\r\n"
+                % (boundary, os.path.basename(img_path) or "photo.jpg")).encode())
+    buf.append(data)
+    buf.append(("\r\n--%s--\r\n" % boundary).encode())
+    req = urllib.request.Request("https://api.telegram.org/bot%s/sendPhoto" % token,
+                                 data=b"".join(buf),
+                                 headers={"Content-Type": "multipart/form-data; boundary=%s" % boundary})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.load(r).get("ok", False)
+    except Exception:
+        return False
+
+
 def main():
     conf = load_conf()
     swarm, prefix = conf["SWARM_ROOT"], conf["PDS_PREFIX"]
@@ -216,6 +252,20 @@ def main():
             if tok:
                 api(tok, "sendMessage", chat_id=chat, text=strip_md(open(f).read())[:4000])
                 log("out %s -> %s" % (bot, chat))
+            pending.pop((bot, chat), None)
+            os.remove(f)
+        # outgoing photos the bots spooled (send_photo tool): file holds '<img_path>\n<caption>'
+        for f in sorted(glob.glob(os.path.join(resp, "tg-*.photo"))):
+            base = os.path.basename(f)[:-6][3:]      # strip ".photo" then "tg-"
+            try:
+                bot, chat, _ = base.rsplit("-", 2)
+            except ValueError:
+                os.remove(f); continue
+            tok = tokens.get(bot) or token_for(bot, prefix)
+            lines = open(f).read().split("\n", 1)
+            img_path, caption = lines[0].strip(), (lines[1].strip() if len(lines) > 1 else "")
+            if tok and send_photo_out(tok, chat, img_path, caption):
+                log("photo %s -> %s" % (bot, chat))
             pending.pop((bot, chat), None)
             os.remove(f)
         time.sleep(2)
