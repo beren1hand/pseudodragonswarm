@@ -659,6 +659,11 @@ cmd_relocate_brain(){
     tgt="$(readlink "$lnk")"
     case "$tgt" in "$old"/*) ln -sfn "$new${tgt#"$old"}" "$lnk"; chown -h "$user" "$lnk" 2>/dev/null || true;; esac
   done
+  # Back-compat symlink at the OLD path -> the new brain. Several components still hardcode
+  # brains/<bot> (the Telegram bridge's load_roster/write_inbox, and any not-yet-registry-aware
+  # consumer); this makes those references keep resolving after a relocate. The registry (col5)
+  # stays the source of truth; this is just a shim so nothing that assumed the default path breaks.
+  [ -e "$old" ] || ln -sfn "$new" "$old"
   echo "   3/6 re-homing session jsonl dir"
   local pjroot="$new/.claude/projects"
   [ -d "$pjroot/$oldenc" ] && [ ! -e "$pjroot/$newenc" ] && mv "$pjroot/$oldenc" "$pjroot/$newenc"
