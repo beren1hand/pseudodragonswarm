@@ -31,6 +31,7 @@ DB_PATH = os.environ.get("PDS_CHORES_DB", "/var/lib/pseudodragonswarm/household/
 ACTOR = os.environ.get("PDS_CHORES_ACTOR") or getpass.getuser()
 # Where the telegram bridge picks up outbound replies (for message_now, the "send now" path).
 RESPONSES_DIR = os.environ.get("PDS_RESPONSES_DIR", "/var/lib/pseudodragonswarm/comms/responses")
+TELEGRAM_LOG = os.environ.get("PDS_TELEGRAM_LOG", "/var/lib/pseudodragonswarm/comms/transcripts/telegram.log")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS people (
@@ -655,6 +656,69 @@ def t_cancel_task(which, person=""):
     return "Cancelled the job '%s' for %s." % (row["text"], row["assignee"])
 
 
+# ------------------------------------------------------------ cross-member awareness (check_in)
+def _ago(then_utc):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    mins = int((now - then_utc).total_seconds() // 60)
+    if mins < 1:
+        return "just now"
+    if mins < 60:
+        return "%d minute%s ago" % (mins, "" if mins == 1 else "s")
+    if mins < 60 * 24:
+        h = mins // 60; return "%d hour%s ago" % (h, "" if h == 1 else "s")
+    d = mins // (60 * 24); return "%d day%s ago" % (d, "" if d == 1 else "s")
+
+
+def _last_seen(person):
+    """When did `person` last MESSAGE the bot? Parses the telegram bridge log (inbound lines
+    are tagged '[<Name>]:'). Returns a human 'X ago' string, or None. No message content."""
+    marker = "[%s]:" % person
+    stamp = None
+    try:
+        with open(TELEGRAM_LOG) as fh:
+            for line in fh:
+                if " <- " in line and marker in line:
+                    stamp = line.split(" ", 1)[0]
+    except OSError:
+        return None
+    if not stamp:
+        return None
+    try:
+        t = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return None
+    return _ago(t)
+
+
+def t_check_in(person):
+    """A truthful status read on a family member from SHARED state — when they last messaged me,
+    plus their chores/tasks/reminders. NOT their private conversation. Use to answer a parent's
+    'has Johnny been in touch / done his jobs?' instead of guessing."""
+    con = _db()
+    names = _resolve_people(con, person)
+    if not names:
+        con.close(); return "Who did you want me to check on?"
+    day = _today()
+    done = {r["chore_id"] for r in con.execute("SELECT chore_id FROM chore_log WHERE day=? AND status='done'", (day,))}
+    out = []
+    for name in names:
+        seen = _last_seen(name)
+        chores = con.execute("SELECT id FROM chores WHERE person=? AND active=1", (name,)).fetchall()
+        undone = [c for c in chores if c["id"] not in done]
+        tks = con.execute("SELECT text FROM tasks WHERE assignee=? AND status='open'", (name,)).fetchall()
+        rems = con.execute("SELECT COUNT(*) FROM reminders WHERE person=? AND active=1", (name,)).fetchone()[0]
+        bits = ["last messaged me %s" % seen if seen else "hasn't messaged me recently"]
+        if chores:
+            bits.append("chores %d of %d done today" % (len(chores) - len(undone), len(chores)))
+        if tks:
+            bits.append("open jobs: " + ", ".join(t["text"] for t in tks))
+        if rems:
+            bits.append("%d reminder%s pending" % (rems, "" if rems == 1 else "s"))
+        out.append("%s — %s." % (name, "; ".join(bits)))
+    con.close()
+    return "\n".join(out)
+
+
 # --------------------------------------------------------------- MCP wiring
 def _register(mcp):
     @mcp.tool()
@@ -761,6 +825,14 @@ def _register(mcp):
     def cancel_task(which: str, person: str = "") -> str:
         """Cancel a delegated job by its number or part of its text."""
         return t_cancel_task(which, person)
+
+    @mcp.tool()
+    def check_in(person: str) -> str:
+        """Get a truthful status on a family member — when they last messaged you, and their
+        chores/jobs/reminders. Use this when someone asks about ANOTHER person ('has Johnny been
+        in touch?', 'did Nick do his chores?'). You do NOT otherwise know what happens in another
+        person's private chat, so CHECK here rather than guessing."""
+        return t_check_in(person)
 
 
 def _selftest():
