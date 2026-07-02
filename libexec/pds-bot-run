@@ -118,7 +118,19 @@ def main():
     os.umask(0o002)                 # group-writable: bots share transcripts/responses
     conf = load_conf()
     swarm = conf["SWARM_ROOT"]
+    # Brain = the registry's home column (col5) when set, else the brains/<bot> default. Honouring
+    # it is what lets a RELOCATED bot (e.g. `pds relocate-brain scotty brains/engineering/...`) run
+    # headless — otherwise this hardcoded brains/<bot> points at a stale/nonexistent dir.
     brain = os.path.join(swarm, "brains", bot)
+    try:
+        with open(os.path.join(swarm, "state", "bots.tsv")) as _f:
+            for _ln in _f:
+                _p = _ln.rstrip("\n").split("\t")
+                if _p and _p[0] == bot and len(_p) > 4 and _p[4].strip():
+                    brain = os.path.join(swarm, _p[4].strip())
+                    break
+    except OSError:
+        pass
     ecfg = os.path.join(brain, "engine.conf")          # per-bot engine override
     if os.path.exists(ecfg):
         for line in open(ecfg):
