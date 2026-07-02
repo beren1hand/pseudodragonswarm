@@ -20,6 +20,7 @@ import datetime
 import getpass
 import os
 import re
+import secrets
 import sqlite3
 import sys
 
@@ -27,6 +28,8 @@ os.umask(0o002)   # WAL/SHM files stay group-writable (multi-bot, same `inv` gro
 
 DB_PATH = os.environ.get("PDS_CHORES_DB", "/var/lib/pseudodragonswarm/household/chores.db")
 ACTOR = os.environ.get("PDS_CHORES_ACTOR") or getpass.getuser()
+# Where the telegram bridge picks up outbound replies (for message_now, the "send now" path).
+RESPONSES_DIR = os.environ.get("PDS_RESPONSES_DIR", "/var/lib/pseudodragonswarm/comms/responses")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS people (
@@ -334,6 +337,30 @@ def t_cancel_reminder(which, person=""):
     return "Cancelled reminder #%d (%s — %s)." % (row["id"], row["person"], row["text"])
 
 
+def t_message_now(person, text):
+    """Send a message to a person's Telegram RIGHT NOW by spooling a reply the bridge delivers.
+    Resolves their chat from `people`; needs them reachable (they've messaged the bot once)."""
+    con = _db()
+    chat = _resolve_chat(con, person)
+    if chat:
+        _log(con, "message_now", "%s: %.50s" % (person, text))
+        con.commit()
+    con.close()
+    if not chat:
+        return ("I don't have a Telegram chat for %s on file, so I can't reach them directly yet "
+                "(they may need to message me once first)." % person)
+    try:
+        os.makedirs(RESPONSES_DIR, exist_ok=True)
+        fn = "tg-%s-%s-%s.reply" % (ACTOR, chat, secrets.token_hex(6))
+        tmp = os.path.join(RESPONSES_DIR, "." + fn)
+        with open(tmp, "w") as f:
+            f.write(text)
+        os.replace(tmp, os.path.join(RESPONSES_DIR, fn))
+    except Exception as e:
+        return "I couldn't send that to %s just now (%s)." % (person, e)
+    return "Sent to %s just now." % person
+
+
 # --------------------------------------------------------------- MCP wiring
 def _register(mcp):
     @mcp.tool()
@@ -400,6 +427,14 @@ def _register(mcp):
     def cancel_reminder(which: str, person: str = "") -> str:
         """Cancel a reminder by its number or by part of its text."""
         return t_cancel_reminder(which, person)
+
+    @mcp.tool()
+    def message_now(person: str, text: str) -> str:
+        """Send a message to a family member RIGHT NOW (not scheduled) — use when asked to pass a
+        word along this instant, e.g. relay praise or a request to another person. `person` = who
+        to send to; `text` = exactly what to say to them, in your own warm voice. It reaches only
+        people who can receive your messages (they've written to you at least once)."""
+        return t_message_now(person, text)
 
 
 def _selftest():
