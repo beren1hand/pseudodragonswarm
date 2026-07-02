@@ -651,6 +651,14 @@ cmd_relocate_brain(){
   echo "   2/6 moving brain"
   mkdir -p "$(dirname "$new")"; chgrp "$GROUP" "$(dirname "$new")" 2>/dev/null || true; chmod 2755 "$(dirname "$new")" 2>/dev/null || true
   mv "$old" "$new"
+  # Repoint brain-internal symlinks that baked in the OLD absolute path. The usual culprit is the
+  # per-user claude install's .local/bin/claude -> .local/share/claude/versions/<v>; a stale target
+  # makes /doctor warn "claude … missing or broken" on the first launch (it self-heals, but this
+  # keeps the warning from ever showing).
+  find "$new" -type l 2>/dev/null | while IFS= read -r lnk; do
+    tgt="$(readlink "$lnk")"
+    case "$tgt" in "$old"/*) ln -sfn "$new${tgt#"$old"}" "$lnk"; chown -h "$user" "$lnk" 2>/dev/null || true;; esac
+  done
   echo "   3/6 re-homing session jsonl dir"
   local pjroot="$new/.claude/projects"
   [ -d "$pjroot/$oldenc" ] && [ ! -e "$pjroot/$newenc" ] && mv "$pjroot/$oldenc" "$pjroot/$newenc"
