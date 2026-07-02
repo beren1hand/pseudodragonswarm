@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Scotty's deterministic health sweep hourly
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1h
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

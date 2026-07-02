@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""pds-scotty-sweep — run Scotty's deterministic health checkups, write report.json.
+
+Runs as the low-privilege `scotty` user (systemd timer, as often as needed). Executes each
+check listed in state/scotty/checks.tsv (id<TAB>title) by running state/scotty/checks/<id> --
+an executable whose FIRST stdout line is human evidence and whose EXIT CODE is the verdict
+(0=ok, 1=degraded, 2=down). Aggregates into state/scotty/report.json for the dashboard to ingest
+and for Scotty's once-a-day human check-in to read + narrate.
+
+Scotty authors the check scripts + the queue; this harness just runs them and reports. Because it
+runs as `scotty` (no sudo, contained), a buggy or hostile check can only ever go blind, not act.
+"""
+import json
+import os
+import subprocess
+import time
+
+ROOT = "/var/lib/pseudodragonswarm"
+SDIR = os.path.join(ROOT, "state", "scotty")
+CHECKS_DIR = os.path.join(SDIR, "checks")
+TSV = os.path.join(SDIR, "checks.tsv")
+OUT = os.path.join(SDIR, "report.json")
+VERDICT = {0: "ok", 1: "degraded", 2: "down"}
+
+
+def queue():
+    items = []
+    try:
+        with open(TSV) as f:
+            for line in f:
+                p = line.rstrip("\n").split("\t")
+                if p and p[0].strip() and not p[0].startswith("#"):
+                    items.append((p[0].strip(), p[1].strip() if len(p) > 1 and p[1].strip() else p[0].strip()))
+    except OSError:
+        pass
+    return items
+
+
+def run_check(cid):
+    path = os.path.join(CHECKS_DIR, cid)
+    if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+        return {"status": "unknown", "evidence": "no runnable check script", "code": -1}
+    try:
+        r = subprocess.run([path], capture_output=True, text=True, timeout=60)
+        line = (r.stdout.strip().splitlines() or [""])[0][:200]
+        return {"status": VERDICT.get(r.returncode, "down"), "evidence": line, "code": r.returncode}
+    except subprocess.TimeoutExpired:
+        return {"status": "down", "evidence": "check timed out", "code": 124}
+    except Exception as e:
+        return {"status": "down", "evidence": "check error: %s" % e, "code": 1}
+
+
+def main():
+    checks = []
+    for cid, title in queue():
+        res = run_check(cid)
+        checks.append({"id": cid, "title": title, "checked": int(time.time()), **res})
+
+    if any(c["status"] == "down" for c in checks):
+        overall = "down"
+    elif any(c["status"] in ("degraded", "unknown") for c in checks):
+        overall = "degraded"
+    elif checks:
+        overall = "ok"
+    else:
+        overall = "unknown"
+
+    rank = {"down": 0, "degraded": 1, "unknown": 2, "ok": 3}
+    checks.sort(key=lambda c: (rank.get(c["status"], 2), c["title"].lower()))
+
+    # preserve Scotty's daily narrative across sweeps (he writes it; the sweep must not clobber it)
+    narrative, narrated = "", 0
+    try:
+        prev = json.load(open(OUT))
+        narrative, narrated = prev.get("narrative", ""), prev.get("narrated", 0)
+    except Exception:
+        pass
+
+    payload = {"ts": int(time.time()), "overall": overall, "checks": checks,
+               "narrative": narrative, "narrated": narrated}
+    tmp = OUT + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(payload, f, indent=2)
+    os.replace(tmp, OUT)
+    print("scotty-sweep: overall=%s (%d checks)" % (overall, len(checks)))
+
+
+if __name__ == "__main__":
+    main()

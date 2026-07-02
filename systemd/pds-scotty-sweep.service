@@ -1,0 +1,12 @@
+[Unit]
+Description=Scotty — deterministic health checkups (writes state/scotty/report.json)
+Documentation=man:pds-scotty-sweep
+After=network.target
+
+[Service]
+Type=oneshot
+# Runs as the low-privilege engineering bot's own user: no sudo, contained -- a buggy or
+# hostile check can only go blind, never act.
+User=scotty
+Group=pseudodragonswarm
+ExecStart=/opt/pseudodragonswarm/libexec/pds-scotty-sweep
