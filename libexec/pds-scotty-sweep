@@ -104,9 +104,11 @@ def _inject_alert(transitions):
         reply_to = "cli:tg-scotty-%s-%d%s" % (chat_id, ts, uid)
         body = (
             "[health change] Your sweep just detected a state change:\n%s\n\n"
-            "Send %s a short, plain alert about this — what changed and whether it needs a wrench "
-            "(or a brief 'all clear' for a recovery). This is you reaching out, not a reply; keep it "
-            "to a sentence or two, ye can say more if they ask." % (summary, name)
+            "Write %s a short, plain alert — what changed and whether it needs a wrench (or a brief "
+            "'all clear' for a recovery). Just WRITE the message as your reply; the bridge delivers it "
+            "to Telegram automatically, so do NOT use any notification tool, and do NOT claim it landed "
+            "or invent why it didn't (you can't see delivery). A sentence or two; more if they ask."
+            % (summary, name)
         )
         hdr = ("from: scotty-sweep\nto: scotty\nsubject: health alert\nthread: %s\nreply_to: %s\n"
                "date: %s\n---\n%s\n"
