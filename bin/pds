@@ -134,6 +134,61 @@ cmd_deploy(){
   echo ">> deployed. Restart any daemon whose unit changed:  systemctl restart pds-nexus pds-corpus"
 }
 
+# provision the corpus gateway (the swarm's "know" faculty): the `corpus` system user
+# (SOLE RW principal over the corpora — bots get group-read only, so they cannot open a
+# chroma index directly and must query through the socket), the chromadb/mcp venv (pinned
+# to the version the on-disk indexes were written with), and the gateway service. Idempotent;
+# `--force` rebuilds the venv. install.sh calls this so a fresh host gets RAG out of the box;
+# re-run by hand to repair or after a pin bump. The venv is a /opt artifact EXCLUDED from
+# `pds deploy`, so it is built here once and deploys never clobber it.
+cmd_corpus_init(){
+  pds_need_root "corpus init"
+  local force=0; [ "${1:-}" = --force ] && force=1
+  local venv="$PDS_PREFIX/venv/corpus" py="$PDS_PREFIX/venv/corpus/bin/python"
+  local req="$PDS_PREFIX/share/corpus-requirements.txt"
+  local corpora="${PDS_CORPORA_DIR:-$SWARM_ROOT/corpora}"
+
+  # 1) the corpus system user (mirrors how init creates nexus)
+  if ! id corpus >/dev/null 2>&1; then
+    echo ">> creating corpus user 'corpus'"
+    useradd -r -M -s /usr/sbin/nologin -g "$GROUP" corpus
+  else
+    id -nG corpus 2>/dev/null | tr ' ' '\n' | grep -qx "$GROUP" || usermod -aG "$GROUP" corpus
+  fi
+
+  # 2) the corpora dir the gateway owns RW (bots reach it only through the socket)
+  mkdir -p "$corpora"
+  chown corpus:"$GROUP" "$corpora"; chmod 2750 "$corpora"
+
+  # 3) the venv — chromadb MUST match the indexes' version; mcp serves the query client.
+  [ "$force" = 1 ] && { echo ">> --force: removing $venv"; rm -rf "$venv"; }
+  if [ ! -x "$py" ]; then
+    echo ">> building corpus venv at $venv (may take a few minutes)"
+    python3 -m venv "$venv" || die "corpus init: 'python3 -m venv' failed — install the python3-venv package"
+    "$py" -m pip install --quiet --upgrade pip wheel || die "corpus init: pip bootstrap failed (see output)"
+  fi
+  if [ -f "$req" ]; then
+    "$py" -m pip install --quiet -r "$req" || die "corpus init: dependency install failed (see output)"
+  else
+    "$py" -m pip install --quiet "chromadb==1.5.9" "mcp==1.27.2" || die "corpus init: dependency install failed"
+  fi
+  # the venv is a root-owned, world-readable /opt artifact; corpus only needs to EXEC it
+  chown -R root:root "$venv"; chmod -R u=rwX,go=rX "$venv"
+  "$py" -c 'import chromadb, mcp' 2>/dev/null || die "corpus init: venv missing chromadb/mcp after install"
+  echo ">> corpus venv ready ($("$py" -c 'import chromadb; print("chromadb", chromadb.__version__)'))"
+
+  # 4) install + enable the gateway service
+  cp "$PDS_PREFIX/systemd/pds-corpus.service" /etc/systemd/system/
+  systemctl daemon-reload
+  if systemctl enable --now pds-corpus.service >/dev/null 2>&1; then
+    echo ">> pds-corpus.service enabled + started"
+  else
+    echo ">> WARN: pds-corpus.service did not come up — check 'journalctl -u pds-corpus' (usually the embed backend)"
+  fi
+  echo ">> corpus gateway provisioned. Query embedding is bge-m3 via OLLAMA_HOST=$OLLAMA_HOST —"
+  echo "   that host needs the bge-m3 model; point OLLAMA_HOST (in $PDS_CONF) at a tailnet-GPU or local one if not."
+}
+
 # scaffold the four default bots
 cmd_init_defaults(){
   pds_need_root init-defaults
@@ -793,6 +848,12 @@ cmd_doctor(){
     chk "secrets round-trip ($SECRETS_BACKEND)" "[ \"\$(secret_get __doctor__)\" = pong-$$ ]"
   fi
   chk "nexus active"                  "pds_systemctl is-active pds-nexus.service"
+  # corpus gateway: only assert health where it's been provisioned (the corpus user is the
+  # marker), so a minimal swarm that doesn't use RAG still reports ALL GREEN.
+  if id corpus >/dev/null 2>&1; then
+    chk "corpus venv (chromadb/mcp)"  "$PDS_PREFIX/venv/corpus/bin/python -c 'import chromadb, mcp'"
+    chk "corpus gateway active"        "pds_systemctl is-active pds-corpus.service"
+  fi
   local b; for b in $(pds_bots); do chk "bot $b active" "pds_systemctl is-active pds-bot@$b.service"; done
   [ $fail -eq 0 ] && echo "ALL GREEN" || echo "SOME CHECKS FAILED"
   return $fail
@@ -1497,6 +1558,7 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   corpus list | resolve <name> | query <name> "<q>" [--top-k N]   RAG over reading-lists (author|node|ensemble)
   corpus serve              run the gateway daemon (RW owner of the corpora; bots query it via the MCP client)
   corpus ask <name> "<q>"   query through the running daemon (the path bots use — no direct chroma access)
+  corpus init [--force]     provision the gateway: corpus user + chromadb/mcp venv + service (idempotent)
   freedom <advisor|operator|artificer> [bot]   set a sysadmin bot's OS power (root)
   audit [run]               show the latest security sweep (run = force one, root)
   plugin add <dir> | plugin list
@@ -1605,7 +1667,10 @@ case "$cmd" in
   share)   exec bash "$PDS_PREFIX/libexec/pds-share" "$@";;
   anvil)   cmd_anvil "$@";;
   corpus)
-    if [ "${1:-}" = serve ]; then shift; exec "${PDS_CORPUS_PYTHON:-python3}" "$PDS_PREFIX/libexec/pds-corpus-serve" "$@"; fi
+    case "${1:-}" in
+      init|provision) shift; cmd_corpus_init "$@"; exit $?;;
+      serve)          shift; exec "${PDS_CORPUS_PYTHON:-python3}" "$PDS_PREFIX/libexec/pds-corpus-serve" "$@";;
+    esac
     exec "${PDS_CORPUS_PYTHON:-python3}" "$PDS_PREFIX/libexec/pds-corpus" "$@";;
   discover) exec python3 "$PDS_PREFIX/libexec/pds-discover" "$@";;
   health) exec python3 "$PDS_PREFIX/libexec/pds-health" "$@";;

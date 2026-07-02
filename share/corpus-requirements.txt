@@ -1,0 +1,12 @@
+# Corpus gateway venv — the swarm's "know" faculty: a chromadb vector store fronted
+# by an MCP server. Built into /opt/pseudodragonswarm/venv/corpus by `pds corpus init`
+# (EXCLUDED from `pds deploy`, so it is built once and survives redeploys).
+#
+# chromadb MUST match the version the on-disk indexes were written with, or reads fail
+# ("Error finding id" / schema mismatch). Query embedding is bge-m3 via Ollama over HTTP
+# (stdlib only), so there is deliberately NO torch / sentence-transformers here — the
+# venv stays light. Pins captured from the known-good Lair venv on 2026-07-02
+# (chromadb pulls onnxruntime/numpy/tokenizers as wheels; mcp pulls httpx/pydantic).
+# Bump deliberately, then re-run `pds corpus init --force` on every host.
+chromadb==1.5.9
+mcp==1.27.2

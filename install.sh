@@ -37,7 +37,7 @@ fi
 
 # ---- host package manifest (single source of truth; disclosed by setup's preflight) ----
 export DEBIAN_FRONTEND=noninteractive
-CORE_PKGS="bash python3 git tmux pass gnupg jq curl rsync mosh openssh-server"
+CORE_PKGS="bash python3 python3-venv git tmux pass gnupg jq curl rsync mosh openssh-server"
 ENGINE="${PDS_ENGINE:-}"
 if [ -z "$ENGINE" ]; then
   if [ -t 0 ]; then
@@ -138,6 +138,12 @@ run "installing framework → $DEST" bash -c '
 run "initializing swarm (pds init)" env \
   ENGINE="$ENGINE" OLLAMA_MODEL="$OLLAMA_MODEL" CLAUDE_MODEL="$CLAUDE_MODEL" CODEX_MODEL="$CODEX_MODEL" \
   SECRETS_BACKEND="${SECRETS_BACKEND:-pass}" BANDED="${BANDED:-0}" "$DEST/bin/pds" init
+
+# corpus gateway (the "know" faculty): corpus user + chromadb/mcp venv + service. Default-on
+# so a fresh host gets RAG; set PDS_NO_CORPUS=1 for a minimal box that won't use reading-lists.
+if [ "${PDS_NO_CORPUS:-0}" != 1 ]; then
+  run "provisioning corpus gateway (chromadb venv + service)" "$DEST/bin/pds" corpus init
+fi
 
 if [ "$WIZARD" != 1 ]; then
 cat <<EOF
