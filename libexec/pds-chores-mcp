@@ -59,23 +59,50 @@ CREATE TABLE IF NOT EXISTS chore_log (
     UNIQUE(chore_id, day)
 );
 CREATE TABLE IF NOT EXISTS nudge_log (
-    id     INTEGER PRIMARY KEY,
-    person TEXT NOT NULL COLLATE NOCASE,
-    day    TEXT NOT NULL,
-    at     TEXT NOT NULL DEFAULT (datetime('now')),
+    id          INTEGER PRIMARY KEY,
+    person      TEXT NOT NULL COLLATE NOCASE,
+    day         TEXT NOT NULL,
+    at          TEXT NOT NULL DEFAULT (datetime('now')),
+    fired_at    TEXT,                               -- epoch of the first fire today (persistence)
+    repeats     INTEGER NOT NULL DEFAULT 0,
+    repeat_next TEXT,                               -- epoch of the next repeat, NULL = done nagging
     UNIQUE(person, day)
 );
 CREATE TABLE IF NOT EXISTS reminders (
+    id          INTEGER PRIMARY KEY,
+    person      TEXT NOT NULL COLLATE NOCASE,
+    chat_id     TEXT,                               -- resolved at add time, from people
+    text        TEXT NOT NULL,
+    at_time     TEXT NOT NULL,                      -- local HH:MM
+    recurrence  TEXT NOT NULL DEFAULT 'once',       -- 'once' | 'daily'
+    on_date     TEXT,                               -- YYYY-MM-DD for 'once'; NULL for 'daily'
+    active      INTEGER NOT NULL DEFAULT 1,
+    last_fired  TEXT,                               -- YYYY-MM-DD it last fired (dedupe)
+    fired_at    TEXT,                               -- epoch of this cycle's first fire (persistence)
+    repeats     INTEGER NOT NULL DEFAULT 0,
+    repeat_next TEXT,                               -- epoch of the next repeat, NULL = done nagging
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS checklists (
     id         INTEGER PRIMARY KEY,
     person     TEXT NOT NULL COLLATE NOCASE,
-    chat_id    TEXT,                                -- resolved at add time, from people
-    text       TEXT NOT NULL,
-    at_time    TEXT NOT NULL,                       -- local HH:MM
-    recurrence TEXT NOT NULL DEFAULT 'once',        -- 'once' | 'daily'
-    on_date    TEXT,                                -- YYYY-MM-DD for 'once'; NULL for 'daily'
+    name       TEXT NOT NULL,
+    scope      TEXT,                              -- optional room/category
     active     INTEGER NOT NULL DEFAULT 1,
-    last_fired TEXT,                                -- YYYY-MM-DD it last fired (dedupe)
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS checklist_items (
+    id           INTEGER PRIMARY KEY,
+    checklist_id INTEGER NOT NULL,
+    text         TEXT NOT NULL,
+    position     INTEGER NOT NULL DEFAULT 0,
+    active       INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS checklist_done (      -- per-day ticks (resets each day, like chores)
+    item_id INTEGER NOT NULL,
+    day     TEXT NOT NULL,
+    at      TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(item_id, day)
 );
 CREATE TABLE IF NOT EXISTS tasks (
     id           INTEGER PRIMARY KEY,
@@ -106,10 +133,16 @@ def _db():
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA busy_timeout=8000")
     con.executescript(SCHEMA)
-    # migrate: add people.role to an already-created DB (CREATE IF NOT EXISTS won't)
-    if "role" not in [r[1] for r in con.execute("PRAGMA table_info(people)")]:
-        con.execute("ALTER TABLE people ADD COLUMN role TEXT NOT NULL DEFAULT 'child'")
-        con.commit()
+    # migrate: add columns to already-created tables (CREATE IF NOT EXISTS won't)
+    def _addcol(table, col, decl):
+        if col not in [r[1] for r in con.execute("PRAGMA table_info(%s)" % table)]:
+            con.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, col, decl))
+    _addcol("people", "role", "TEXT NOT NULL DEFAULT 'child'")
+    for tbl in ("reminders", "nudge_log"):
+        _addcol(tbl, "fired_at", "TEXT")
+        _addcol(tbl, "repeats", "INTEGER NOT NULL DEFAULT 0")
+        _addcol(tbl, "repeat_next", "TEXT")
+    con.commit()
     return con
 
 
@@ -507,6 +540,35 @@ def t_cancel_reminder(which, person=""):
     return "Cancelled reminder #%d (%s — %s)." % (row["id"], row["person"], row["text"])
 
 
+def t_reschedule_reminder(person, when, which=""):
+    """Move a person's reminder to a new time (a child asking to be reminded later) and reset its
+    nagging state. `which` optional — defaults to their most recent reminder."""
+    parsed = _parse_when(when)
+    if not parsed:
+        return "I couldn't read '%s' as a time — try 'in 20 minutes', 'at 6', or 'tonight'." % when
+    at_time, on_date, recurrence = parsed
+    con = _db()
+    who = (_resolve_people(con, person) or [person])[0]
+    which = str(which).strip()
+    row = None
+    if which.isdigit():
+        row = con.execute("SELECT * FROM reminders WHERE id=? AND active=1", (int(which),)).fetchone()
+    elif which:
+        row = con.execute("SELECT * FROM reminders WHERE active=1 AND person=? AND text LIKE ? ORDER BY id DESC LIMIT 1",
+                          (who, "%" + which + "%")).fetchone()
+    if not row:
+        row = con.execute("SELECT * FROM reminders WHERE active=1 AND person=? ORDER BY id DESC LIMIT 1", (who,)).fetchone()
+    if not row:
+        con.close(); return "I couldn't find a reminder to move for %s." % who
+    con.execute("UPDATE reminders SET at_time=?, on_date=?, recurrence=?, last_fired=NULL, "
+                "fired_at=NULL, repeats=0, repeat_next=NULL WHERE id=?",
+                (at_time, on_date, recurrence, row["id"]))
+    _log(con, "reschedule_reminder", "%s: '%s' -> %s" % (row["person"], row["text"], at_time))
+    con.commit(); con.close()
+    sched = "every day at %s" % at_time if recurrence == "daily" else "at %s on %s" % (at_time, on_date)
+    return "Righto — I'll remind %s about %s %s instead." % (row["person"], row["text"], sched)
+
+
 def _deliver(con, kind, names, body, action):
     """Send `body` (a text reply or 'imgpath\\ncaption' photo) to each resolved person.
     Returns (sent_names, missing_names)."""
@@ -700,6 +762,7 @@ def t_check_in(person):
         con.close(); return "Who did you want me to check on?"
     day = _today()
     done = {r["chore_id"] for r in con.execute("SELECT chore_id FROM chore_log WHERE day=? AND status='done'", (day,))}
+    cl_done = {r["item_id"] for r in con.execute("SELECT item_id FROM checklist_done WHERE day=?", (day,))}
     out = []
     for name in names:
         seen = _last_seen(name)
@@ -714,9 +777,142 @@ def t_check_in(person):
             bits.append("open jobs: " + ", ".join(t["text"] for t in tks))
         if rems:
             bits.append("%d reminder%s pending" % (rems, "" if rems == 1 else "s"))
+        cl = _checklist_progress(con, name, day, cl_done)
+        if cl:
+            bits.append("checklists: " + cl)
         out.append("%s — %s." % (name, "; ".join(bits)))
     con.close()
     return "\n".join(out)
+
+
+# ------------------------------------------------------------------ checklists (Feature: Ellie's lists)
+def _split_items(s):
+    return [x.strip() for x in re.split(r"[,;\n]|\band\b", s or "", flags=re.I) if x.strip()]
+
+
+def _find_checklist(con, person, name):
+    return con.execute("SELECT * FROM checklists WHERE person=? AND active=1 AND name LIKE ? ORDER BY id LIMIT 1",
+                       (person, "%" + (name or "") + "%")).fetchone()
+
+
+def t_add_checklist(person, name, items="", scope=""):
+    """Make a named checklist for a person (optionally a room/scope), seeded with items."""
+    con = _db()
+    who = (_resolve_people(con, person) or [person])[0]
+    cid = con.execute("INSERT INTO checklists(person, name, scope) VALUES (?,?,?)",
+                      (who, name, scope or None)).lastrowid
+    its = _split_items(items)
+    for i, it in enumerate(its):
+        con.execute("INSERT INTO checklist_items(checklist_id, text, position) VALUES (?,?,?)", (cid, it, i))
+    _log(con, "add_checklist", "%s: %s (%d items)" % (who, name, len(its)))
+    con.commit(); con.close()
+    return "Made a '%s' checklist for %s with %d item%s." % (name, who, len(its), "" if len(its) == 1 else "s")
+
+
+def t_add_checklist_item(person, name, item):
+    con = _db()
+    who = (_resolve_people(con, person) or [person])[0]
+    cl = _find_checklist(con, who, name)
+    if not cl:
+        con.close(); return "I couldn't find a '%s' checklist for %s." % (name, who)
+    pos = con.execute("SELECT COALESCE(MAX(position),-1)+1 FROM checklist_items WHERE checklist_id=?", (cl["id"],)).fetchone()[0]
+    con.execute("INSERT INTO checklist_items(checklist_id, text, position) VALUES (?,?,?)", (cl["id"], item, pos))
+    _log(con, "add_checklist_item", "%s/%s: %s" % (who, cl["name"], item))
+    con.commit(); con.close()
+    return "Added '%s' to %s's '%s' checklist." % (item, who, cl["name"])
+
+
+def _item_match(con, person, item):
+    return con.execute(
+        "SELECT ci.*, c.name AS cl_name FROM checklist_items ci JOIN checklists c ON c.id=ci.checklist_id "
+        "WHERE c.person=? AND c.active=1 AND ci.active=1 AND ci.text LIKE ? ORDER BY ci.id LIMIT 1",
+        (person, "%" + item + "%")).fetchone()
+
+
+def t_check_item(person, item):
+    """Tick a checklist item off for today (fuzzy match across the person's checklists)."""
+    con = _db()
+    who = (_resolve_people(con, person) or [person])[0]
+    row = _item_match(con, who, item)
+    if not row:
+        con.close(); return "I couldn't find a checklist item like '%s' for %s." % (item, who)
+    day = _today()
+    try:
+        con.execute("INSERT INTO checklist_done(item_id, day) VALUES (?,?)", (row["id"], day))
+    except sqlite3.IntegrityError:
+        con.close(); return "%s's '%s' was already ticked off today." % (who, row["text"])
+    _log(con, "check_item", "%s: %s" % (who, row["text"]))
+    con.commit()
+    total = con.execute("SELECT COUNT(*) FROM checklist_items WHERE checklist_id=? AND active=1", (row["checklist_id"],)).fetchone()[0]
+    done = con.execute("SELECT COUNT(*) FROM checklist_items WHERE checklist_id=? AND active=1 AND "
+                       "id IN (SELECT item_id FROM checklist_done WHERE day=?)", (row["checklist_id"], day)).fetchone()[0]
+    con.close()
+    tail = " That's the whole '%s' list done — well done!" % row["cl_name"] if done >= total else " (%d of %d on '%s'.)" % (done, total, row["cl_name"])
+    return "Ticked off '%s' for %s.%s" % (row["text"], who, tail)
+
+
+def t_uncheck_item(person, item):
+    con = _db()
+    who = (_resolve_people(con, person) or [person])[0]
+    row = _item_match(con, who, item)
+    if not row:
+        con.close(); return "I couldn't find a checklist item like '%s' for %s." % (item, who)
+    n = con.execute("DELETE FROM checklist_done WHERE item_id=? AND day=?", (row["id"], _today())).rowcount
+    con.commit(); con.close()
+    return "Un-ticked '%s' for %s." % (row["text"], who) if n else "That wasn't ticked off today."
+
+
+def _checklist_lines(con, person, name, day, done_set):
+    q = "SELECT * FROM checklists WHERE person=? AND active=1"
+    args = [person]
+    if name:
+        q += " AND name LIKE ?"; args.append("%" + name + "%")
+    out = []
+    for cl in con.execute(q + " ORDER BY id", args).fetchall():
+        items = con.execute("SELECT * FROM checklist_items WHERE checklist_id=? AND active=1 ORDER BY position, id",
+                            (cl["id"],)).fetchall()
+        nd = sum(1 for it in items if it["id"] in done_set)
+        title = cl["name"] + ((" (%s)" % cl["scope"]) if cl["scope"] else "")
+        out.append("%s — %s (%d/%d):" % (person, title, nd, len(items)))
+        out += ["  %s %s" % ("[x]" if it["id"] in done_set else "[ ]", it["text"]) for it in items]
+    return out
+
+
+def t_checklist(person="", name=""):
+    con = _db()
+    day = _today()
+    done_set = {r["item_id"] for r in con.execute("SELECT item_id FROM checklist_done WHERE day=?", (day,))}
+    people = _resolve_people(con, person) if person else \
+        [r["person"] for r in con.execute("SELECT DISTINCT person FROM checklists WHERE active=1")]
+    lines = []
+    for p in people:
+        lines += _checklist_lines(con, p, name or None, day, done_set)
+    con.close()
+    return "\n".join(lines) if lines else "No checklists%s." % ((" for " + person) if person else "")
+
+
+def t_remove_checklist(person, name):
+    con = _db()
+    who = (_resolve_people(con, person) or [person])[0]
+    cl = _find_checklist(con, who, name)
+    if not cl:
+        con.close(); return "No '%s' checklist for %s." % (name, who)
+    con.execute("UPDATE checklists SET active=0 WHERE id=?", (cl["id"],))
+    _log(con, "remove_checklist", "%s: %s" % (who, cl["name"]))
+    con.commit(); con.close()
+    return "Removed %s's '%s' checklist." % (who, cl["name"])
+
+
+def _checklist_progress(con, person, day, done_set):
+    """Compact 'bathroom 2/4; room 0/3' for check_in. Returns '' if no checklists."""
+    bits = []
+    for cl in con.execute("SELECT * FROM checklists WHERE person=? AND active=1 ORDER BY id", (person,)).fetchall():
+        items = con.execute("SELECT id FROM checklist_items WHERE checklist_id=? AND active=1", (cl["id"],)).fetchall()
+        if not items:
+            continue
+        nd = sum(1 for it in items if it["id"] in done_set)
+        bits.append("%s %d/%d" % (cl["name"], nd, len(items)))
+    return ", ".join(bits)
 
 
 # --------------------------------------------------------------- MCP wiring
@@ -788,6 +984,13 @@ def _register(mcp):
         return t_cancel_reminder(which, person)
 
     @mcp.tool()
+    def reschedule_reminder(person: str, when: str, which: str = "") -> str:
+        """Move a reminder to a new time — use when a child asks to be reminded later ("remind me
+        in 20 minutes instead"). That's perfectly fine; just move it. `when` is natural language;
+        `which` optional (defaults to their most recent reminder)."""
+        return t_reschedule_reminder(person, when, which)
+
+    @mcp.tool()
     def message_now(person: str, text: str) -> str:
         """Send a message RIGHT NOW (not scheduled) to one or more people — relay praise, pass a
         word along. `person` may be one name, several ('Nick and Polly'), or 'the kids'/'everyone'.
@@ -829,10 +1032,44 @@ def _register(mcp):
     @mcp.tool()
     def check_in(person: str) -> str:
         """Get a truthful status on a family member — when they last messaged you, and their
-        chores/jobs/reminders. Use this when someone asks about ANOTHER person ('has Johnny been
-        in touch?', 'did Nick do his chores?'). You do NOT otherwise know what happens in another
-        person's private chat, so CHECK here rather than guessing."""
+        chores/checklists/jobs/reminders. Use this when someone asks about ANOTHER person ('has
+        Johnny been in touch?', 'did Nick do his chores?'). You do NOT otherwise know what happens
+        in another person's private chat, so CHECK here rather than guessing."""
         return t_check_in(person)
+
+    @mcp.tool()
+    def add_checklist(person: str, name: str, items: str = "", scope: str = "") -> str:
+        """Make a named checklist for a person — e.g. add_checklist('Nick','Bathroom',
+        'wipe the sink, clean the mirror, empty the bin', scope='bathroom'). `items` may be
+        comma/semicolon/newline separated. Use for room lists, routines, etc."""
+        return t_add_checklist(person, name, items, scope)
+
+    @mcp.tool()
+    def add_checklist_item(person: str, name: str, item: str) -> str:
+        """Add one item to an existing checklist."""
+        return t_add_checklist_item(person, name, item)
+
+    @mcp.tool()
+    def check_item(person: str, item: str) -> str:
+        """Tick a checklist item off for today (fuzzy match by text). Use when a child says they've
+        done something on their list."""
+        return t_check_item(person, item)
+
+    @mcp.tool()
+    def uncheck_item(person: str, item: str) -> str:
+        """Un-tick a checklist item for today (if ticked by mistake)."""
+        return t_uncheck_item(person, item)
+
+    @mcp.tool()
+    def checklist(person: str = "", name: str = "") -> str:
+        """Show checklists and today's progress — for one person, one named list, or everyone.
+        Use to see how far along someone is."""
+        return t_checklist(person, name)
+
+    @mcp.tool()
+    def remove_checklist(person: str, name: str) -> str:
+        """Remove a person's checklist by name."""
+        return t_remove_checklist(person, name)
 
 
 def _selftest():

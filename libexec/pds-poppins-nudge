@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
-"""pds-poppins-nudge — fire each person's daily chore reminder at their chosen time.
+"""pds-poppins-nudge — fire chore nudges, reminders, and task chases; run every minute (timer).
 
-Run every minute by a systemd timer. For each active person whose reminder_time matches the
-current LOCAL HH:MM and who hasn't already been nudged today, drop a 'scheduled nudge' tick into
-Poppins's inbox IN THAT PERSON'S THREAD. Her poller then composes a warm, context-aware reminder
-(it can see that thread's history and call her chores tools), and the Telegram bridge delivers it
-to that person's chat. So the schedule is just data the family negotiates with her — change a
-reminder_time (via her set_reminder_time tool) and the next tick fires at the new time.
+For each due item it drops a tick into Poppins's inbox in the right person's thread; her poller
+composes a warm message and the telegram bridge delivers it. PERSISTENCE: a CHILD's chore nudge or
+reminder repeats every ~2 min (up to PERSIST_MAX) until they respond (they message Poppins, tracked
+via the bridge log) — then it escalates to the parents and stops. Parents' own reminders fire once.
 
-stdlib only. Idempotent per person per day (nudge_log UNIQUE(person, day)).
-
-Env: PDS_CHORES_DB, SWARM_ROOT.  Dry run (print, don't inject):  pds-poppins-nudge --dry [HH:MM]
+stdlib only. Dry run:  pds-poppins-nudge --dry [HH:MM]
 """
 import datetime
 import os
@@ -21,57 +17,83 @@ import sys
 DB = os.environ.get("PDS_CHORES_DB", "/var/lib/pseudodragonswarm/household/chores.db")
 SWARM = os.environ.get("SWARM_ROOT", "/var/lib/pseudodragonswarm")
 BOT = "poppins"
+TELEGRAM_LOG = os.environ.get("PDS_TELEGRAM_LOG", os.path.join(SWARM, "comms", "transcripts", "telegram.log"))
 
-TASK_CHASE_EVERY_H = 2      # re-chase an unfinished delegated job this often
-TASK_MAX_CHASES = 2         # after this many chases, escalate to whoever asked, and stop nagging
+GRACE = 5                   # catch-up window (min) for a skipped timer minute
+PERSIST_EVERY_MIN = 2       # a child's unanswered nudge/reminder repeats this often
+PERSIST_MAX = 5             # ...up to this many repeats (~10 min), then escalate to parents
 
+TASK_CHASE_EVERY_H = 2
+TASK_MAX_CHASES = 2
+
+NUDGE_BODY = (
+    "[scheduled nudge] It is {person}'s daily reminder time. Look up {person}'s chores for today "
+    "with your chores_today tool, see what is still not done, and send {person} a warm, brief "
+    "reminder of what's left — gently, never nagging. If everything is done, a little praise "
+    "instead. Speak directly to {person}; this is you reaching out, not a reply."
+)
+NUDGE_REPEAT_BODY = (
+    "[reminder — still waiting] {person} hasn't answered your nudge about their chores yet. Send "
+    "another gentle prod — a touch firmer, still kind. Check chores_today first in case some got done."
+)
+REMINDER_BODY = (
+    "[scheduled reminder] Time to remind {person} of something they asked to be reminded about: "
+    "\"{text}\". Send them a warm, brief reminder now — this is you reaching out, not a reply."
+)
+REMINDER_REPEAT_BODY = (
+    "[reminder — still waiting] {person} hasn't responded about \"{text}\" yet. Nudge them again, "
+    "gently but a little more firmly."
+)
+ESCALATE_BODY = (
+    "[escalation] {person} hasn't responded to several reminders about {what}. Let the parent you're "
+    "speaking with know, kindly — {person} may need a hand or a firmer word from a grown-up."
+)
 TASK_CHASE_BODY = (
     "[task reminder] {assignee} still has a job that isn't marked done: \"{text}\". Send {assignee} "
-    "a warm, gentle nudge about it — never nagging, just a kind reminder. If they say it's done, "
-    "mark it done with your task_done tool."
+    "a warm, gentle nudge — never nagging. If they say it's done, mark it done with task_done."
 )
 TASK_ESCALATE_BODY = (
     "[task update] {assignee} still hasn't done the job \"{text}\" that {by} asked about, despite a "
     "couple of gentle reminders. Let {by} know kindly, so they can decide what to do."
 )
 
-NUDGE_BODY = (
-    "[scheduled nudge] It is {person}'s daily reminder time. Look up {person}'s chores for today "
-    "with your chores_today tool, see what is still not done, and send {person} a warm, brief "
-    "reminder of what's left — gently, with your usual spoonful of sugar, never nagging. If "
-    "everything is already done, send a little praise instead. Speak directly to {person}; this "
-    "is you reaching out to them, not a reply."
-)
-
-
-REMINDER_BODY = (
-    "[scheduled reminder] It is time to remind {person} of something they asked you to remind "
-    "them about: \"{text}\". Send {person} a warm, brief reminder now — this is you reaching out "
-    "to them, not a reply. A spoonful of sugar, never a scold."
-)
-
 
 def inject_tick(inbox, person, chat_id, now, body, subject="nudge"):
-    ts = int(now.timestamp())
-    uid = secrets.token_hex(3)
+    ts = int(now.timestamp()); uid = secrets.token_hex(3)
     fn = "%d-%s__from-scheduler.msg" % (ts, uid)
-    # uid in the reply id keeps concurrent ticks to one chat from colliding on the .reply file
-    reply_to = "cli:tg-%s-%s-%d%s" % (BOT, chat_id, ts, uid)
+    reply_to = "cli:tg-%s-%s-%d%s" % (BOT, chat_id, ts, uid)   # uid keeps concurrent replies distinct
     hdr = ("from: scheduler\nto: %s\nsubject: %s\nthread: %s\nreply_to: %s\ndate: %s\n---\n%s\n"
            % (BOT, subject, person, reply_to, now.strftime("%Y-%m-%dT%H:%M:%SZ"), body))
     tmp = os.path.join(inbox, "." + fn)
     with open(tmp, "w") as f:
         f.write(hdr)
-    os.chmod(tmp, 0o644)                     # the poller (poppins) must read it
+    os.chmod(tmp, 0o644)
     os.replace(tmp, os.path.join(inbox, fn))
+
+
+def last_seen_epoch(person):
+    """Epoch of the last time `person` MESSAGED the bot (from the bridge log). 0 if never."""
+    marker = "[%s]:" % person
+    stamp = None
+    try:
+        with open(TELEGRAM_LOG) as fh:
+            for line in fh:
+                if " <- " in line and marker in line:
+                    stamp = line.split(" ", 1)[0]
+    except OSError:
+        return 0
+    try:
+        return int(datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+                   .replace(tzinfo=datetime.timezone.utc).timestamp())
+    except (ValueError, TypeError):
+        return 0
 
 
 def main():
     dry = "--dry" in sys.argv
     now = datetime.datetime.now()
-    # optional override "HH:MM" for testing: pds-poppins-nudge --dry 16:00
+    now_epoch = int(now.timestamp())
     override = next((a for a in sys.argv[1:] if a != "--dry" and ":" in a), None)
-    hhmm = override or now.strftime("%H:%M")
     day = now.strftime("%Y-%m-%d")
     inbox = os.path.join(SWARM, "brains", BOT, "inbox")
     if not os.path.isdir(inbox):
@@ -79,11 +101,6 @@ def main():
     con = sqlite3.connect(DB, timeout=15)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA busy_timeout=8000")
-
-    # CATCH-UP WINDOW: fire anything whose time fell in the last GRACE minutes and hasn't fired
-    # today — so a minute the timer skipped (busy/suspended box) doesn't silently drop a reminder.
-    # Per-day dedup (nudge_log / last_fired) means a window can't double-fire.
-    GRACE = 5
 
     def _min(hm):
         try:
@@ -94,76 +111,147 @@ def main():
     now_min = _min(override) if override else now.hour * 60 + now.minute
 
     def _due(at):
-        d = now_min - _min(at)
-        return 0 <= d <= GRACE
+        return 0 <= now_min - _min(at) <= GRACE
 
-    # Daily CHORE nudges: each active person who has chores, at their reminder_time (once/day).
-    people = con.execute(
-        "SELECT p.* FROM people p WHERE p.active=1 AND p.chat_id IS NOT NULL AND p.chat_id<>'' "
-        "AND EXISTS (SELECT 1 FROM chores c WHERE c.person=p.name AND c.active=1)").fetchall()
-    for p in people:
+    def role(person):
+        r = con.execute("SELECT role FROM people WHERE name=?", (person,)).fetchone()
+        return r["role"] if r else "child"
+
+    def chat_of(person):
+        r = con.execute("SELECT chat_id FROM people WHERE name=?", (person,)).fetchone()
+        return r["chat_id"] if r else None
+
+    def responded_since(person, epoch):
+        return epoch and last_seen_epoch(person) > int(epoch)
+
+    def chores_all_done(person):
+        chores = con.execute("SELECT id FROM chores WHERE person=? AND active=1", (person,)).fetchall()
+        if not chores:
+            return True
+        done = {r["chore_id"] for r in con.execute("SELECT chore_id FROM chore_log WHERE day=? AND status='done'", (day,))}
+        return all(c["id"] in done for c in chores)
+
+    parents = con.execute("SELECT name, chat_id FROM people WHERE role='parent' AND active=1 "
+                          "AND chat_id IS NOT NULL AND chat_id<>''").fetchall()
+
+    def escalate(person, what):
+        if dry:
+            print("would escalate %s (%s) to parents: %s" % (person, what, ", ".join(p["name"] for p in parents)))
+            return
+        for par in parents:
+            if par["name"].lower() == person.lower():
+                continue
+            inject_tick(inbox, par["name"], par["chat_id"], now,
+                        ESCALATE_BODY.format(person=person, what=what), subject="escalate")
+        con.execute("INSERT INTO log(actor,action,detail) VALUES ('scheduler','escalate',?)", ("%s: %s" % (person, what),))
+        con.commit()
+
+    nxt_ep = now_epoch + PERSIST_EVERY_MIN * 60
+
+    # ---- CHORE nudges: first fire (once/day), then persist for children ---------------------
+    for p in con.execute("SELECT p.* FROM people p WHERE p.active=1 AND p.chat_id IS NOT NULL AND p.chat_id<>'' "
+                         "AND EXISTS (SELECT 1 FROM chores c WHERE c.person=p.name AND c.active=1)").fetchall():
         if not _due(p["reminder_time"]):
             continue
         if dry:
-            print("would nudge %s (chat %s) at %s" % (p["name"], p["chat_id"], p["reminder_time"]))
+            print("would nudge %s at %s%s" % (p["name"], p["reminder_time"], " (persist)" if p["role"] == "child" else ""))
             continue
-        try:                                  # claim the slot first: one nudge per person per day
-            con.execute("INSERT INTO nudge_log(person, day) VALUES (?,?)", (p["name"], day))
-            con.commit()
+        try:
+            con.execute("INSERT INTO nudge_log(person, day) VALUES (?,?)", (p["name"], day)); con.commit()
         except sqlite3.IntegrityError:
-            continue                          # already nudged today
+            continue
         inject_tick(inbox, p["name"], p["chat_id"], now, NUDGE_BODY.format(person=p["name"]))
-        con.execute("INSERT INTO log(actor, action, detail) VALUES ('scheduler','nudge',?)",
-                    ("%s @ %s" % (p["name"], p["reminder_time"]),))
+        if p["role"] == "child":
+            con.execute("UPDATE nudge_log SET fired_at=?, repeats=1, repeat_next=? WHERE person=? AND day=?",
+                        (now_epoch, nxt_ep, p["name"], day))
+        con.execute("INSERT INTO log(actor,action,detail) VALUES ('scheduler','nudge',?)", ("%s @ %s" % (p["name"], p["reminder_time"]),))
         con.commit()
 
-    # REMINDERS (one-off + daily): fire those due (within the window) that haven't fired today.
-    rems = con.execute(
-        "SELECT * FROM reminders WHERE active=1 AND chat_id IS NOT NULL AND chat_id<>'' "
-        "AND (last_fired IS NULL OR last_fired<>?) AND (recurrence='daily' OR on_date=?)",
-        (day, day)).fetchall()
-    for r in rems:
-        if not _due(r["at_time"]):
+    # ---- CHORE nudge repeats / escalation ---------------------------------------------------
+    for nl in con.execute("SELECT * FROM nudge_log WHERE day=? AND repeat_next IS NOT NULL AND repeat_next<=?",
+                          (day, now_epoch)).fetchall():
+        person = nl["person"]
+        if responded_since(person, nl["fired_at"]) or chores_all_done(person):
+            if not dry:
+                con.execute("UPDATE nudge_log SET repeat_next=NULL WHERE person=? AND day=?", (person, day)); con.commit()
             continue
         if dry:
-            print("would remind %s (chat %s) at %s: %s" % (r["person"], r["chat_id"], r["at_time"], r["text"]))
+            print("would %s chore nudge for %s (repeats=%d)" % ("escalate" if nl["repeats"] >= PERSIST_MAX else "repeat", person, nl["repeats"]))
             continue
-        # claim first (dedup) so a slow inject can't double-fire on the next tick
-        if r["recurrence"] == "once":
+        if nl["repeats"] >= PERSIST_MAX:
+            con.execute("UPDATE nudge_log SET repeat_next=NULL WHERE person=? AND day=?", (person, day)); con.commit()
+            escalate(person, "their chores")
+        else:
+            chat = chat_of(person)
+            if chat:
+                inject_tick(inbox, person, chat, now, NUDGE_REPEAT_BODY.format(person=person))
+            con.execute("UPDATE nudge_log SET repeats=repeats+1, repeat_next=? WHERE person=? AND day=?",
+                        (nxt_ep, person, day)); con.commit()
+
+    # ---- REMINDERS: first fire (window), then persist for children --------------------------
+    for r in con.execute("SELECT * FROM reminders WHERE active=1 AND chat_id IS NOT NULL AND chat_id<>'' "
+                         "AND (last_fired IS NULL OR last_fired<>?) AND (recurrence='daily' OR on_date=?)",
+                         (day, day)).fetchall():
+        if not _due(r["at_time"]):
+            continue
+        persist = role(r["person"]) == "child"
+        if dry:
+            print("would remind %s at %s: %s%s" % (r["person"], r["at_time"], r["text"], " (persist)" if persist else ""))
+            continue
+        if persist:
+            con.execute("UPDATE reminders SET last_fired=?, fired_at=?, repeats=1, repeat_next=? WHERE id=?",
+                        (day, now_epoch, nxt_ep, r["id"]))
+        elif r["recurrence"] == "once":
             con.execute("UPDATE reminders SET last_fired=?, active=0 WHERE id=?", (day, r["id"]))
         else:
             con.execute("UPDATE reminders SET last_fired=? WHERE id=?", (day, r["id"]))
         con.commit()
-        inject_tick(inbox, r["person"], r["chat_id"], now,
-                    REMINDER_BODY.format(person=r["person"], text=r["text"]), subject="reminder")
-        con.execute("INSERT INTO log(actor, action, detail) VALUES ('scheduler','reminder',?)",
-                    ("%s: %s @ %s" % (r["person"], r["text"], r["at_time"]),))
+        inject_tick(inbox, r["person"], r["chat_id"], now, REMINDER_BODY.format(person=r["person"], text=r["text"]), subject="reminder")
+        con.execute("INSERT INTO log(actor,action,detail) VALUES ('scheduler','reminder',?)", ("%s: %s @ %s" % (r["person"], r["text"], r["at_time"]),))
         con.commit()
 
-    # DELEGATED TASKS: chase open jobs whose next_nudge has come due; escalate after a few tries.
-    now_str = now.strftime("%Y-%m-%d %H:%M")
-    nxt = (now + datetime.timedelta(hours=TASK_CHASE_EVERY_H)).strftime("%Y-%m-%d %H:%M")
-    for tk in con.execute("SELECT * FROM tasks WHERE status='open' AND next_nudge IS NOT NULL "
-                          "AND next_nudge<=?", (now_str,)).fetchall():
-        if dry:
-            what = "escalate" if tk["nudges"] >= TASK_MAX_CHASES else "chase"
-            print("would %s task #%d %s: %s (nudges=%d)" % (what, tk["id"], tk["assignee"], tk["text"], tk["nudges"]))
+    # ---- REMINDER repeats / escalation ------------------------------------------------------
+    def _resolve_reminder(r):
+        if r["recurrence"] == "once":
+            con.execute("UPDATE reminders SET repeat_next=NULL, active=0 WHERE id=?", (r["id"],))
+        else:
+            con.execute("UPDATE reminders SET repeat_next=NULL WHERE id=?", (r["id"],))
+        con.commit()
+
+    for r in con.execute("SELECT * FROM reminders WHERE active=1 AND repeat_next IS NOT NULL AND repeat_next<=?",
+                         (now_epoch,)).fetchall():
+        if responded_since(r["person"], r["fired_at"]):
+            if not dry:
+                _resolve_reminder(r)
             continue
-        if tk["nudges"] >= TASK_MAX_CHASES:                    # escalate once, then stop nagging
+        if dry:
+            print("would %s reminder for %s: %s (repeats=%d)" % ("escalate" if r["repeats"] >= PERSIST_MAX else "repeat", r["person"], r["text"], r["repeats"]))
+            continue
+        if r["repeats"] >= PERSIST_MAX:
+            _resolve_reminder(r)
+            escalate(r["person"], "\"%s\"" % r["text"])
+        else:
+            inject_tick(inbox, r["person"], r["chat_id"], now, REMINDER_REPEAT_BODY.format(person=r["person"], text=r["text"]), subject="reminder")
+            con.execute("UPDATE reminders SET repeats=repeats+1, repeat_next=? WHERE id=?", (nxt_ep, r["id"])); con.commit()
+
+    # ---- DELEGATED TASKS: chase, then escalate ----------------------------------------------
+    now_str = now.strftime("%Y-%m-%d %H:%M")
+    task_nxt = (now + datetime.timedelta(hours=TASK_CHASE_EVERY_H)).strftime("%Y-%m-%d %H:%M")
+    for tk in con.execute("SELECT * FROM tasks WHERE status='open' AND next_nudge IS NOT NULL AND next_nudge<=?", (now_str,)).fetchall():
+        if dry:
+            print("would %s task #%d %s: %s (nudges=%d)" % ("escalate" if tk["nudges"] >= TASK_MAX_CHASES else "chase", tk["id"], tk["assignee"], tk["text"], tk["nudges"]))
+            continue
+        if tk["nudges"] >= TASK_MAX_CHASES:
             con.execute("UPDATE tasks SET next_nudge=NULL WHERE id=?", (tk["id"],)); con.commit()
             if tk["by_chat"] and tk["requested_by"]:
                 inject_tick(inbox, tk["requested_by"], tk["by_chat"], now,
-                            TASK_ESCALATE_BODY.format(assignee=tk["assignee"], text=tk["text"], by=tk["requested_by"]),
-                            subject="task")
-                con.execute("INSERT INTO log(actor,action,detail) VALUES ('scheduler','task_escalate',?)",
-                            ("#%d %s: %s" % (tk["id"], tk["assignee"], tk["text"]),)); con.commit()
+                            TASK_ESCALATE_BODY.format(assignee=tk["assignee"], text=tk["text"], by=tk["requested_by"]), subject="task")
+                con.execute("INSERT INTO log(actor,action,detail) VALUES ('scheduler','task_escalate',?)", ("#%d %s: %s" % (tk["id"], tk["assignee"], tk["text"]),)); con.commit()
             continue
-        con.execute("UPDATE tasks SET nudges=nudges+1, next_nudge=? WHERE id=?", (nxt, tk["id"])); con.commit()
-        if tk["chat_id"]:                                       # gentle chase to the assignee
-            inject_tick(inbox, tk["assignee"], tk["chat_id"], now,
-                        TASK_CHASE_BODY.format(assignee=tk["assignee"], text=tk["text"]), subject="task")
-            con.execute("INSERT INTO log(actor,action,detail) VALUES ('scheduler','task_chase',?)",
-                        ("#%d %s: %s" % (tk["id"], tk["assignee"], tk["text"]),)); con.commit()
+        con.execute("UPDATE tasks SET nudges=nudges+1, next_nudge=? WHERE id=?", (task_nxt, tk["id"])); con.commit()
+        if tk["chat_id"]:
+            inject_tick(inbox, tk["assignee"], tk["chat_id"], now, TASK_CHASE_BODY.format(assignee=tk["assignee"], text=tk["text"]), subject="task")
+            con.execute("INSERT INTO log(actor,action,detail) VALUES ('scheduler','task_chase',?)", ("#%d %s: %s" % (tk["id"], tk["assignee"], tk["text"]),)); con.commit()
     con.close()
 
 
