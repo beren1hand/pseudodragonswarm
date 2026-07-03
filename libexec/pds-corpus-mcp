@@ -13,7 +13,10 @@ that one env var — persona + reading-list, exactly the swarm's bot model.
 """
 import json
 import os
+import pwd
+import re
 import socket
+import subprocess
 import sys
 
 try:
@@ -25,6 +28,7 @@ except ImportError:
 READING_LIST = os.environ.get("PDS_CORPUS_READING_LIST", "").strip()
 SOCK = os.environ.get("PDS_CORPUS_SOCK", "/run/pseudodragonswarm/corpus.sock")
 DEFAULT_TOP_K = int(os.environ.get("PDS_CORPUS_TOP_K", "6"))
+PDS_BIN = os.environ.get("PDS_BIN", "/opt/pseudodragonswarm/bin/pds")
 
 mcp = FastMCP("pds-corpus")
 
@@ -99,6 +103,31 @@ def search_corpus(query: str, top_k: int = DEFAULT_TOP_K) -> str:
             head += f"\n{loc}"
         out.append(f"{head}\n{snippet}\n")
     return "\n".join(out)
+
+
+@mcp.tool()
+def send_mail(to: str, subject: str, body: str) -> str:
+    """Send a short bot-to-bot message (bmail) to another bot in the swarm. Use it to route a
+    finding, question, or fix-request to a sysadmin (e.g. to='hephaestus') when something needs a
+    human or another bot to ACT — you are a reader and can't change the system yourself, so this is
+    how you hand off. Delivered as a file to the recipient's inbox (they read it as untrusted data);
+    a reply, if any, arrives in your own inbox."""
+    to = (to or "").strip()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,30}", to):
+        return "send_mail: 'to' must be a swarm bot name (lowercase letters/digits/_-)."
+    if not (body or "").strip():
+        return "send_mail: refusing to send an empty message."
+    me = pwd.getpwuid(os.getuid()).pw_name          # bare-name scheme: the unix user IS the bot
+    try:
+        r = subprocess.run(
+            [PDS_BIN, "msg", "--from", me, "--to", to,
+             "--subject", (subject or "(no subject)").strip(), body],
+            capture_output=True, text=True, timeout=25)
+    except Exception as e:
+        return f"send_mail: could not invoke the mail command: {e}"
+    if r.returncode != 0:
+        return f"send_mail: delivery failed (rc={r.returncode}): {((r.stderr or r.stdout) or '').strip()[:300]}"
+    return f"Delivered to {to}'s inbox, from {me}, subject '{subject or '(no subject)'}'."
 
 
 if __name__ == "__main__":
