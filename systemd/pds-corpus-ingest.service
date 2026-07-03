@@ -1,0 +1,12 @@
+[Unit]
+Description=pseudodragon corpus ingest (gateway-safe: embed new transcripts into keyhoe)
+After=network-online.target ollama.service
+Wants=network-online.target
+# the embed needs the gateway's own venv + the bge-m3 model on ollama
+Wants=ollama.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/pseudodragonswarm/libexec/pds-corpus-ingest
+# a full nightly delta is small; give it room but don't hang the gateway down forever
+TimeoutStartSec=1800

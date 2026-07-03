@@ -51,6 +51,29 @@ def _ask(payload, timeout=130):
         s.close()
 
 
+def _provenance(m):
+    """Build a human, citable source label + locator from a hit's metadata.
+
+    Generic across corpora: YouTube transcripts carry channel/video_title/video_url/
+    timestamp; text corpora carry author/work/title. Prefer the most specific fields and
+    hand back a jump-to-the-moment URL when we have one — so a bot can cite *which channel,
+    which video, at what time* instead of a bare '· youtube'.
+    """
+    title = m.get("video_title") or m.get("title") or m.get("work") or ""
+    container = m.get("channel") or m.get("author") or ""
+    parts = [p for p in (container, title) if p]
+    label = " — ".join(parts) if parts else (m.get("source") or "")
+    loc, url, ts = "", (m.get("video_url") or m.get("url")), m.get("timestamp_start")
+    if url:
+        if ts not in (None, ""):
+            try:
+                url = f"{url}{'&' if '?' in url else '?'}t={int(float(ts))}s"
+            except (TypeError, ValueError):
+                pass
+        loc = url
+    return label, loc
+
+
 @mcp.tool()
 def search_corpus(query: str, top_k: int = DEFAULT_TOP_K) -> str:
     """Search this bot's own corpus (its reading list) for passages relevant to `query`,
@@ -69,10 +92,12 @@ def search_corpus(query: str, top_k: int = DEFAULT_TOP_K) -> str:
            f"({len(leaves)} corpora: {', '.join(leaves)}) for: {query}\n"]
     for h in hits:
         m = h.get("metadata") or {}
-        src = m.get("work") or m.get("source") or m.get("title") or h.get("corpus", "")
+        label, loc = _provenance(m)
         snippet = " ".join((h.get("document") or "").split())
-        out.append(f"[{h.get('corpus', '')}{(' · ' + str(src)) if src else ''}] "
-                   f"(d={h.get('distance', 0):.3f})\n{snippet}\n")
+        head = f"[{h.get('corpus', '')}{(' · ' + label) if label else ''}]  (d={h.get('distance', 0):.3f})"
+        if loc:
+            head += f"\n{loc}"
+        out.append(f"{head}\n{snippet}\n")
     return "\n".join(out)
 
 

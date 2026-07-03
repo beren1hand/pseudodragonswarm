@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# pds-corpus-ingest — gateway-safe transcript ingest into the keyhoe corpus.
+#
+# Runs as ROOT (pds-corpus-ingest.timer, nightly after the transcript sync). Chroma 1.5.9
+# is single-process, so a writer + the gateway's open handle torns the gateway's cache —
+# AND the gateway only sees new chunks after it reopens the collection anyway. So: stop the
+# gateway, run the embed as the `corpus` user (the sole RW principal over the corpora),
+# restart the gateway. Always restart, even if the embed fails.
+#
+# The embed is incremental (per-file sha1 manifest), so a run with nothing new is a cheap
+# no-op and the gateway is only down for a second or two. Safe to run by hand.
+set -uo pipefail
+
+EMBED="${KEYHOE_EMBED:-/var/lib/pseudodragonswarm/corpora/.ingest/keyhoe-embed.py}"
+PY="${PDS_CORPUS_PYTHON:-/opt/pseudodragonswarm/venv/corpus/bin/python}"
+[ -x "$PY" ]    || { echo "pds-corpus-ingest: corpus venv missing ($PY) — run 'pds corpus init'" >&2; exit 1; }
+[ -f "$EMBED" ] || { echo "pds-corpus-ingest: no embed script at $EMBED — nothing to ingest" >&2; exit 0; }
+
+echo ">> pds-corpus-ingest: stopping gateway for a safe ingest"
+systemctl stop pds-corpus.service || true
+restart(){ echo ">> pds-corpus-ingest: restarting gateway"; systemctl start pds-corpus.service; }
+trap restart EXIT
+
+sudo -u corpus env \
+  OLLAMA_HOST="${OLLAMA_HOST:-http://127.0.0.1:11434}" \
+  PDS_CORPORA_DIR="${PDS_CORPORA_DIR:-/var/lib/pseudodragonswarm/corpora}" \
+  TRANSCRIPTS_ROOT="${TRANSCRIPTS_ROOT:-/var/lib/pseudodragonswarm/data/transcripts}" \
+  "$PY" "$EMBED" "$@"
+rc=$?
+echo ">> pds-corpus-ingest: embed exited rc=$rc"
+exit $rc

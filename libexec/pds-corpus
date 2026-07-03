@@ -187,13 +187,33 @@ def cmd_resolve(reg, name):
     print(f"{name} -> {len(lv)} leaf corpora:\n  " + ", ".join(lv))
 
 
+def _provenance(m):
+    """Human, citable source label + locator from a hit's metadata (see pds-corpus-mcp).
+    YouTube: channel/video_title/video_url/timestamp; texts: author/work/title."""
+    title = m.get("video_title") or m.get("title") or m.get("work") or ""
+    container = m.get("channel") or m.get("author") or ""
+    parts = [p for p in (container, title) if p]
+    label = " — ".join(parts) if parts else (m.get("source") or "")
+    loc, url, ts = "", (m.get("video_url") or m.get("url")), m.get("timestamp_start")
+    if url:
+        if ts not in (None, ""):
+            try:
+                url = f"{url}{'&' if '?' in url else '?'}t={int(float(ts))}s"
+            except (TypeError, ValueError):
+                pass
+        loc = url
+    return label, loc
+
+
 def _print_hits(title, leaves, hits):
     print(f"# {title} ({len(leaves)} corpora) — top {len(hits)} hits\n")
     for h in hits:
         m = h.get("metadata") or {}
-        src = m.get("work") or m.get("source") or m.get("title") or ""
+        label, loc = _provenance(m)
         snip = " ".join((h.get("document") or "").split())[:280]
-        print(f"[{h.get('corpus', '')}{(' · ' + str(src)) if src else ''}]  (d={h.get('distance', 0):.3f})")
+        print(f"[{h.get('corpus', '')}{(' · ' + label) if label else ''}]  (d={h.get('distance', 0):.3f})")
+        if loc:
+            print(f"  {loc}")
         print(f"  {snip}\n")
 
 

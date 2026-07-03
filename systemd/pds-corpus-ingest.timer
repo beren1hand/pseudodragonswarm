@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly corpus ingest — embed newly-synced transcripts (runs after the midnight sync)
+
+[Timer]
+# transcript sync is at midnight; embed the delta at 01:00 so it's had time to land.
+OnCalendar=*-*-* 01:00:00
+Persistent=true
+RandomizedDelaySec=180
+
+[Install]
+WantedBy=timers.target
