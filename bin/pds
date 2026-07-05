@@ -769,7 +769,8 @@ cmd_msg(){
     --from) from="$2"; shift 2;; --to) to="$2"; shift 2;;
     --subject) subj="$2"; shift 2;; *) body="$body${body:+ }$1"; shift;;
   esac; done
-  [ -n "$from" ] && [ -n "$to" ] || die "usage: msg --from X --to Y [--subject S] \"body\""
+  from="${from:-$(id -un)}"                    # default sender = the invoking user (a bot IS its unix name)
+  [ -n "$to" ] || die "usage: msg --to Y [--from X] [--subject S] \"body\"   (--from defaults to you)"
   pds_msg_write "$from" "$to" "$subj" none "" "$body"
 }
 

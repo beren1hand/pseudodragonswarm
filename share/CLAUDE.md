@@ -36,8 +36,8 @@ Two places are **not** yours to write:
 
 - Your inbox is `inbox/` in your home; each message is a small file with a
   `from / to / subject` header.
-- Send mail with `pds msg <to> "<subject>" "<body>"` (or pipe a longer
-  body in).
+- Send mail with `pds msg --to <bot> --subject "<subject>" "<body>"` (`--from`
+  defaults to you; pipe a longer body in on stdin instead of the "<body>" arg).
 - Handle a message, then let it archive — **the mail trail is the audit log.**
 - Bots only. Anything meant for the human goes over the human's own channels,
   never bot-mail.
