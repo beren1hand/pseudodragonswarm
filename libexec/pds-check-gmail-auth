@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""pds-check-gmail-auth — verdict-only health probe for Jane's Gmail authorization.
+
+A "core-task test": does Jane's Gmail OAuth actually still WORK, not just "is a token file
+present". Reads the OAuth client + refresh token, attempts a real token refresh against Google,
+and reports a verdict — NEVER printing any secret. Scotty (low-privilege) runs this via a narrow
+`sudo` grant, so the creds stay readable only by root/owner while Scotty still learns ok/down.
+
+Output contract (consumed by pds-scotty-sweep):
+  line 1        human evidence
+  fix_url: URL  (optional) a link the dashboard can offer to fix this — here, the re-consent URL
+  fix_label: …  (optional) the button text
+  exit code     0 = ok, 2 = down (needs a human), 1 = degraded
+
+The fix is deliberately a LINK (re-auth is the owner's to grant), matching the link-first
+dashboard-fix model.
+"""
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+MCP_DIR = os.environ.get("GMAIL_MCP_DIR", "/home/beren1hand/.gmail-mcp")
+KEYS = os.path.join(MCP_DIR, "gcp-oauth.keys.json")
+CREDS = os.path.join(MCP_DIR, "credentials.json")
+SCOPES = "https://www.googleapis.com/auth/gmail.settings.basic https://www.googleapis.com/auth/gmail.modify"
+
+
+def emit(evidence, code, fix_url=None, fix_label=None):
+    print(evidence)
+    if fix_url:
+        print("fix_url: " + fix_url)
+        print("fix_label: " + (fix_label or "Fix"))
+    sys.exit(code)
+
+
+def consent_url(client_id):
+    return "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode({
+        "client_id": client_id, "redirect_uri": "http://localhost", "response_type": "code",
+        "scope": SCOPES, "access_type": "offline", "prompt": "consent",
+    })
+
+
+def main():
+    try:
+        client = json.load(open(KEYS))
+        client = client.get("installed") or client.get("web") or client
+        cid, csec = client["client_id"], client["client_secret"]
+    except Exception as e:
+        emit("Gmail auth: OAuth client missing/unreadable at %s (%s)" % (KEYS, e), 2)
+
+    fix = consent_url(cid)
+    label = "Re-authorize Gmail"
+    try:
+        creds = json.load(open(CREDS))
+        rt = creds.get("refresh_token")
+    except Exception:
+        rt = None
+    if not rt:
+        emit("Gmail auth DOWN: no refresh token on file — never authorized (or creds wiped).", 2, fix, label)
+
+    data = urllib.parse.urlencode({
+        "client_id": cid, "client_secret": csec, "refresh_token": rt, "grant_type": "refresh_token",
+    }).encode()
+    try:
+        tok = json.load(urllib.request.urlopen(
+            urllib.request.Request(client.get("token_uri", "https://oauth2.googleapis.com/token"), data=data),
+            timeout=25))
+        scope = tok.get("scope", "")
+        have_filters = "gmail.settings" in scope
+        # working, but flag if it lacks the scope Jane needs for filters
+        if not have_filters:
+            emit("Gmail auth degraded: token refreshes but is missing gmail.settings (filters won't work).",
+                 1, fix, "Re-authorize Gmail (add filter scope)")
+        emit("Gmail auth OK — token refresh succeeded.", 0)
+    except urllib.error.HTTPError as e:
+        try:
+            err = json.load(e).get("error", "http_%d" % e.code)
+        except Exception:
+            err = "http_%d" % e.code
+        if err in ("invalid_grant", "invalid_request"):
+            emit("Gmail auth DOWN: refresh token rejected (%s) — expired/revoked, needs re-authorization." % err,
+                 2, fix, label)
+        emit("Gmail auth DOWN: token endpoint error (%s)." % err, 2, fix, label)
+    except Exception as e:
+        # network/transient — degraded, not a hard down (don't cry wolf on a blip)
+        emit("Gmail auth: could not reach Google to verify (%s) — will retry next sweep." % type(e).__name__, 1)
+
+
+if __name__ == "__main__":
+    main()

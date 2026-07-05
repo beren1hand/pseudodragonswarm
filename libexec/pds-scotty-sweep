@@ -47,8 +47,17 @@ def run_check(cid):
         return {"status": "unknown", "evidence": "no runnable check script", "code": -1}
     try:
         r = subprocess.run([path], capture_output=True, text=True, timeout=60)
-        line = (r.stdout.strip().splitlines() or [""])[0][:200]
-        return {"status": VERDICT.get(r.returncode, "down"), "evidence": line, "code": r.returncode}
+        out = r.stdout.strip().splitlines()
+        line = (out or [""])[0][:200]
+        res = {"status": VERDICT.get(r.returncode, "down"), "evidence": line, "code": r.returncode}
+        # A check may offer a FIX the dashboard can surface: `fix_url:`/`fix_label:` lines
+        # (link-first — e.g. an OAuth re-consent URL). Never a secret; just an actionable link.
+        for ln in out[1:]:
+            if ln.startswith("fix_url:"):
+                res["fix_url"] = ln.split(":", 1)[1].strip()
+            elif ln.startswith("fix_label:"):
+                res["fix_label"] = ln.split(":", 1)[1].strip()
+        return res
     except subprocess.TimeoutExpired:
         return {"status": "down", "evidence": "check timed out", "code": 124}
     except Exception as e:
