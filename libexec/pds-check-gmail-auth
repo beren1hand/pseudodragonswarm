@@ -23,7 +23,12 @@ import urllib.parse
 import urllib.request
 
 MCP_DIR = os.environ.get("GMAIL_MCP_DIR", "/home/beren1hand/.gmail-mcp")
-KEYS = os.path.join(MCP_DIR, "gcp-oauth.keys.json")
+# Prefer the WEB OAuth client (one-click dashboard flow: redirects to /gmail/callback). Fall back to
+# the desktop client (loopback: http://localhost, copy the code by hand). The refresh token is tied
+# to the client that issued it, so the refresh test below MUST use the same one.
+_WEB = os.path.join(MCP_DIR, "web-oauth.keys.json")
+KEYS = _WEB if os.path.exists(_WEB) else os.path.join(MCP_DIR, "gcp-oauth.keys.json")
+REDIRECT = "https://dash.pseudodragon.net/gmail/callback" if KEYS == _WEB else "http://localhost"
 CREDS = os.path.join(MCP_DIR, "credentials.json")
 SCOPES = "https://www.googleapis.com/auth/gmail.settings.basic https://www.googleapis.com/auth/gmail.modify"
 
@@ -38,7 +43,7 @@ def emit(evidence, code, fix_url=None, fix_label=None):
 
 def consent_url(client_id):
     return "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode({
-        "client_id": client_id, "redirect_uri": "http://localhost", "response_type": "code",
+        "client_id": client_id, "redirect_uri": REDIRECT, "response_type": "code",
         "scope": SCOPES, "access_type": "offline", "prompt": "consent",
     })
 
