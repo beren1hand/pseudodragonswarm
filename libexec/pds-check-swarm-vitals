@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# pds-check-swarm-vitals — the swarm's own plumbing, in one engineer check:
+#   held bots        state/wake-failed/* (ruling 1 holds — a bot refused to wake)  -> DOWN
+#   mail queue       comms/mail-out/<host>/*.msg older than 30 min                 -> DEGRADED
+#   git hygiene      framework repo / task ledger dirty or unpushed               -> DEGRADED
+# Unprivileged — runs as the engineer bot. Exit 0/1/2; first line = evidence.
+set -u
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
+. "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
+
+down=() warn=()
+
+# held bots — the loudest possible signal
+if [ -d "$SWARM_ROOT/state/wake-failed" ]; then
+  for m in "$SWARM_ROOT/state/wake-failed"/*; do
+    [ -e "$m" ] || continue
+    down+=("bot '$(basename "$m")' HELD after failed resume (clear $m after investigating)")
+  done
+fi
+
+# stuck outbound mail
+if [ -d "$SWARM_ROOT/comms/mail-out" ]; then
+  while read -r f; do
+    warn+=("mail stuck >30min: $(basename "$(dirname "$f")")/$(basename "$f")")
+  done < <(find "$SWARM_ROOT/comms/mail-out" -maxdepth 2 -name '*.msg' -mmin +30 -not -path '*/.sent/*' 2>/dev/null)
+fi
+
+# git hygiene — uncommitted work is work you can lose; unpushed is work only one disk holds
+for repo in "$SWARM_ROOT/projects/pseudodragonswarm" "$SWARM_ROOT/tasks"; do
+  [ -d "$repo/.git" ] || continue
+  g(){ git -c safe.directory="$repo" -C "$repo" "$@"; }
+  n="$(g status --porcelain 2>/dev/null | wc -l)"
+  [ "$n" -gt 0 ] && warn+=("$(basename "$repo"): $n uncommitted change(s)")
+  if g rev-parse --abbrev-ref '@{u}' >/dev/null 2>&1; then
+    a="$(g rev-list --count '@{u}..HEAD' 2>/dev/null || echo 0)"
+    [ "${a:-0}" -gt 0 ] && warn+=("$(basename "$repo"): $a unpushed commit(s)")
+  fi
+done
+
+if [ "${#down[@]}" -gt 0 ]; then
+  echo "${down[0]}$( [ ${#down[@]} -gt 1 ] && printf ' (+%d more)' $((${#down[@]}-1)) )"
+  exit 2
+elif [ "${#warn[@]}" -gt 0 ]; then
+  echo "${warn[0]}$( [ ${#warn[@]} -gt 1 ] && printf ' (+%d more)' $((${#warn[@]}-1)) )"
+  exit 1
+fi
+echo "no held bots, mail flowing, repos clean+pushed"
+exit 0

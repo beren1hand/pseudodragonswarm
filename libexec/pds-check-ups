@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# pds-check-ups — is the box protected against power loss, and does software know?
+#   NUT (upsc) or apcupsd (apcaccess) present + a UPS answering -> OK (+ battery %)
+#   monitoring installed but UPS not answering                  -> DOWN
+#   no UPS monitoring at all                                    -> DOWN (the charter
+#     names the UPS as a thing Scotty must make sure is set up)
+# Unprivileged. Exit 0/1/2; first line = evidence; fix_ lines feed the dashboard.
+set -u
+if command -v upsc >/dev/null 2>&1; then
+  ups="$(upsc -l 2>/dev/null | head -1)"
+  if [ -n "$ups" ]; then
+    st="$(upsc "$ups" ups.status 2>/dev/null)"; ch="$(upsc "$ups" battery.charge 2>/dev/null)"
+    case "$st" in
+      OL*) echo "UPS '$ups' online (battery ${ch:-?}%)"; exit 0;;
+      OB*) echo "UPS '$ups' ON BATTERY (${ch:-?}%)"; exit 2;;
+      *)   echo "UPS '$ups' status: ${st:-unknown} (battery ${ch:-?}%)"; exit 1;;
+    esac
+  fi
+  echo "NUT installed but no UPS answering (upsc -l empty)"; exit 2
+fi
+if command -v apcaccess >/dev/null 2>&1; then
+  st="$(apcaccess -p STATUS 2>/dev/null | tr -d ' ')"
+  ch="$(apcaccess -p BCHARGE 2>/dev/null | tr -d ' ')"
+  case "$st" in
+    ONLINE) echo "UPS online via apcupsd (battery ${ch:-?})"; exit 0;;
+    "")     echo "apcupsd installed but not answering"; exit 2;;
+    *)      echo "UPS status: $st (battery ${ch:-?})"; exit 2;;
+  esac
+fi
+echo "no UPS monitoring configured (nut/apcupsd absent)"
+echo "fix_label: install NUT and plug the UPS data cable in"
+exit 2

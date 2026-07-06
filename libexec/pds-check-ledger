@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# pds-check-ledger — SPEC §8.1: systemd does, git knows, Scotty audits.
+# Diffs the task ledger (tasks/*.task) against systemd reality, BOTH directions:
+#   ledger entry dead/missing  -> DOWN  (a promised job isn't running)
+#   live unit not in ledger    -> DEGRADED (drift: someone built without recording)
+# Unprivileged — runs as the engineer bot. Exit 0/1/2; first line = evidence.
+set -u
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
+. "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
+LEDGER="$SWARM_ROOT/tasks"
+HOSTN="$(pds_local_host)"; HOSTN="${HOSTN:-lair}"
+[ -d "$LEDGER" ] || { echo "no task ledger at $LEDGER"; exit 2; }
+
+bad=() drift=()
+mentioned="$(mktemp)"; trap 'rm -f "$mentioned"' EXIT
+
+for f in "$LEDGER"/*.task; do
+  [ -e "$f" ] || continue
+  host="$(awk -F': ' '$1=="host"{print $2; exit}' "$f")"
+  [ "$host" = "$HOSTN" ] || continue
+  kind="$(awk -F': ' '$1=="kind"{print $2; exit}' "$f")"
+  unit="$(awk -F': ' '$1=="unit"{print $2; exit}' "$f")"
+  title="$(awk -F': ' '$1=="title"{print $2; exit}' "$f")"
+  verify="$(awk -F': ' '$1=="verify"{print $2; exit}' "$f")"
+  [ "$verify" = "manual" ] && continue
+  case "$kind" in
+    timer)
+      echo "$unit" >> "$mentioned"
+      if ! systemctl is-active --quiet "$unit" 2>/dev/null; then
+        bad+=("$unit inactive ($title)")
+      else
+        svc="${unit%.timer}.service"; echo "$svc" >> "$mentioned"
+        res="$(systemctl show -p Result --value "$svc" 2>/dev/null)"
+        [ -n "$res" ] && [ "$res" != success ] && bad+=("$svc last run: $res ($title)")
+      fi;;
+    service)
+      echo "$unit" >> "$mentioned"
+      systemctl is-active --quiet "$unit" 2>/dev/null || bad+=("$unit down ($title)");;
+    cron)
+      fr="$(awk -F': ' '$1=="freshness"{print $2; exit}' "$f")"
+      mh="$(awk -F': ' '$1=="max_age_hours"{print $2; exit}' "$f")"; mh="${mh:-36}"
+      if [ -n "$fr" ]; then
+        if [ ! -e "$fr" ]; then bad+=("$title: freshness file missing ($fr)")
+        else
+          age=$(( ( $(date +%s) - $(stat -c %Y "$fr") ) / 3600 ))
+          [ "$age" -gt "$mh" ] && bad+=("$title: stale ${age}h (max ${mh}h)")
+        fi
+      fi;;
+  esac
+done
+
+# reverse: live pds units the ledger doesn't know
+while read -r u; do
+  grep -qx "$u" "$mentioned" || drift+=("$u live but not in the ledger")
+done < <({ systemctl list-timers --no-legend --plain 2>/dev/null | awk '{print $NF}';
+           systemctl list-units --type=service --state=running --no-legend --plain 2>/dev/null | awk '{print $1}'; } \
+         | grep -E '^pds-' | sort -u)
+
+if [ "${#bad[@]}" -gt 0 ]; then
+  echo "${#bad[@]} ledger job(s) dead: ${bad[0]}$( [ ${#bad[@]} -gt 1 ] && printf ' (+%d more)' $((${#bad[@]}-1)) )"
+  printf '%s\n' "${bad[@]:1}" 2>/dev/null | sed 's/^/  /'
+  exit 2
+elif [ "${#drift[@]}" -gt 0 ]; then
+  echo "drift: ${drift[0]}$( [ ${#drift[@]} -gt 1 ] && printf ' (+%d more)' $((${#drift[@]}-1)) )"
+  printf '%s\n' "${drift[@]:1}" 2>/dev/null | sed 's/^/  /'
+  exit 1
+fi
+echo "ledger and reality agree ($(ls "$LEDGER"/*.task 2>/dev/null | wc -l) entries, host $HOSTN)"
+exit 0
