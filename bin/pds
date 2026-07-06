@@ -121,16 +121,26 @@ EOF
 cmd_deploy(){
   pds_need_root deploy
   local src="${1:-$SWARM_ROOT/projects/pseudodragonswarm}"
+  # Deploy targets the CANONICAL prefix — never $PDS_PREFIX, which self-locates to
+  # wherever THIS script lives. Running `./bin/pds deploy` from the repo used to
+  # "deploy" the repo onto itself, copy fresh units, and repoint /usr/local/bin/pds
+  # at the repo while /opt silently rotted. (PDS_DEPLOY_PREFIX is a test override.)
+  local dst="${PDS_DEPLOY_PREFIX:-/opt/pseudodragonswarm}"
   [ -f "$src/bin/pds" ] || die "deploy: '$src' is not the framework source (no bin/pds there)"
-  echo ">> deploying $src -> $PDS_PREFIX"
+  [ "$(readlink -f "$src")" = "$(readlink -f "$dst")" ] && die "deploy: source IS the deploy target ($dst) — run from the repo checkout"
+  echo ">> deploying $src -> $dst"
   # replace everything EXCEPT the built venv (pip artifact, not in git)
-  rsync -a --delete --no-o --no-g --exclude=.git --exclude=venv "$src"/ "$PDS_PREFIX"/
-  chown -R root:root "$PDS_PREFIX"; chmod -R u=rwX,go=rX "$PDS_PREFIX"
-  chmod 0755 "$PDS_PREFIX"/bin/* "$PDS_PREFIX"/lib/engine/* "$PDS_PREFIX"/lib/secrets/* 2>/dev/null || true
-  find "$PDS_PREFIX"/libexec -type f -exec chmod 0755 {} + 2>/dev/null || true
-  cp "$PDS_PREFIX"/systemd/*.service "$PDS_PREFIX"/systemd/*.timer /etc/systemd/system/ 2>/dev/null || true
-  systemctl daemon-reload 2>/dev/null || true
-  ln -sf "$PDS_PREFIX/bin/pds" /usr/local/bin/pds; ln -sf "$PDS_PREFIX/bin/pds" /usr/local/bin/pseudodragonswarm
+  rsync -a --delete --no-o --no-g --exclude=.git --exclude=venv "$src"/ "$dst"/
+  chown -R root:root "$dst"; chmod -R u=rwX,go=rX "$dst"
+  chmod 0755 "$dst"/bin/* "$dst"/lib/engine/* "$dst"/lib/secrets/* 2>/dev/null || true
+  find "$dst"/libexec -type f -exec chmod 0755 {} + 2>/dev/null || true
+  # System mutations (units, the /usr/local/bin symlinks) happen ONLY for a real
+  # deploy — a PDS_DEPLOY_PREFIX sandbox run must never touch the live system.
+  if [ -z "${PDS_DEPLOY_PREFIX:-}" ]; then
+    cp "$dst"/systemd/*.service "$dst"/systemd/*.timer /etc/systemd/system/ 2>/dev/null || true
+    systemctl daemon-reload 2>/dev/null || true
+    ln -sf "$dst/bin/pds" /usr/local/bin/pds; ln -sf "$dst/bin/pds" /usr/local/bin/pseudodragonswarm
+  fi
   echo ">> deployed. Restart any daemon whose unit changed:  systemctl restart pds-nexus pds-corpus"
 }
 
