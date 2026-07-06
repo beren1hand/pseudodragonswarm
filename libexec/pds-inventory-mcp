@@ -6,7 +6,7 @@ what's low, and the shopping list of things the family has requested. ANY bot in
 group can wire this server into its .mcp.json and share the one inventory — the household
 analogue of the corpus gateway (knowledge is shared via corpus; household state via this).
 
-Storage: one SQLite DB (default /var/lib/pseudodragonswarm/inventory/inventory.db), WAL mode so
+Storage: one SQLite DB (default /var/lib/pseudodragonswarm/household/inventory.db), WAL mode so
 multiple bots' clients can read/write concurrently. We set umask(0o2) so the -wal/-shm files
 stay group-writable across the different bot users. The DB file + dir are group `inv`, mode 2770.
 No daemon: SQLite is the single source of truth; the schema is created idempotently here.
@@ -15,7 +15,7 @@ Least-privilege: a bot gets ONLY these fixed tools — never a shell, never raw 
 file directly. (Poppins lives on Telegram; she must not be able to inject her way past these.)
 
 Env:
-  PDS_INVENTORY_DB     path to the shared DB (default /var/lib/pseudodragonswarm/inventory/inventory.db)
+  PDS_INVENTORY_DB     path to the shared DB (default /var/lib/pseudodragonswarm/household/inventory.db)
   PDS_INVENTORY_ACTOR  who is acting (the bot name) — stamped into the audit log
 
 Self-test (no MCP client, temp DB):  pds-inventory-mcp selftest
@@ -26,7 +26,7 @@ import sys
 
 os.umask(0o002)   # so WAL/SHM files created here are group-writable (multi-bot, same `inv` group)
 
-DB_PATH = os.environ.get("PDS_INVENTORY_DB", "/var/lib/pseudodragonswarm/inventory/inventory.db")
+DB_PATH = os.environ.get("PDS_INVENTORY_DB", "/var/lib/pseudodragonswarm/household/inventory.db")
 ACTOR = os.environ.get("PDS_INVENTORY_ACTOR") or __import__("getpass").getuser()
 
 SCHEMA = """

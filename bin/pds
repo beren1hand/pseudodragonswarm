@@ -466,10 +466,9 @@ EOF
       "$PDS_PREFIX/libexec/pds-security-sweep" >/dev/null 2>&1 || true   # one sweep now so 'audit' has something
     fi
   fi
-  # every bot gets an SFTP drop zone (symmetric ACL: the human + the bot, never the brain) — `pds share`
-  bash "$PDS_PREFIX/libexec/pds-share" "$name" >/dev/null 2>&1 \
-    && echo ">> drop zone ready:  ~/drop/$name/  (SFTP here; the bot reads/moves from it)" \
-    || echo ">> WARN: could not create drop zone for $name (run: pds share $name)"
+  # Drop zones are created ON FIRST USE (`pds share <bot>`), not at birth —
+  # pre-creating one per bot filled the tree with 24 empty dirs nobody touched.
+  echo ">> (need a file-drop later? run: pds share $name)"
   return 0
 }
 
