@@ -604,15 +604,60 @@ cmd_attach(){
   while [ $# -gt 0 ]; do case "$1" in --project|-p) proj="${2:-}"; shift 2;; *) shift;; esac; done
   pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
   pds_bot_is_local "$bot" || die "'$bot' lives on host '$(pds_bot_host "$bot")' — reach it by mail (pds msg --to $bot) or SSH to that machine"
-  # cwd-inference: if no project was named and you're standing INSIDE a project tree, launch that
-  # project's instance of this bot. The desk lives in a group-only dir the human can't stat, so we
-  # confirm/act via the passwordless `sudo pds` grant. So: `cd` into a project, type the bot name:
+  # WHICH THREAD? A persona with desks has SEVERAL living threads — the library
+  # (its own brain) plus one per project desk. When more than one exists and the
+  # human is at a terminal, SHOW the choice (Steve, 2026-07-06: make the
+  # multiplicity visible) — defaulting to what the cwd implies, Enter accepts.
+  # Explicit @project, non-interactive callers, and single-thread bots skip the
+  # menu and behave exactly as before. Desk dirs are group-only (the human can't
+  # stat them), so enumeration goes through the passwordless `sudo pds` grant.
+  local iproj menu_done=""
+  iproj="$(pds_project_from_cwd)"
+  if [ -z "$proj" ] && [ -t 0 ] && [ -t 1 ]; then
+    local _user; _user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"; _user="${_user:-$(pds_user "$bot")}"
+    local desks=() d
+    while IFS= read -r d; do [ -n "$d" ] && desks+=("$d"); done < <(sudo -n pds list-desks "$bot" 2>/dev/null)
+    local offer_new=""
+    if [ -n "$iproj" ] && [ "$(pds_bot_mind "$bot")" = threaded ] && ! printf '%s\n' "${desks[@]:-}" | grep -qx "$iproj"; then
+      offer_new="$iproj"
+    fi
+    if [ $(( ${#desks[@]} + ${offer_new:+1} + 0 )) -ge 1 ]; then
+      # candidates: 1 = the library, then one per desk (+ optionally a new desk here)
+      local labels=() targets=() live def=1 i=1
+      live="-"; sudo -n -u "$_user" tmux -L "pds-$bot" has-session -t "$bot" 2>/dev/null && live="live"
+      labels+=("$bot  (the library — its own brain)  [$live]"); targets+=("")
+      for d in "${desks[@]:-}"; do
+        [ -n "$d" ] || continue
+        i=$((i+1)); live="-"
+        sudo -n -u "$_user" tmux -L "pds-$bot" has-session -t "$bot@$d" 2>/dev/null && live="live"
+        labels+=("$bot@$d  [$live]"); targets+=("$d")
+        [ "$d" = "$iproj" ] && def=$i
+      done
+      if [ -n "$offer_new" ]; then
+        i=$((i+1)); labels+=("$bot@$offer_new  (new desk here)"); targets+=("+$offer_new"); def=$i
+      fi
+      echo "'$bot' has ${#labels[@]} threads:" >&2
+      local n=0
+      for d in "${labels[@]}"; do n=$((n+1)); printf '  %s%d) %s\n' "$([ $n -eq $def ] && echo '*' || echo ' ')" "$n" "$d" >&2; done
+      printf 'which? [%d] ' "$def" >&2
+      local ans=""; read -r ans; ans="${ans:-$def}"
+      case "$ans" in *[!0-9]*|"") ans=$def;; esac
+      [ "$ans" -ge 1 ] && [ "$ans" -le ${#labels[@]} ] || ans=$def
+      local sel="${targets[$((ans-1))]}"
+      case "$sel" in
+        "")  proj="";;
+        +*)  echo ">> creating $bot's desk on '${sel#+}'…" >&2
+             sudo -n pds spawn "$bot" --project "${sel#+}" >/dev/null 2>&1 && proj="${sel#+}";;
+        *)   proj="$sel";;
+      esac
+      menu_done=1
+    fi
+  fi
+  # cwd-inference (non-interactive callers / single-thread bots — the original path):
   #   - desk already there      -> attach it (the project's persistent session).
   #   - NO desk yet, THREADED bot -> CREATE the desk (a new project gets a new persistent session).
   #   - UNIVERSAL bot (one mind for the whole system) -> the SINGLETON; never a per-project clone.
-  # The behavior is keyed off the bot's DECLARED mind (registry col6), not a runtime proxy.
-  if [ -z "$proj" ]; then
-    local iproj; iproj="$(pds_project_from_cwd)"
+  if [ -z "$proj" ] && [ -z "$menu_done" ]; then
     if [ -n "$iproj" ]; then
       if sudo -n pds has-desk "$bot" "$iproj" >/dev/null 2>&1; then
         proj="$iproj"                                          # existing project session
@@ -1832,6 +1877,10 @@ case "$cmd" in
   mind) cmd_mind "$@";;
   instances) cmd_instances "$@";;
   has-desk) [ -d "$(pds_desk "${1:?bot}" "${2:?proj}")" ];;   # internal: exit 0 if <bot> has a desk on <proj> (cwd-inference)
+  list-desks)  # internal: print <bot>'s desk projects, one per line (attach's thread menu)
+    for _d in "$SWARM_ROOT"/projects/*/.bots/"${1:?bot}"/; do
+      [ -d "$_d" ] && basename "$(dirname "$(dirname "$_d")")"
+    done; exit 0;;
   archive-project) cmd_archive_project "$@";;
   mindmap-commit) cmd_mindmap_commit "$@";;
   audit) cmd_audit "$@";;
