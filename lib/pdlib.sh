@@ -60,7 +60,10 @@ pds_msg_write(){
   local rhost; rhost="$(pds_bot_host "$to")"
   if [ -n "$rhost" ] && [ "$rhost" != "-" ] && [ "$rhost" != "$(pds_local_host)" ]; then
     destdir="$SWARM_ROOT/comms/mail-out/$rhost"
-    [ -d "$destdir" ] || mkdir -p "$destdir" 2>/dev/null || true
+    # group-writable (2770): any bot stages here, and the COURIER (a different
+    # uid) must be able to reserve files out of it — the sender's umask must not
+    # decide that.
+    [ -d "$destdir" ] || { mkdir -p "$destdir" 2>/dev/null; chmod 2770 "$destdir" 2>/dev/null; } || true
   else
     case "$to" in
       nexus|swarm) destdir="$SWARM_ROOT/comms/nexus/inbox" ;;

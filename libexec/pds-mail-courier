@@ -33,12 +33,20 @@ for hostdir in "$OUT"/*/; do
   fi
   for f in "$hostdir"/*.msg; do
     [ -e "$f" ] || continue
-    if ssh -o BatchMode=yes -o ConnectTimeout=10 "$dest" sudo -n /usr/local/bin/pds msg-deliver < "$f" >/dev/null 2>&1; then
-      mkdir -p "$OUT/.sent/$host"
-      mv "$f" "$OUT/.sent/$host/$(basename "$f")"
+    # RESERVE FIRST: move the file out of the queue before delivering. If the mv
+    # fails we skip (never deliver a file we can't retire — that's how duplicate
+    # sends every tick happen); if delivery fails we move it back and retry later.
+    mkdir -p "$OUT/.sent/$host" 2>/dev/null || true
+    hold="$OUT/.sent/$host/$(basename "$f")"
+    if ! mv "$f" "$hold" 2>/dev/null; then
+      echo "cannot reserve $(basename "$f") (queue dir perms?) — held to avoid duplicate sends"
+      held=$((held+1)); continue
+    fi
+    if ssh -o BatchMode=yes -o ConnectTimeout=10 "$dest" sudo -n /usr/local/bin/pds msg-deliver < "$hold" >/dev/null 2>&1; then
       echo "carried: $(basename "$f") -> $host"
       carried=$((carried+1))
     else
+      mv "$hold" "$f" 2>/dev/null || echo "WARN: could not requeue $(basename "$f") — left in .sent/$host"
       echo "held (delivery failed, will retry): $(basename "$f") -> $host"
       held=$((held+1))
     fi

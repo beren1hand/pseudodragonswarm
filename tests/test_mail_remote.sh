@@ -30,6 +30,8 @@ check "pds_bot_known sees remote bots (mail addressing)" pds_bot_known farbot
 p="$(pds_msg_write tester farbot "hello cloud" none "" "ping across machines")"
 assert_contains "remote mail staged to mail-out/<host>" "$p" "$T/comms/mail-out/cloud/"
 check "staged file carries headers" grep -q '^to: farbot$' "$p"
+assert_eq "queue subdir is group-writable 2770 (courier must reserve from it)" \
+  "2770" "$(stat -c %a "$T/comms/mail-out/cloud")"
 
 # --- local mail unaffected ---
 p2="$(pds_msg_write tester locbot "hello local" none "" "same-box note")"
