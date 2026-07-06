@@ -1789,6 +1789,7 @@ case "$cmd" in
   say) cmd_say "$@";;
   attach) cmd_attach "$@";;
   wake) cmd_wake "$@";;
+  gpp) exec "$PDS_PREFIX/libexec/pds-gpp" "$@";;
   ingest) cmd_ingest "$@";;
   init-ingest) cmd_init_ingest;;
   relocate-brain) cmd_relocate_brain "$@";;
