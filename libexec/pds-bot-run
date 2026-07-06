@@ -145,6 +145,10 @@ def main():
                     break
     except OSError:
         pass
+    # HOME/CLAUDE_CONFIG_DIR follow the REGISTRY-resolved brain (the unit no longer
+    # hardcodes brains/<bot> — that path is wrong for every relocated bot).
+    os.environ["HOME"] = brain
+    os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(brain, ".claude")
     ecfg = os.path.join(brain, "engine.conf")          # per-bot engine override
     if os.path.exists(ecfg):
         for line in open(ecfg):
