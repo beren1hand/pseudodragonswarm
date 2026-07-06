@@ -137,7 +137,7 @@ cmd_deploy(){
   # System mutations (units, the /usr/local/bin symlinks) happen ONLY for a real
   # deploy — a PDS_DEPLOY_PREFIX sandbox run must never touch the live system.
   if [ -z "${PDS_DEPLOY_PREFIX:-}" ]; then
-    cp "$dst"/systemd/*.service "$dst"/systemd/*.timer /etc/systemd/system/ 2>/dev/null || true
+    cp "$dst"/systemd/*.service "$dst"/systemd/*.timer "$dst"/systemd/*.path /etc/systemd/system/ 2>/dev/null || true
     systemctl daemon-reload 2>/dev/null || true
     ln -sf "$dst/bin/pds" /usr/local/bin/pds; ln -sf "$dst/bin/pds" /usr/local/bin/pseudodragonswarm
   fi
