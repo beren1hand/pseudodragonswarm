@@ -879,7 +879,22 @@ cmd_doctor(){
     chk "corpus venv (chromadb/mcp)"  "$PDS_PREFIX/venv/corpus/bin/python -c 'import chromadb, mcp'"
     chk "corpus gateway active"        "pds_systemctl is-active pds-corpus.service"
   fi
-  local b; for b in $(pds_bots); do chk "bot $b active" "pds_systemctl is-active pds-bot@$b.service"; done
+  # Lifecycle-aware bot check (SPEC §2.4): a bot is healthy if EITHER supervision
+  # flavor is live (pds-bot@ headless loop, pds-remote@ interactive session). A bot
+  # that is down is FAIL only for always-up roles (sysadmin/engineering); everyone
+  # else sleeps by design — asleep is a state, not a failure.
+  local b r
+  for b in $(pds_bots); do
+    r="$(pds_bot_role "$b")"
+    if pds_systemctl is-active "pds-bot@$b.service" >/dev/null 2>&1 || \
+       pds_systemctl is-active "pds-remote@$b.service" >/dev/null 2>&1; then
+      printf '  [ ok ] bot %s active\n' "$b"
+    elif [ "$r" = sysadmin ] || [ "$r" = engineering ]; then
+      printf '  [FAIL] bot %s DOWN (role %s is always-up)\n' "$b" "$r"; fail=1
+    else
+      printf '  [ ok ] bot %s asleep (wake-on-demand)\n' "$b"
+    fi
+  done
   [ $fail -eq 0 ] && echo "ALL GREEN" || echo "SOME CHECKS FAILED"
   return $fail
 }
