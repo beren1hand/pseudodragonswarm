@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# pds-remote-launch <bot> <iname> <workdir> <log> -- <claude-flags…>
+#
+# Runs INSIDE the bot's tmux pane (launched by pds-remote-run or `pds remote`).
+# The ONE place a remote-control claude session is started — and the ONE place
+# the identity charter's ruling 1 is enforced: WAKE = RESUME, NEVER FRESH.
+#
+#   1. plain resume        claude <flags> --remote-control <iname>
+#   2. the marker case     a CLEANLY-ended session exits "No deferred tool
+#      marker found… Provide a prompt to continue." (stdout, invisible to the
+#      stderr tee). Retrying WITH a wake prompt resumes the SAME thread —
+#      verified live 2026-07-06 (chalmers answered in-context).
+#   3. still failing       REFUSE a fresh session. Drop a wake-failed marker,
+#      bmail the engineer + the forge, exit 86. The bot stays down until a
+#      sysadmin looks — a held bot is recoverable; a reincarnated one is not.
+#
+# On success the marker is cleared (a past failure episode is over).
+set -u
+bot="${1:?bot}"; iname="${2:?iname}"; workdir="${3:?workdir}"; log="${4:?log}"
+shift 4; [ "${1:-}" = "--" ] && shift
+
+mark="$(dirname "$log")/${bot}.wake-failed"
+wake_prompt="[pds wake] The supervisor resumed your thread. No action needed — check your inbox if you were expecting work."
+
+cd "$workdir" || exit 1
+
+if ! printf '%s ' "$@" | grep -qE -- '--continue|--resume'; then
+  # a bot's FIRST launch (new-bot / explicit reset) — fresh is correct exactly here
+  exec claude "$@" --remote-control "$iname" 2> >(tee -a "$log" >&2)
+fi
+
+claude "$@" --remote-control "$iname" 2> >(tee -a "$log" >&2)
+rc=$?
+if [ $rc -ne 0 ]; then
+  echo "[pds] plain resume failed (rc=$rc) — retrying with a wake prompt (same thread)" | tee -a "$log" >&2
+  claude "$@" --remote-control "$iname" "$wake_prompt" 2> >(tee -a "$log" >&2)
+  rc=$?
+fi
+if [ $rc -ne 0 ]; then
+  echo "[pds] RESUME FAILED TWICE (rc=$rc) — refusing a fresh session (charter ruling 1: wake resumes, never reincarnates)." | tee -a "$log" >&2
+  touch "$mark" 2>/dev/null || true
+  pds msg --to scotty     --subject "wake failed: $iname" "Resume failed twice (rc=$rc); the bot is HELD DOWN rather than reincarnated (charter ruling 1). Investigate: pds logs $bot — then remove $mark to let the supervisor retry." >/dev/null 2>&1 || true
+  pds msg --to hephaestus --subject "wake failed: $iname" "Resume failed twice (rc=$rc) for $iname. Held down, not reincarnated. Marker: $mark" >/dev/null 2>&1 || true
+  exit 86
+fi
+rm -f "$mark" 2>/dev/null || true
+exit 0

@@ -691,6 +691,43 @@ cmd_attach(){
   exec sudo -n -u "$user" tmux -L "$sock" attach -t "$target"
 }
 
+# ---------------------------------------------------------------- wake
+# pds wake <bot> — THE one wake path (charter ruling 1 / SPEC §2.4). Every channel
+# that needs a sleeping bot up — scheduler, launcher, nexus, mail hooks — calls
+# this. Wake = resume the thread: a live session is a no-op; a supervised bot gets
+# its unit started; an on-demand claude bot gets its session resumed detached; a
+# headless bot gets its poller started. NOTHING here can start a fresh session —
+# the launch path is pds-remote-launch, which holds + pages instead.
+cmd_wake(){
+  pds_need_root wake
+  local bot="${1:?usage: wake <bot>}"
+  pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
+  pds_bot_is_local "$bot" || die "'$bot' lives on host '$(pds_bot_host "$bot")' — wake it there (or just mail it: pds msg --to $bot)"
+  local user sock
+  user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"; user="${user:-$(pds_user "$bot")}"
+  sock="pds-$bot"
+  # the wake-failed hold: waking past it needs a human/sysadmin to clear it first
+  local mark; mark="$(pds_brain "$bot")/.logs/$bot.wake-failed"
+  [ -f "$mark" ] && die "'$bot' is HELD after a failed resume (ruling 1 — no reincarnation). Investigate 'pds logs $bot', then remove $mark"
+  if sudo -n -u "$user" tmux -L "$sock" has-session -t "$bot" 2>/dev/null; then
+    echo "$bot is awake."; return 0
+  fi
+  if systemctl is-enabled "pds-remote@$bot.service" >/dev/null 2>&1; then
+    systemctl start "pds-remote@$bot.service"
+  elif [ "$(_bot_engine "$bot")" = claude ]; then
+    cmd_remote "$bot" --detach
+  else
+    systemctl start "pds-bot@$bot.service" 2>/dev/null || die "no wake path for '$bot' (engine $(_bot_engine "$bot"))"
+    echo "$bot is up (headless poller)."; return 0
+  fi
+  local i=0
+  until sudo -n -u "$user" tmux -L "$sock" has-session -t "$bot" 2>/dev/null; do
+    i=$((i+1)); [ "$i" -ge 30 ] && { [ -f "$mark" ] && die "$bot HELD: resume failed (see pds logs $bot)"; die "$bot did not come up within 30s (pds logs $bot)"; }
+    sleep 1
+  done
+  echo "$bot is awake (thread resumed)."
+}
+
 # ---------------------------------------------------------------- relocate-brain
 # Move a bot's brain (home dir) to a new path under brains/ — e.g. for a
 # human-legible layout (brains/sysadmins/hephaestus_artificer) while the Unix
@@ -1376,20 +1413,14 @@ cmd_remote(){
   # display; richer full-pane capture is a separate follow-up — see session-observability task.)
   local log="$brain/.logs/$iname.log"
   mkdir -p "$brain/.logs" 2>/dev/null; chown "$user:$GROUP" "$brain/.logs" 2>/dev/null || true
-  # RESUME FALLBACK (the chalmers bug, 2026-06-15): `claude --continue/--resume --remote-control`
-  # ONLY resumes a session left mid-deferred-tool. A CLEANLY-ended session exits with "No deferred
-  # tool marker found in the resumed session" — printed to STDOUT, which the stderr-tee misses — so
-  # the pane dies INVISIBLY (empty log). Supervised bots dodge it because a restart kills them
-  # mid-flight (marker present); an on-demand instance the user exits cleanly does not. Fix: try the
-  # resume; on ANY nonzero exit, relaunch FRESH (no --continue) — a fresh remote-control session
-  # always comes up healthy. A genuinely resumable session still resumes on the first try.
-  local fresh; fresh="$(printf '%s' "$flags" | sed -E 's/(^| )(--continue|--resume [^ ]+)//g; s/  +/ /g; s/^ +| +$//g')"
+  # RESUME (the chalmers bug, 2026-06-15, RE-RULED 2026-07-06 by charter ruling 1):
+  # `--continue --remote-control` exits "No deferred tool marker…" on a CLEANLY-ended
+  # session — but retrying WITH a wake prompt resumes the SAME thread (verified live).
+  # ALL of that logic lives in pds-remote-launch, the one enforcement point:
+  # plain resume -> wake-prompt resume -> alert + hold. NEVER a fresh session —
+  # the old fresh-fallback silently reincarnated bots and is banned.
   local inner
-  if [ "$flags" != "$fresh" ]; then
-    inner="cd '$workdir' && { claude $flags --remote-control '$iname' 2> >(tee -a '$log' >&2); rc=\$?; [ \$rc -eq 0 ] || { echo \"[pds] resume failed (rc=\$rc) — starting a fresh session\" | tee -a '$log' >&2; exec claude $fresh --remote-control '$iname' 2> >(tee -a '$log' >&2); }; }"
-  else
-    inner="cd '$workdir' && exec claude $flags --remote-control '$iname' 2> >(tee -a '$log' >&2)"
-  fi
+  inner="exec $PDS_PREFIX/libexec/pds-remote-launch '$bot' '$iname' '$workdir' '$log' -- $flags"
   # SHELL=/bin/bash: bot users are nologin, so without it tmux runs the pane command through
   # /usr/sbin/nologin and the session exits instantly ("[exited]"). `new-session -A` = attach the
   # existing session or create it. This is what let an on-demand interactive bot (Sangha) drop its
@@ -1401,11 +1432,10 @@ cmd_remote(){
   if [ -n "$detach" ]; then
     sudo -u "$user" tmux -L "pds-$bot" kill-session -t "$iname" 2>/dev/null || true
     # RESUME the thread, DETACHED — wake the seat AS ITSELF (identity charter, docs/IDENTITY.md: a
-    # pseudodragon IS its session; resume, don't reincarnate). Reuse the SAME resume-fallback $inner
-    # as an attached launch (try --continue; on a nonzero exit, fall back to a fresh session). The
-    # interactive "resume from summary?" prompt no longer blocks us headlessly — the caller
-    # (anvil.launch) answers it with the recommended choice. A genuinely unresumable session still
-    # falls through to fresh, so the seat always comes up.
+    # pseudodragon IS its session; resume, don't reincarnate). Reuse the SAME $inner
+    # (pds-remote-launch) as an attached launch: plain resume -> wake-prompt resume ->
+    # alert + hold. A genuinely unresumable session HOLDS and pages the engineers
+    # (charter ruling 1) — it never comes up as a stranger wearing the name.
     sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" SHELL=/bin/bash \
       tmux -L "pds-$bot" "${fopt[@]}" new-session -d -s "$iname" "$inner"
     echo ">> '$iname' launched detached (headless, resuming its session)."
@@ -1612,6 +1642,7 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   start|stop|restart|status [name|--all]
   say <bot> "message"       send a message and print the reply
   attach <bot>              open a bot's live session at your terminal (detach: Ctrl-b d)
+  wake <bot>                THE wake path: resume a sleeping bot's thread (no-op if awake; never fresh)
   relocate-brain <bot> <brains/group/dir> [--dry-run]   move a bot's brain (legible layout; username unchanged)
   msg --from X --to Y [--subject S] "body"   bot-to-bot mail
   inbox <bot> [--read]      list/read a bot's inbox
@@ -1721,6 +1752,7 @@ case "$cmd" in
   status) cmd_bots;;
   say) cmd_say "$@";;
   attach) cmd_attach "$@";;
+  wake) cmd_wake "$@";;
   relocate-brain) cmd_relocate_brain "$@";;
   msg) cmd_msg "$@";;
   msg-deliver) cmd_msg_deliver "$@";;
