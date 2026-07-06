@@ -702,7 +702,21 @@ cmd_relocate_brain(){
   echo "     jsonl : $oldenc -> $newenc"
   if [ "$dry" = 1 ]; then echo "   (dry-run — no changes made)"; return 0; fi
 
-  echo "   1/6 stopping session"; pds_systemctl stop "pds-remote@$name.service" 2>/dev/null || true; sleep 1
+  echo "   1/6 stopping session"
+  # Stop BOTH supervision flavors, and remember which were live so step 6 restarts
+  # exactly what was running — never waking a sleeping bot, never orphaning a live one.
+  local was_remote=0 was_bot=0
+  systemctl is-active --quiet "pds-remote@$name.service" 2>/dev/null && was_remote=1
+  systemctl is-active --quiet "pds-bot@$name.service" 2>/dev/null && was_bot=1
+  pds_systemctl stop "pds-remote@$name.service" 2>/dev/null || true
+  pds_systemctl stop "pds-bot@$name.service" 2>/dev/null || true
+  # A session launched outside systemd (pds remote / a launcher) holds the brain via
+  # its own tmux server; end it cleanly so the mv doesn't strand its open paths.
+  if sudo -u "$user" tmux -L "pds-$name" has-session 2>/dev/null; then
+    echo "       ending non-systemd tmux server pds-$name"
+    sudo -u "$user" tmux -L "pds-$name" kill-server 2>/dev/null || true
+  fi
+  sleep 1
   echo "   2/6 moving brain"
   mkdir -p "$(dirname "$new")"; chgrp "$GROUP" "$(dirname "$new")" 2>/dev/null || true; chmod 2755 "$(dirname "$new")" 2>/dev/null || true
   mv "$old" "$new"
@@ -740,7 +754,10 @@ PY
     echo "       passwd home for $user is $cur_home — left as-is (service sets HOME)"
   fi
   pds_set_bot_home "$name" "$newrel"
-  echo "   6/6 restarting session"; pds_systemctl start "pds-remote@$name.service" 2>/dev/null || true
+  echo "   6/6 restarting session (only what was live before)"
+  if [ "$was_remote" = 1 ]; then pds_systemctl start "pds-remote@$name.service" 2>/dev/null || true; fi
+  if [ "$was_bot" = 1 ]; then pds_systemctl start "pds-bot@$name.service" 2>/dev/null || true; fi
+  [ "$was_remote" = 0 ] && [ "$was_bot" = 0 ] && echo "       bot was asleep — left asleep (wake resumes the thread)"
   # Voice bots: claude re-chmods .claude on first start at the NEW encoded path,
   # which collapses the nexus traverse-ACL's mask. Re-grant after it settles (the
   # ACLs themselves rode the mv; only .claude's mask needs restoring). Loop until
