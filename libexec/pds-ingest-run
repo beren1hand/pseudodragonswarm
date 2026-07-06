@@ -87,9 +87,17 @@ PY
     write_meta pdf;;
   *.mp3|*.wav|*.m4a|*.opus|*.flac|*.ogg)
     [ -r "$resource" ] || fail "cannot read audio file $resource"
-    "$PY" -c "import faster_whisper" 2>/dev/null || fail "faster-whisper not in the corpus venv"
-    echo "   transcribing (faster-whisper; first run downloads the model)…"
-    "$PY" - "$resource" "$txt" <<'PY' || fail "transcription failed"
+    WX="$PDS_PREFIX/venv/whisperx/bin/python"
+    if [ "$speakers" = 1 ] && [ -x "$WX" ]; then
+      # the rescued WhisperX+pyannote pipeline (GPU): speaker-attributed turns.
+      # Degrades to single-stream inside pds-diarize if the HF token is absent.
+      echo "   transcribing + diarizing (whisperx large-v3, GPU)…"
+      "$WX" "$PDS_PREFIX/libexec/pds-diarize.py" "$resource" "$txt" \
+            --stats "${txt%.txt}.speakers.json" || fail "diarization pipeline failed"
+    else
+      "$PY" -c "import faster_whisper" 2>/dev/null || fail "faster-whisper not in the corpus venv"
+      echo "   transcribing (faster-whisper; first run downloads the model)…"
+      "$PY" - "$resource" "$txt" <<'PY' || fail "transcription failed"
 import sys
 from faster_whisper import WhisperModel
 src, out = sys.argv[1:3]
@@ -99,7 +107,8 @@ with open(out, "w") as f:
     for s in segs:
         f.write(f"[{int(s.start)//60:02d}:{int(s.start)%60:02d}] {s.text.strip()}\n")
 PY
-    [ "$speakers" = 1 ] && echo "   NOTE: speaker-aware requested — diarization engine not yet installed (mono transcript delivered)"
+      [ "$speakers" = 1 ] && echo "   NOTE: speaker-aware requested but whisperx venv missing — mono transcript delivered"
+    fi
     write_meta audio;;
   http://*|https://*)
     python3 - "$resource" "$txt" <<'PY' || fail "fetch/extract failed"
