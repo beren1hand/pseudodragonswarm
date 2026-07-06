@@ -596,6 +596,7 @@ cmd_attach(){
   case "$bot" in *@*) proj="${bot#*@}"; bot="${bot%@*}";; esac
   while [ $# -gt 0 ]; do case "$1" in --project|-p) proj="${2:-}"; shift 2;; *) shift;; esac; done
   pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
+  pds_bot_is_local "$bot" || die "'$bot' lives on host '$(pds_bot_host "$bot")' — reach it by mail (pds msg --to $bot) or SSH to that machine"
   # cwd-inference: if no project was named and you're standing INSIDE a project tree, launch that
   # project's instance of this bot. The desk lives in a group-only dir the human can't stat, so we
   # confirm/act via the passwordless `sudo pds` grant. So: `cd` into a project, type the bot name:
@@ -796,6 +797,33 @@ cmd_msg(){
   from="${from:-$(id -un)}"                    # default sender = the invoking user (a bot IS its unix name)
   [ -n "$to" ] || die "usage: msg --to Y [--from X] [--subject S] \"body\"   (--from defaults to you)"
   pds_msg_write "$from" "$to" "$subj" none "" "$body"
+}
+
+# msg-deliver — the RECEIVING half of cross-machine mail. Reads one message file on
+# stdin, validates the 'to:' header names a LOCAL bot, and lands it atomically in that
+# bot's inbox. Invoked over SSH by a peer machine's courier (typically as a forced
+# command), so it trusts nothing: name pattern, locality, and size are all checked.
+cmd_msg_deliver(){
+  pds_need_root "msg-deliver"
+  local raw to from
+  raw="$(head -c 262144)"                        # 256K cap — mail is notes, not payloads
+  [ -n "$raw" ] || die "msg-deliver: empty message on stdin"
+  to="$(printf '%s\n' "$raw" | awk -F': ' '/^to: /{print $2; exit}')"
+  from="$(printf '%s\n' "$raw" | awk -F': ' '/^from: /{print $2; exit}')"
+  case "$to" in ""|*[!a-z0-9_-]*) die "msg-deliver: bad or missing 'to:' header";; esac
+  case "$from" in ""|*[!a-z0-9_-]*) die "msg-deliver: bad or missing 'from:' header";; esac
+  pds_bot_known "$to" || die "msg-deliver: unknown recipient '$to'"
+  pds_bot_is_local "$to" || die "msg-deliver: '$to' is not local to this machine (host $(pds_bot_host "$to"))"
+  local destdir ts rand fn tmp
+  destdir="$(pds_brain "$to")/inbox"
+  [ -d "$destdir" ] || die "msg-deliver: no inbox for '$to' ($destdir)"
+  ts=$(date +%s); rand=$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
+  fn="${ts}-${rand}__from-${from}.msg"; tmp="$destdir/.tmp.$fn"
+  printf '%s\n' "$raw" > "$tmp"
+  chown "$(awk -F'\t' -v n="$to" '$1==n{print $3; exit}' "$(pds_registry)")":"$GROUP" "$tmp" 2>/dev/null || true
+  chmod 0660 "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$destdir/$fn"
+  echo "delivered: $to <- $from"
 }
 
 cmd_inbox(){
@@ -1685,6 +1713,7 @@ case "$cmd" in
   attach) cmd_attach "$@";;
   relocate-brain) cmd_relocate_brain "$@";;
   msg) cmd_msg "$@";;
+  msg-deliver) cmd_msg_deliver "$@";;
   inbox) cmd_inbox "$@";;
   bots) cmd_bots;;
   auth)

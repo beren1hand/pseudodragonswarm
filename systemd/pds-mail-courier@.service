@@ -1,0 +1,10 @@
+[Unit]
+Description=pseudodragon — cross-machine mail courier (instance = the SSH-holding user)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=%i
+Environment=PDS_PREFIX=/opt/pseudodragonswarm
+ExecStart=/opt/pseudodragonswarm/libexec/pds-mail-courier
+Nice=10

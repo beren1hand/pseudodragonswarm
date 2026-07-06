@@ -538,6 +538,9 @@ SWARM_VARLIB=/var/lib/pseudodragonswarm
 SWARM_RUN=/run/pseudodragonswarm
 SWARM_SRV=/var/lib/pseudodragonswarm
 GROUP=pseudodragonswarm
+SWARM_HOST=lair                     # THIS machine's name in registry host terms (§0, §6.2);
+                                    # /etc/pseudodragonswarm/hosts.tsv (host<TAB>ssh-dest)
+                                    # gives the mail courier its routes (§3.4)
 ENGINE=claude                       # claude | ollama | codex | gemini | aider
 IRC_HOST=127.0.0.1
 IRC_PORT=6667

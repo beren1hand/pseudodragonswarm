@@ -51,12 +51,22 @@ pds_now_iso(){ date -u +%Y-%m-%dT%H:%M:%SZ; }
 pds_tmux_conf(){ printf '%s/share/pds-session.tmux.conf\n' "$PDS_PREFIX"; }
 
 # pds_msg_write <from> <to> <subject> <reply_to> <thread> <body>  -> prints path
+# Cross-machine (charter ruling 3): when the recipient's registry host (col7) is
+# another machine, the SAME message file is staged to comms/mail-out/<host>/ and
+# the courier (pds-mail-courier, a timer) carries it over SSH. Mail is async by
+# definition — a down host just means the queue holds it. Files either way.
 pds_msg_write(){
   local from="$1" to="$2" subj="$3" rto="${4:-none}" thread="${5:-}" body="$6" destdir
-  case "$to" in
-    nexus|swarm) destdir="$SWARM_ROOT/comms/nexus/inbox" ;;
-    *)            destdir="$(pds_brain "$to")/inbox" ;;
-  esac
+  local rhost; rhost="$(pds_bot_host "$to")"
+  if [ -n "$rhost" ] && [ "$rhost" != "-" ] && [ "$rhost" != "$(pds_local_host)" ]; then
+    destdir="$SWARM_ROOT/comms/mail-out/$rhost"
+    [ -d "$destdir" ] || mkdir -p "$destdir" 2>/dev/null || true
+  else
+    case "$to" in
+      nexus|swarm) destdir="$SWARM_ROOT/comms/nexus/inbox" ;;
+      *)            destdir="$(pds_brain "$to")/inbox" ;;
+    esac
+  fi
   [ -d "$destdir" ] || { echo "pds_msg_write: no inbox for '$to' ($destdir)" >&2; return 1; }
   local ts rand fn tmp
   ts=$(date +%s); rand=$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
@@ -91,9 +101,12 @@ pds_register_bot(){
   mind="${6:-}"
   [ -n "$mind" ] || mind="$(awk -F'\t' -v n="$1" '$1==n{print $6; exit}' "$reg" 2>/dev/null)"
   [ -n "$mind" ] || mind=universal                 # safe default: never auto-clones per project
+  # host (col7): preserved on re-registration like home/mind; empty = this machine.
+  local host; host="${7:-}"
+  [ -n "$host" ] || host="$(awk -F'\t' -v n="$1" '$1==n{print $7; exit}' "$reg" 2>/dev/null)"
   tmp="$(mktemp "$(dirname "$reg")/.bots.XXXXXX")"
   awk -F'\t' -v n="$1" '$1!=n' "$reg" > "$tmp" 2>/dev/null || true
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-core}" "$home" "$mind" >> "$tmp"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-core}" "$home" "$mind" "$host" >> "$tmp"
   chmod 0644 "$tmp"; mv -f "$tmp" "$reg"
 }
 # Set/replace a bot's home (col5). Leaves every other row byte-identical.
@@ -112,9 +125,19 @@ pds_set_bot_mind(){
   awk -F'\t' -v OFS='\t' -v n="$1" -v m="$2" '$1==n{$5=$5; $6=m} {print}' "$reg" > "$tmp"
   chmod 0644 "$tmp"; mv -f "$tmp" "$reg"
 }
-pds_bots(){ local reg; reg="$(pds_registry)"; [ -f "$reg" ] && cut -f1 "$reg" | sed '/^$/d' || true; }
+# host (col7, optional): which machine the bot lives on ('lair', 'cloud', …).
+# Empty/'-' = this machine. The LOCAL machine's own name is SWARM_HOST in pds.conf;
+# hosts.tsv (/etc/pseudodragonswarm/hosts.tsv: host<TAB>ssh-destination) gives the
+# courier its route. pds_bots deliberately returns LOCAL bots only — every existing
+# consumer (doctor, auth loops, launchers) is a local operation; use pds_bots_all
+# for the global roster (mail addressing, pds bots display).
+pds_local_host(){ printf '%s' "${SWARM_HOST:-}"; }
+pds_bot_host(){ local reg h; reg="$(pds_registry)"; h="$(awk -F'\t' -v n="$1" '$1==n{print $7; exit}' "$reg" 2>/dev/null)"; printf '%s' "$h"; }
+pds_bot_is_local(){ local h; h="$(pds_bot_host "$1")"; [ -z "$h" ] || [ "$h" = "-" ] || [ "$h" = "$(pds_local_host)" ]; }
+pds_bots_all(){ local reg; reg="$(pds_registry)"; [ -f "$reg" ] && cut -f1 "$reg" | sed '/^$/d' || true; }
+pds_bots(){ local b; for b in $(pds_bots_all); do pds_bot_is_local "$b" && printf '%s\n' "$b"; done; }
 pds_bot_role(){ local reg; reg="$(pds_registry)"; [ -f "$reg" ] && awk -F'\t' -v n="$1" '$1==n{print $2; exit}' "$reg"; }
-pds_bot_known(){ local b; for b in $(pds_bots); do [ "$b" = "$1" ] && return 0; done; return 1; }
+pds_bot_known(){ local b; for b in $(pds_bots_all); do [ "$b" = "$1" ] && return 0; done; return 1; }
 
 # read one KEY=VALUE from a bot's engine.conf-style file (trailing # comment + ws trimmed).
 pds_conf_get(){ awk -F= -v k="$2" '$1==k{sub(/^[^=]*=/,"");sub(/[[:space:]]*#.*$/,"");gsub(/^[[:space:]]+|[[:space:]]+$/,"");print;exit}' "$1" 2>/dev/null; }

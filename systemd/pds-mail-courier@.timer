@@ -1,0 +1,10 @@
+[Unit]
+Description=pseudodragon — carry queued cross-machine mail every 2 minutes
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=2min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

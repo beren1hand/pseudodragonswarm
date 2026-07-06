@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# pds-mail-courier — the SENDING half of cross-machine mail (charter ruling 3).
+#
+# Walks comms/mail-out/<host>/*.msg and carries each message over SSH to that
+# host's `pds msg-deliver`. Routes come from /etc/pseudodragonswarm/hosts.tsv
+# (host<TAB>ssh-destination); the SSH identity is whatever user this unit runs
+# as (the existing inter-machine keys — no new trust anchors). Delivered mail
+# moves to comms/mail-out/.sent/<host>/ (move-don't-delete; the audit trail);
+# failures stay queued and retry on the next tick. A host with no route is
+# left queued and logged — mail is async, the route can arrive later.
+#
+#   pds-mail-courier [--once]        (systemd timer runs it; --once is the same)
+set -uo pipefail
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
+. "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
+
+OUT="$SWARM_ROOT/comms/mail-out"
+HOSTS="/etc/pseudodragonswarm/hosts.tsv"
+[ -d "$OUT" ] || exit 0
+
+route_for(){ awk -F'\t' -v h="$1" '$1==h{print $2; exit}' "$HOSTS" 2>/dev/null; }
+
+carried=0 held=0
+for hostdir in "$OUT"/*/; do
+  [ -d "$hostdir" ] || continue
+  host="$(basename "$hostdir")"
+  [ "$host" = ".sent" ] && continue
+  dest="$(route_for "$host")"
+  if [ -z "$dest" ]; then
+    n="$(ls -1 "$hostdir"/*.msg 2>/dev/null | wc -l)"
+    [ "$n" -gt 0 ] && { echo "no route for host '$host' — $n message(s) held (add it to $HOSTS)"; held=$((held+n)); }
+    continue
+  fi
+  for f in "$hostdir"/*.msg; do
+    [ -e "$f" ] || continue
+    if ssh -o BatchMode=yes -o ConnectTimeout=10 "$dest" sudo -n /usr/local/bin/pds msg-deliver < "$f" >/dev/null 2>&1; then
+      mkdir -p "$OUT/.sent/$host"
+      mv "$f" "$OUT/.sent/$host/$(basename "$f")"
+      echo "carried: $(basename "$f") -> $host"
+      carried=$((carried+1))
+    else
+      echo "held (delivery failed, will retry): $(basename "$f") -> $host"
+      held=$((held+1))
+    fi
+  done
+done
+[ "$carried" -gt 0 ] || [ "$held" -gt 0 ] && echo "courier: $carried carried, $held held"
+exit 0
