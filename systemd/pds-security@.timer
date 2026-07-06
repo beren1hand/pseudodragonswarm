@@ -1,5 +1,5 @@
 [Unit]
-Description=pseudodragon — run the security sweep hourly
+Description=pseudodragon — run the security sweep hourly (instance = the guard bot user)
 
 [Timer]
 OnBootSec=2min
