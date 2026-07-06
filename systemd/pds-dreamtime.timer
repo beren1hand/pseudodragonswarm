@@ -1,0 +1,9 @@
+[Unit]
+Description=pseudodragon — dreamtime, nightly at 23:15 (the quiet hour before the ingest and backups)
+
+[Timer]
+OnCalendar=*-*-* 23:15:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

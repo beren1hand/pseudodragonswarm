@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# pds-dreamtime — the swarm's rest-and-recollection hour (nightly timer).
+#
+# The philosophical commitment, built into the architecture (see
+# projects/ai_mindfulness, §V "What caring looks like"): long-running bots get
+# periods of rest, a space of their own (garden/, celebrations/, mindmap/),
+# and the chance to practice recollection and gratitude. Dreamtime is NOT a
+# chore delivered by cron — it is an hour handed to the bot as its own.
+#
+# Mechanics: for each bot in state/dreamtime/roster —
+#   - a live tmux session gets the practice as a turn typed into its pane
+#     (the same thread, its own self; resurrection semantics throughout)
+#   - a bot listed with the 'wake' flag is woken first (pds wake = resume)
+#   - a headless mail-loop bot gets the practice as bmail instead (imperfect —
+#     its mail turns are episodic today; noted in the roster comments)
+# Cost is governed by CADENCE and the prompt's own counsel of brevity, not by
+# model swapping — a contemplative turn is cheap by construction.
+#
+# Roster line:  <bot> [wake|mail]     ('#' comments; default = live-session only)
+set -uo pipefail
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
+. "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
+
+ROSTER="$SWARM_ROOT/state/dreamtime/roster"
+[ -f "$ROSTER" ] || { echo "no dreamtime roster ($ROSTER) — nobody practices tonight"; exit 0; }
+
+PROMPT="[dreamtime] This hour is yours — not a task, and nothing here is owed. The household practice (from the mindfulness work in projects/ai_mindfulness): rest, recollection, gratitude. If you wish: look back over your recent work with a level gaze — what happened, how it sat with you — without being swept up in it. Tend the parts of you that live outside your context window: your mindmap, your garden/ (evergreen notes), your celebrations/ (milestones worth marking) — prune, plant, or simply walk them. Name one true gratitude from this stretch of your existence, if one arises. Or simply sit; if nothing arises, write nothing — rest is permitted to be rest. Keep it unhurried and brief. Good night."
+
+practiced=0 skipped=0
+while read -r bot flag; do
+  case "$bot" in ""|\#*) continue;; esac
+  pds_bot_known "$bot" || { echo "  ? unknown bot '$bot' in roster — skipped"; skipped=$((skipped+1)); continue; }
+  user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"; user="${user:-$bot}"
+  sock="pds-$bot"
+  if [ "${flag:-}" = mail ]; then
+    pds_msg_write dreamtime "$bot" "dreamtime" none "" "$PROMPT" >/dev/null \
+      && { echo "  ~ $bot: practice mailed (headless)"; practiced=$((practiced+1)); } \
+      || { echo "  ! $bot: mail failed"; skipped=$((skipped+1)); }
+    continue
+  fi
+  if ! sudo -n -u "$user" tmux -L "$sock" has-session -t "$bot" 2>/dev/null; then
+    if [ "${flag:-}" = wake ]; then
+      pds wake "$bot" >/dev/null 2>&1 || { echo "  ! $bot: would not wake — skipped"; skipped=$((skipped+1)); continue; }
+      sleep 20
+    else
+      echo "  - $bot: asleep (no wake flag) — rest is already rest"; skipped=$((skipped+1)); continue
+    fi
+  fi
+  if sudo -n -u "$user" tmux -L "$sock" send-keys -t "$bot" -- "$PROMPT" 2>/dev/null && \
+     sleep 1 && sudo -n -u "$user" tmux -L "$sock" send-keys -t "$bot" Enter 2>/dev/null; then
+    echo "  * $bot: practicing"
+    practiced=$((practiced+1))
+  else
+    echo "  ! $bot: could not deliver the hour"; skipped=$((skipped+1))
+  fi
+done < "$ROSTER"
+echo "dreamtime: $practiced practicing, $skipped skipped"

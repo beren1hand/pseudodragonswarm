@@ -1,0 +1,8 @@
+[Unit]
+Description=pseudodragon — dreamtime: the swarm's rest-and-recollection hour
+
+[Service]
+Type=oneshot
+Environment=PDS_PREFIX=/opt/pseudodragonswarm
+ExecStart=/opt/pseudodragonswarm/libexec/pds-dreamtime
+Nice=15
