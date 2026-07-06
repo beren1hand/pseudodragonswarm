@@ -727,6 +727,7 @@ type is *what the bot is for*, role is *what its uid can do*:
 | Engineer | `guard`, `engineer` | reads everything, writes nothing but its own brain + reports |
 | Assistant | `assistant` | its own service creds only; sleeps when idle (§2.4) |
 | GPP | `chatbot` | shared low-priv `pds-chat` uid; a nick and a corpus, no reach |
+| Researcher | `researcher` | own uid; brings knowledge home via `pds ingest` (the spool does the privileged work); no other reach |
 | Worker | `worker` | own uid; write access = exactly one project directory |
 
 - **`cyclops`** — full-power coding peer (own uid, scoped sudo): builder/fixer.
@@ -740,6 +741,13 @@ type is *what the bot is for*, role is *what its uid can do*:
 - **`assistant`** — Jane: local helper with *only* her own service creds.
 - **`chatbot`** — stateless conversational persona on the shared `pds-chat` uid
   (the autophilosophers' base role).
+- **`researcher`** — Keyhoe/Swanson: hunts information, files it locally with
+  provenance. Its one verb is `pds ingest <resource> --corpus <name>` — a bot
+  call drops a spool request (`spool/ingest/`, group-writable) and the
+  `pds-ingest.path` unit fires the root worker: fetch -> convert (yt-dlp subs,
+  pdftotext, faster-whisper for audio, stdlib web extract) -> gateway-safe
+  embed (bge-m3, provenance metadata) -> result mail to the requester. No
+  sudo anywhere: the spool is the privilege boundary.
 - **`worker`** — a project-specific bot ("the website bot", "the book bot"):
   own uid, member of that one project's group, write access to that project
   dir and its own brain, nothing else. The write rule (§4) IS its leash.
