@@ -51,8 +51,22 @@ def known_bots(swarm):
     return bots
 
 
+def brain_of(swarm, bot):
+    """The registry's home column (col5) when set, else the brains/<bot> default —
+    same resolution as pds_brain/pds-bot-run, so a relocated bot keeps receiving."""
+    reg = os.path.join(swarm, "state", "bots.tsv")
+    try:
+        for line in open(reg):
+            p = line.rstrip("\n").split("\t")
+            if p and p[0] == bot and len(p) > 4 and p[4].strip():
+                return os.path.join(swarm, p[4].strip())
+    except OSError:
+        pass
+    return os.path.join(swarm, "brains", bot)
+
+
 def deliver(swarm, to, raw):
-    dest = os.path.join(swarm, "brains", to, "inbox")
+    dest = os.path.join(brain_of(swarm, to), "inbox")
     if not os.path.isdir(dest):
         return False
     fn = "%d-%s__routed.msg" % (int(time.time() * 1000), secrets.token_hex(3))
