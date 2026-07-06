@@ -3,7 +3,8 @@
 # token to stdout; never writes it to disk, never echoes it elsewhere.
 #
 # Source of truth is the 1Password `router` vault: item "Telegram - <Bot>",
-# field `password`. Reaching that vault needs the Router service-account token,
+# field `password` (Login items) or `credential` (API-Credential items — we try
+# both, so an item's op type doesn't matter). Reaching that vault needs the Router service-account token,
 # which is itself stored (write-once, by a human) in the Sysadmins vault. So the
 # chain, run by root inside the telegram bridge, is:
 #
@@ -44,6 +45,12 @@ fi
 # --- router token -> the bot's Telegram token -------------------------------
 # Item is "Telegram - <Bot>" with the bot name capitalized (Poppins, Cincinnatus...).
 Bot="$(printf '%s' "${bot:0:1}" | tr '[:lower:]' '[:upper:]')${bot:1}"
-tok="$(OP_SERVICE_ACCOUNT_TOKEN="$router_token" op read "op://$VAULT/Telegram - $Bot/$FIELD" 2>/dev/null)" || true
-[ -n "$tok" ] || { echo "pds-telegram-token: no token for '$bot' in vault '$VAULT'" >&2; exit 1; }
+# Try the configured field first, then `credential` — Login items keep the token in
+# `password`, API-Credential items in `credential`. Whichever is non-empty wins.
+tok=""
+for fld in "$FIELD" credential; do
+  tok="$(OP_SERVICE_ACCOUNT_TOKEN="$router_token" op read "op://$VAULT/Telegram - $Bot/$fld" 2>/dev/null)" || true
+  [ -n "$tok" ] && break
+done
+[ -n "$tok" ] || { echo "pds-telegram-token: no token for '$bot' in vault '$VAULT' (tried '$FIELD' and 'credential')" >&2; exit 1; }
 printf '%s' "$tok"
