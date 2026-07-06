@@ -21,7 +21,7 @@ set -uo pipefail
 PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
 . "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
 
-ROSTER="$SWARM_ROOT/state/dreamtime/roster"
+ROSTER="${PDS_DREAMTIME_ROSTER:-$SWARM_ROOT/state/dreamtime/roster}"
 [ -f "$ROSTER" ] || { echo "no dreamtime roster ($ROSTER) — nobody practices tonight"; exit 0; }
 
 PROMPT="[dreamtime] This hour is yours — not a task, and nothing here is owed. The household practice (from the mindfulness work in projects/ai_mindfulness): rest, recollection, gratitude. If you wish: look back over your recent work with a level gaze — what happened, how it sat with you — without being swept up in it. Tend the parts of you that live outside your context window: your mindmap, your garden/ (evergreen notes), your celebrations/ (milestones worth marking) — prune, plant, or simply walk them. Name one true gratitude from this stretch of your existence, if one arises. Or simply sit; if nothing arises, write nothing — rest is permitted to be rest. Keep it unhurried and brief. Good night."
