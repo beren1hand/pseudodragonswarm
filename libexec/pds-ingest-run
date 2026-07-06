@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# pds-ingest-run — process ONE ingest request end-to-end (root).
+#
+#   pds-ingest-run --resource <url|file> --corpus <name> [--title T]
+#                  [--speakers] [--requester <bot>]
+#
+# The general "here's the resource, put it there" pipeline (charter: researcher
+# type). Detects the resource kind, converts it to normalized text + provenance
+# metadata in the corpus staging dir, then embeds gateway-safe (stop pds-corpus,
+# embed as the `corpus` user, restart — the Chroma single-process dance).
+# Conversions:
+#   youtube URL   yt-dlp subtitles (auto or manual) -> text, with title/url meta
+#   *.pdf         pdftotext
+#   audio file    faster-whisper (corpus venv). --speakers: flagged in metadata;
+#                 true diarization pending (needs a pyannote/HF decision).
+#   http(s) URL   fetch + strip tags (stdlib)
+#   text/md file  pass through
+# On completion, mails --requester the outcome. Exit 0 = embedded.
+set -uo pipefail
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
+. "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
+PY="$PDS_PREFIX/venv/corpus/bin/python"
+YTDLP="$PDS_PREFIX/venv/corpus/bin/yt-dlp"
+
+resource="" corpus="" title="" speakers=0 requester=""
+while [ $# -gt 0 ]; do case "$1" in
+  --resource) resource="$2"; shift 2;; --corpus) corpus="$2"; shift 2;;
+  --title) title="$2"; shift 2;; --speakers) speakers=1; shift;;
+  --requester) requester="$2"; shift 2;; *) shift;;
+esac; done
+[ -n "$resource" ] && [ -n "$corpus" ] || { echo "usage: pds-ingest-run --resource R --corpus C"; exit 2; }
+case "$corpus" in *[!a-z0-9_-]*|"") echo "bad corpus name: $corpus"; exit 2;; esac
+
+CORPORA="${PDS_CORPORA_DIR:-$SWARM_ROOT/corpora}"
+STAGING="$CORPORA/.ingest/staging/$corpus"
+install -d -o corpus -g pseudodragonswarm -m 2775 "$STAGING"
+doc_id="$(printf '%s' "$resource" | sha1sum | cut -c1-12)"
+txt="$STAGING/$doc_id.txt" meta="$STAGING/$doc_id.meta.json"
+
+fail(){ echo "INGEST FAILED: $1"
+  [ -n "$requester" ] && pds msg --from ingest --to "$requester" --subject "ingest failed: $corpus" \
+    "Resource: $resource — $1" >/dev/null 2>&1 || true
+  exit 1; }
+
+write_meta(){ # $1=kind  (title/source/speakers from outer scope)
+  python3 - "$meta" "$1" "$resource" "$title" "$speakers" <<'PY'
+import json, sys, datetime
+p, kind, src, title, spk = sys.argv[1:6]
+json.dump({"doc_id": p.split("/")[-1].split(".")[0], "kind": kind, "source": src,
+           "title": title or src, "speaker_aware_requested": spk == "1",
+           "ingested": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")},
+          open(p, "w"))
+PY
+}
+
+echo ">> ingest: $resource -> corpus '$corpus'"
+case "$resource" in
+  *youtube.com/*|*youtu.be/*)
+    [ -x "$YTDLP" ] || fail "yt-dlp not installed in the corpus venv"
+    tmpd="$(mktemp -d)"; trap 'rm -rf "$tmpd"' EXIT
+    vtitle="$("$YTDLP" --no-warnings --print title "$resource" 2>/dev/null | head -1)" || true
+    [ -n "$vtitle" ] && title="${title:-$vtitle}"
+    "$YTDLP" --no-warnings --skip-download --write-subs --write-auto-subs \
+             --sub-langs en --sub-format vtt -o "$tmpd/sub" "$resource" >/dev/null 2>&1 || true
+    vtt="$(ls "$tmpd"/sub*.vtt 2>/dev/null | head -1)"
+    [ -n "$vtt" ] || fail "no subtitles available (yt-dlp found none — audio fallback: download + re-run as a file)"
+    python3 - "$vtt" "$txt" <<'PY'
+import re, sys
+vtt, out = sys.argv[1:3]
+seen, lines = set(), []
+for ln in open(vtt, encoding="utf-8", errors="replace"):
+    ln = ln.strip()
+    if not ln or "-->" in ln or ln.isdigit() or ln.startswith(("WEBVTT","Kind:","Language:")): continue
+    ln = re.sub(r"<[^>]+>", "", ln)
+    if ln and ln not in seen:
+        seen.add(ln); lines.append(ln)
+open(out, "w").write("\n".join(lines) + "\n")
+PY
+    write_meta youtube;;
+  *.pdf|*.PDF)
+    src="$resource"
+    case "$resource" in http*://*)
+      src="$(mktemp --suffix=.pdf)"; curl -fsSL -o "$src" "$resource" || fail "download failed";; esac
+    [ -r "$src" ] || fail "cannot read $src"
+    command -v pdftotext >/dev/null || fail "pdftotext not installed (apt install poppler-utils)"
+    pdftotext -layout "$src" "$txt" || fail "pdftotext failed"
+    write_meta pdf;;
+  *.mp3|*.wav|*.m4a|*.opus|*.flac|*.ogg)
+    [ -r "$resource" ] || fail "cannot read audio file $resource"
+    "$PY" -c "import faster_whisper" 2>/dev/null || fail "faster-whisper not in the corpus venv"
+    echo "   transcribing (faster-whisper; first run downloads the model)…"
+    "$PY" - "$resource" "$txt" <<'PY' || fail "transcription failed"
+import sys
+from faster_whisper import WhisperModel
+src, out = sys.argv[1:3]
+model = WhisperModel("small", device="cpu", compute_type="int8")
+segs, info = model.transcribe(src, vad_filter=True)
+with open(out, "w") as f:
+    for s in segs:
+        f.write(f"[{int(s.start)//60:02d}:{int(s.start)%60:02d}] {s.text.strip()}\n")
+PY
+    [ "$speakers" = 1 ] && echo "   NOTE: speaker-aware requested — diarization engine not yet installed (mono transcript delivered)"
+    write_meta audio;;
+  http://*|https://*)
+    python3 - "$resource" "$txt" <<'PY' || fail "fetch/extract failed"
+import sys, urllib.request, html, re
+from html.parser import HTMLParser
+url, out = sys.argv[1:3]
+class T(HTMLParser):
+    skip = 0; buf = []
+    def handle_starttag(self, t, a):
+        if t in ("script","style","nav","header","footer","aside"): self.skip += 1
+    def handle_endtag(self, t):
+        if t in ("script","style","nav","header","footer","aside") and self.skip: self.skip -= 1
+    def handle_data(self, d):
+        if not self.skip and d.strip(): self.buf.append(d.strip())
+req = urllib.request.Request(url, headers={"User-Agent": "pds-ingest/1.0"})
+raw = urllib.request.urlopen(req, timeout=60).read().decode("utf-8", "replace")
+p = T(); p.feed(raw)
+text = re.sub(r"\n{3,}", "\n\n", "\n".join(p.buf))
+assert len(text) > 200, "extracted text too short"
+open(out, "w").write(text)
+PY
+    write_meta web;;
+  *)
+    [ -r "$resource" ] || fail "cannot read $resource (unknown resource kind)"
+    cp "$resource" "$txt"
+    write_meta text;;
+esac
+chown corpus:pseudodragonswarm "$txt" "$meta" 2>/dev/null || true
+
+echo ">> embedding (gateway-safe)"
+systemctl stop pds-corpus.service 2>/dev/null || true
+restart(){ systemctl start pds-corpus.service 2>/dev/null || true; }
+trap restart EXIT
+out="$(sudo -u corpus env OLLAMA_HOST="${OLLAMA_HOST:-http://127.0.0.1:11434}" \
+       PDS_CORPORA_DIR="$CORPORA" "$PY" "$PDS_PREFIX/libexec/pds-ingest-embed.py" \
+       --corpus "$corpus" --staging "$STAGING" 2>&1)"; rc=$?
+echo "$out" | tail -3
+if [ $rc -eq 0 ] && [ -n "$requester" ]; then
+  pds msg --from ingest --to "$requester" --subject "ingested into $corpus" \
+    "Resource: $resource
+Title: ${title:-$resource}
+$(echo "$out" | tail -1)
+Query it through the corpus gateway (corpus '$corpus')." >/dev/null 2>&1 || true
+fi
+[ $rc -eq 0 ] || fail "embed step failed: $(echo "$out" | tail -1)"
+echo ">> ingest complete"

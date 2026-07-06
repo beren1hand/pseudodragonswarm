@@ -1,0 +1,9 @@
+[Unit]
+Description=pseudodragon — watch the ingest spool (a request landing fires the worker)
+
+[Path]
+DirectoryNotEmpty=/var/lib/pseudodragonswarm/spool/ingest
+MakeDirectory=false
+
+[Install]
+WantedBy=multi-user.target

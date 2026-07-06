@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# pds-ingest-worker — drain the ingest spool (root; fired by pds-ingest.path the
+# moment a request lands, so "the bot only needs to say: here's the resource").
+# Each request is a small KEY: value file dropped by `pds ingest` from any bot.
+# Success -> spool/.done/, failure -> spool/.failed/ (the requester is mailed
+# either way by pds-ingest-run). One at a time, oldest first — embedding is
+# GPU/CPU work and the gateway bounce should stay brief.
+set -uo pipefail
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
+. "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
+SPOOL="$SWARM_ROOT/spool/ingest"
+[ -d "$SPOOL" ] || exit 0
+mkdir -p "$SPOOL/.done" "$SPOOL/.failed"
+
+for req in $(ls -1 "$SPOOL"/*.req 2>/dev/null | sort); do
+  [ -e "$req" ] || continue
+  g(){ awk -F': ' -v k="$1" '$1==k{sub(/^[^:]*: /,""); print; exit}' "$req"; }
+  resource="$(g resource)"; corpus="$(g corpus)"; title="$(g title)"
+  speakers="$(g speakers)"; requester="$(g requester)"
+  echo ">> spool: $(basename "$req")  ($resource -> $corpus, from ${requester:-?})"
+  args=(--resource "$resource" --corpus "$corpus")
+  [ -n "$title" ] && args+=(--title "$title")
+  [ "$speakers" = "1" ] && args+=(--speakers)
+  [ -n "$requester" ] && args+=(--requester "$requester")
+  if "$PDS_PREFIX/libexec/pds-ingest-run" "${args[@]}"; then
+    mv "$req" "$SPOOL/.done/$(basename "$req")"
+  else
+    mv "$req" "$SPOOL/.failed/$(basename "$req")"
+  fi
+done

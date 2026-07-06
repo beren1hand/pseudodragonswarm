@@ -1,0 +1,8 @@
+[Unit]
+Description=pseudodragon — ingest worker (fetch, convert, embed queued resources)
+
+[Service]
+Type=oneshot
+Environment=PDS_PREFIX=/opt/pseudodragonswarm
+ExecStart=/opt/pseudodragonswarm/libexec/pds-ingest-worker
+Nice=10

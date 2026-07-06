@@ -689,6 +689,45 @@ cmd_attach(){
   exec sudo -n -u "$user" tmux -L "$sock" attach -t "$target"
 }
 
+# ---------------------------------------------------------------- ingest
+# pds ingest <resource> --corpus <name> [--title T] [--speakers]
+# The researcher's one verb: "here's the resource, put it there" — and it
+# happens. Root runs the pipeline synchronously; a bot's call drops a request
+# in the spool and the path unit fires the worker within seconds. Either way
+# the requester gets result mail. (Pipeline: libexec/pds-ingest-run.)
+cmd_ingest(){
+  local resource="" corpus="" title="" speakers=0
+  while [ $# -gt 0 ]; do case "$1" in
+    --corpus) corpus="$2"; shift 2;; --title) title="$2"; shift 2;;
+    --speakers) speakers=1; shift;; -*) shift;; *) resource="${resource:-$1}"; shift;;
+  esac; done
+  [ -n "$resource" ] && [ -n "$corpus" ] || die "usage: ingest <url|file> --corpus <name> [--title T] [--speakers]"
+  case "$corpus" in *[!a-z0-9_-]*|"") die "corpus must be lowercase [a-z0-9_-]: '$corpus'";; esac
+  if [ "$(id -u)" = 0 ]; then
+    local args=(--resource "$resource" --corpus "$corpus" --requester "${SUDO_USER:-}")
+    [ -n "$title" ] && args+=(--title "$title")
+    [ "$speakers" = 1 ] && args+=(--speakers)
+    exec "$PDS_PREFIX/libexec/pds-ingest-run" "${args[@]}"
+  fi
+  local spool="$SWARM_ROOT/spool/ingest"
+  [ -d "$spool" ] || die "ingest spool missing ($spool) — ask a sysadmin to run: sudo pds init-ingest"
+  local fn tmp; fn="$(date +%s)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n').req"
+  tmp="$spool/.tmp.$fn"
+  {
+    printf 'resource: %s\n' "$resource"; printf 'corpus: %s\n' "$corpus"
+    printf 'title: %s\n' "$title";       printf 'speakers: %s\n' "$speakers"
+    printf 'requester: %s\n' "$(id -un)"
+  } > "$tmp" && mv "$tmp" "$spool/$fn"
+  echo "queued: $resource -> corpus '$corpus' (you'll get mail when it lands)"
+}
+
+# init-ingest (root): the spool + path unit. Called once per host; idempotent.
+cmd_init_ingest(){
+  pds_need_root init-ingest
+  install -d -m 3770 -o root -g "$GROUP" "$SWARM_ROOT/spool" "$SWARM_ROOT/spool/ingest"
+  systemctl enable --now pds-ingest.path >/dev/null 2>&1 && echo ">> ingest spool live ($SWARM_ROOT/spool/ingest, path-unit fired)"
+}
+
 # ---------------------------------------------------------------- wake
 # pds wake <bot> — THE one wake path (charter ruling 1 / SPEC §2.4). Every channel
 # that needs a sleeping bot up — scheduler, launcher, nexus, mail hooks — calls
@@ -1750,6 +1789,8 @@ case "$cmd" in
   say) cmd_say "$@";;
   attach) cmd_attach "$@";;
   wake) cmd_wake "$@";;
+  ingest) cmd_ingest "$@";;
+  init-ingest) cmd_init_ingest;;
   relocate-brain) cmd_relocate_brain "$@";;
   msg) cmd_msg "$@";;
   msg-deliver) cmd_msg_deliver "$@";;
