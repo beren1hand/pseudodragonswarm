@@ -634,7 +634,7 @@ cmd_attach(){
         [ "$d" = "$iproj" ] && def=$i
       done
       if [ -n "$offer_new" ]; then
-        i=$((i+1)); labels+=("$bot@$offer_new  (new desk here)"); targets+=("+$offer_new"); def=$i
+        i=$((i+1)); labels+=("$bot@$offer_new  (NEW project bot — create its desk here)"); targets+=("+$offer_new"); def=$i
       fi
       echo "'$bot' has ${#labels[@]} threads:" >&2
       local n=0

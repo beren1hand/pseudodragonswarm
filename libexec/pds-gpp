@@ -132,13 +132,13 @@ def promote(name):
         os.execvp("sudo", ["sudo", "pds", "gpp", "promote", name])
     run = lambda *cmd: subprocess.run(cmd, check=True)
     print(f">> promoting {disp}: standing bot '{name}' at {brain_rel}")
-    run("pds", "new-bot", name, "assistant", "--mind", "universal", "--no-start")
+    run("pds", "new-bot", name, "assistant", "--mind", "threaded", "--no-start")
     run("pds", "relocate-brain", name, brain_rel)
     brain = SWARM / brain_rel
     uid = pwd.getpwnam(name)
     soul = PERSONA_MD.format(display=disp, name=name).replace(
         "## This incarnation\nThis is a FRESH, episodic session: you have no memory of any past\nconversation, and this one vanishes when it ends. (House vocabulary: you are\n*reincarnated, not resurrected* — same character, new life, no carried\nthread.) Be fully yourself within that.",
-        "## Your thread\nYou are a STANDING bot: one continuous self. Your conversations accumulate;\nyou remember. Tend your mindmap; wake as yourself.")
+        "## Your threads\nYou are a STANDING bot with a THREADED mind: your library thread (here,\nin your own brain) plus a persistent desk on any project you're invited\nto. Each thread accumulates its own conversation; your mindmap and\nmemory are one and shared. Tend them; wake as yourself.")
     (brain / "soul.md").write_text(soul)
     (brain / ".mcp.json").write_text(MCP_JSON.format(prefix=PDS_PREFIX, name=name))
     for f in (brain / "soul.md", brain / ".mcp.json"):
