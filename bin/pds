@@ -454,17 +454,15 @@ EOF
   [ "$eng" = claude ] && pds_ensure_claude_install "$user" "$home" "$ccd"   # its OWN ~/.local/bin/claude (else /doctor nags every launch)
   [ "$eng" = claude ] && echo ">> claude bot — authenticate it:  sudo pds auth $name"
   if [ "$role" = security ]; then                   # the watchman: hourly sweep + a narrow verdict grant
-    # The sweep runs AS this bot (whatever its friendly name) — stamp its real user
-    # into the unit + the verdict grant, so it works for any bare-named security bot.
-    sed "s/^User=.*/User=$user/" "$PDS_PREFIX/systemd/pds-security.service" > /etc/systemd/system/pds-security.service
-    cp "$PDS_PREFIX/systemd/pds-security.timer" /etc/systemd/system/ 2>/dev/null || true
+    # The sweep runs AS this bot via the TEMPLATE unit (pds-security@<user>) —
+    # no per-deploy sed; the guard's username is the instance, never baked in.
     printf '%s ALL=(root) NOPASSWD: %s/libexec/security-checks/sudoers-verdict\n' "$user" "$PDS_PREFIX" > /etc/sudoers.d/pds-security-checks
     chmod 0440 /etc/sudoers.d/pds-security-checks
     visudo -cf /etc/sudoers.d/pds-security-checks >/dev/null 2>&1 || { rm -f /etc/sudoers.d/pds-security-checks; echo ">> WARN: security verdict-grant rejected by visudo"; }
     mkdir -p "$SWARM_ROOT/state/audit"; chown "$user:$GROUP" "$SWARM_ROOT/state/audit"; chmod 2770 "$SWARM_ROOT/state/audit"
     pds_systemctl daemon-reload
     if [ "$nostart" != 1 ]; then
-      pds_systemctl enable --now pds-security.timer >/dev/null 2>&1 && echo ">> security sweep scheduled (hourly)"
+      pds_systemctl enable --now "pds-security@$user.timer" >/dev/null 2>&1 && echo ">> security sweep scheduled (hourly, pds-security@$user)"
       "$PDS_PREFIX/libexec/pds-security-sweep" >/dev/null 2>&1 || true   # one sweep now so 'audit' has something
     fi
   fi
