@@ -35,7 +35,7 @@ while :; do
   # (charter ruling 1: wake resumes, never reincarnates — see pds-remote-launch).
   # Don't respawn-loop against it: retry hourly; a sysadmin clears the marker to
   # retry immediately after investigating (pds logs <bot>).
-  mark="$brain/.logs/$bot.wake-failed"
+  mark="$SWARM_ROOT/state/wake-failed/$bot"
   if [ -f "$mark" ]; then
     age=$(( $(date +%s) - $(stat -c %Y "$mark" 2>/dev/null || echo 0) ))
     if [ "$age" -lt 3600 ]; then sleep 60; continue; fi

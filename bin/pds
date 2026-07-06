@@ -707,7 +707,7 @@ cmd_wake(){
   user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"; user="${user:-$(pds_user "$bot")}"
   sock="pds-$bot"
   # the wake-failed hold: waking past it needs a human/sysadmin to clear it first
-  local mark; mark="$(pds_brain "$bot")/.logs/$bot.wake-failed"
+  local mark; mark="$SWARM_ROOT/state/wake-failed/$bot"
   [ -f "$mark" ] && die "'$bot' is HELD after a failed resume (ruling 1 — no reincarnation). Investigate 'pds logs $bot', then remove $mark"
   if sudo -n -u "$user" tmux -L "$sock" has-session -t "$bot" 2>/dev/null; then
     echo "$bot is awake."; return 0

@@ -19,7 +19,8 @@ set -u
 bot="${1:?bot}"; iname="${2:?iname}"; workdir="${3:?workdir}"; log="${4:?log}"
 shift 4; [ "${1:-}" = "--" ] && shift
 
-mark="$(dirname "$log")/${bot}.wake-failed"
+markdir="${SWARM_ROOT:-/var/lib/pseudodragonswarm}/state/wake-failed"
+mark="$markdir/$bot"
 wake_prompt="[pds wake] The supervisor resumed your thread. No action needed — check your inbox if you were expecting work."
 
 cd "$workdir" || exit 1
@@ -38,7 +39,7 @@ if [ $rc -ne 0 ]; then
 fi
 if [ $rc -ne 0 ]; then
   echo "[pds] RESUME FAILED TWICE (rc=$rc) — refusing a fresh session (charter ruling 1: wake resumes, never reincarnates)." | tee -a "$log" >&2
-  touch "$mark" 2>/dev/null || true
+  mkdir -p "$markdir" 2>/dev/null; touch "$mark" 2>/dev/null || true
   pds msg --to scotty     --subject "wake failed: $iname" "Resume failed twice (rc=$rc); the bot is HELD DOWN rather than reincarnated (charter ruling 1). Investigate: pds logs $bot — then remove $mark to let the supervisor retry." >/dev/null 2>&1 || true
   pds msg --to hephaestus --subject "wake failed: $iname" "Resume failed twice (rc=$rc) for $iname. Held down, not reincarnated. Marker: $mark" >/dev/null 2>&1 || true
   exit 86

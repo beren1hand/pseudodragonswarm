@@ -11,7 +11,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$(dirname "$HERE")"
 . "$HERE/shtest.sh"
 
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/logs" "$T/work"
+mkdir -p "$T/bin" "$T/logs" "$T/work" "$T/state"
 
 # fake claude: records each invocation's argv; exit code from $T/rc (one per line)
 cat > "$T/bin/claude" <<'FAKE'
@@ -27,7 +27,7 @@ echo "$@" >> "$FAKE_MAIL"
 exit 0
 FAKE
 chmod +x "$T/bin/claude" "$T/bin/pds"
-export PATH="$T/bin:$PATH" FAKE_CALLS="$T/calls" FAKE_RC="$T/rc" FAKE_MAIL="$T/mail"
+export PATH="$T/bin:$PATH" FAKE_CALLS="$T/calls" FAKE_RC="$T/rc" FAKE_MAIL="$T/mail" SWARM_ROOT="$T"
 
 L="$REPO/libexec/pds-remote-launch"
 
@@ -40,11 +40,11 @@ assert_eq "exactly two launch attempts" "2" "$(wc -l < "$T/calls")"
 check "1st attempt is the plain resume"   grep -q -- '--continue' <(sed -n 1p "$T/calls")
 check "2nd attempt carries the wake prompt" grep -q 'pds wake' <(sed -n 2p "$T/calls")
 check "NO attempt ever dropped --continue" bash -c "! grep -vc -- '--continue' '$T/calls' | grep -qv '^0$'"
-check "wake-failed marker dropped"        test -f "$T/logs/tbot.wake-failed"
+check "wake-failed marker dropped"        test -f "$T/state/wake-failed/tbot"
 check "engineers were paged (scotty)"     grep -q 'scotty' "$T/mail"
 
 # --- case 2: plain fails (clean-end marker case), wake-prompt try succeeds -----
-: > "$T/calls"; : > "$T/mail"; rm -f "$T/logs/tbot.wake-failed"; printf '1\n0\n' > "$T/rc"
+: > "$T/calls"; : > "$T/mail"; rm -f "$T/state/wake-failed/tbot"; printf '1\n0\n' > "$T/rc"
 "$L" tbot tbot "$T/work" "$T/logs/tbot.log" -- --continue >/dev/null 2>&1
 assert_eq "recovers via the wake prompt (exit 0)" "0" "$?"
 check "no marker after recovery"          bash -c "! test -f '$T/logs/tbot.wake-failed'"
