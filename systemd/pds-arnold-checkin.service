@@ -1,0 +1,8 @@
+[Unit]
+Description=pseudodragon — Arnold's evening check-in (nudge into his own thread)
+
+[Service]
+Type=oneshot
+Environment=PDS_PREFIX=/opt/pseudodragonswarm
+ExecStart=/opt/pseudodragonswarm/libexec/pds-nudge arnold "[check-in] Evening, Arnold. Time for the daily check-in: mail steve's assistant jane a short, warm prompt asking how the day went (training, meals, sleep, mood) so it reaches him on his channels; log whatever came back since yesterday into work/data/arnold.db; note streaks and slips honestly. Consistency beats intensity. You can do it."
+Nice=10

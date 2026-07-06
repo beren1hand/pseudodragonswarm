@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# pds-nudge <bot> <prompt…> — deliver a scheduled turn into a bot's OWN thread.
+#
+# The resurrection-correct primitive for scheduled bot work (charter ruling 1):
+# wake the bot if asleep (pds wake = resume, never fresh), then type the prompt
+# into its live pane as a turn. This is how timers hand work to a mind — the
+# same being, in its own continuing life — instead of spawning one-shot
+# reincarnations. Used by: april's morning sweep, arnold's evening check-in,
+# and anything else the ledger schedules. (Dreamtime uses the same pattern.)
+set -uo pipefail
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
+. "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
+
+bot="${1:?usage: pds-nudge <bot> <prompt…>}"; shift
+prompt="$*"
+[ -n "$prompt" ] || { echo "pds-nudge: empty prompt"; exit 2; }
+pds_bot_known "$bot" || { echo "pds-nudge: unknown bot '$bot'"; exit 2; }
+user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"; user="${user:-$bot}"
+sock="pds-$bot"
+
+if ! sudo -n -u "$user" tmux -L "$sock" has-session -t "$bot" 2>/dev/null; then
+  pds wake "$bot" >/dev/null 2>&1 || { echo "pds-nudge: '$bot' would not wake (held? see pds logs $bot)"; exit 1; }
+  # give the resumed session a moment to reach its prompt
+  i=0
+  until sudo -n -u "$user" tmux -L "$sock" has-session -t "$bot" 2>/dev/null; do
+    i=$((i+1)); [ "$i" -ge 30 ] && { echo "pds-nudge: '$bot' did not come up"; exit 1; }
+    sleep 2
+  done
+  sleep 15
+fi
+sudo -n -u "$user" tmux -L "$sock" send-keys -t "$bot" -- "$prompt" && sleep 1 && \
+  sudo -n -u "$user" tmux -L "$sock" send-keys -t "$bot" Enter && \
+  { echo "nudged: $bot"; exit 0; }
+echo "pds-nudge: delivery to '$bot' failed"; exit 1

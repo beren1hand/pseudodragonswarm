@@ -1,0 +1,9 @@
+[Unit]
+Description=pseudodragon — Arnold checks in every evening
+
+[Timer]
+OnCalendar=*-*-* 18:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

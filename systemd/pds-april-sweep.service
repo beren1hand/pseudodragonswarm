@@ -1,0 +1,8 @@
+[Unit]
+Description=pseudodragon — April's morning news sweep (nudge into her own thread)
+
+[Service]
+Type=oneshot
+Environment=PDS_PREFIX=/opt/pseudodragonswarm
+ExecStart=/opt/pseudodragonswarm/libexec/pds-nudge april "[sweep] Morning, April. Run your sweep: check your standing sources, score what you find against work/intelligence_guidelines.md, write today's digest to outputs/ (dated), and pds-ingest anything worth archiving into corpus 'news'. Red Alerts by mail to jane. Signal over noise; the Bias Breaker mandate stands."
+Nice=10
