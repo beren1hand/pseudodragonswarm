@@ -98,10 +98,24 @@ def engine_reply(conf, system, prompt, session_id="", resume=False):
         return "[engine error: %s]" % e
 
 
+def brain_of(swarm, bot):
+    """The registry's home column (col5) when set, else the brains/<bot> default —
+    same resolution as pds_brain, so a relocated bot keeps working."""
+    try:
+        for _ln in open(os.path.join(swarm, "state", "bots.tsv")):
+            _p = _ln.rstrip("\n").split("\t")
+            if _p and _p[0] == bot and len(_p) > 4 and _p[4].strip():
+                h = _p[4].strip()
+                return h if h.startswith("/") else os.path.join(swarm, h)
+    except OSError:
+        pass
+    return os.path.join(swarm, "brains", bot)
+
+
 def write_msg(swarm, frm, to, subject, reply_to, thread, body):
     dest = (os.path.join(swarm, "comms", "nexus", "inbox")
             if to in ("nexus", "swarm")
-            else os.path.join(swarm, "brains", to, "inbox"))
+            else os.path.join(brain_of(swarm, to), "inbox"))
     os.makedirs(dest, exist_ok=True)
     fn = "%d-%s__from-%s.msg" % (int(time.time()), secrets.token_hex(3), frm)
     tmp = os.path.join(dest, "." + fn)

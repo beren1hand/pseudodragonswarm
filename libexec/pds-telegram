@@ -76,6 +76,20 @@ def enabled_bots():
     return [l.strip() for l in open(TG_LIST) if l.strip() and not l.startswith("#")]
 
 
+def brain_of(swarm, bot):
+    """The registry's home column (col5) when set, else the brains/<bot> default —
+    same resolution as pds_brain, so a relocated bot keeps working."""
+    try:
+        for _ln in open(os.path.join(swarm, "state", "bots.tsv")):
+            _p = _ln.rstrip("\n").split("\t")
+            if _p and _p[0] == bot and len(_p) > 4 and _p[4].strip():
+                h = _p[4].strip()
+                return h if h.startswith("/") else os.path.join(swarm, h)
+    except OSError:
+        pass
+    return os.path.join(swarm, "brains", bot)
+
+
 def load_roster(swarm, bot):
     """Per-bot Telegram roster: brains/<bot>/telegram-roster.conf, lines '<chat_id> <name>'
     ('#' comments). Returns {chat_id_str: name}. When non-empty it is also an ALLOWLIST —
@@ -84,7 +98,7 @@ def load_roster(swarm, bot):
     message so a member can be added live, no bridge restart."""
     roster = {}
     try:
-        for line in open(os.path.join(swarm, "brains", bot, "telegram-roster.conf")):
+        for line in open(os.path.join(brain_of(swarm, bot), "telegram-roster.conf")):
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
@@ -97,7 +111,7 @@ def load_roster(swarm, bot):
 
 
 def write_inbox(swarm, bot, body, reply_to, thread="", frm="telegram"):
-    dest = os.path.join(swarm, "brains", bot, "inbox")
+    dest = os.path.join(brain_of(swarm, bot), "inbox")
     if not os.path.isdir(dest):
         return
     fn = "%d-%s__from-telegram.msg" % (int(time.time()), secrets.token_hex(3))
@@ -212,7 +226,7 @@ def main():
                 # Read (like the kitchen camera); its caption (if any) rides along as text.
                 body = text or msg.get("caption") or ""
                 if msg.get("photo"):
-                    p = tg_download_photo(tok, msg, os.path.join(swarm, "brains", bot, ".incoming"))
+                    p = tg_download_photo(tok, msg, os.path.join(brain_of(swarm, bot), ".incoming"))
                     if p:
                         note = "[The sender sent a photo. Open it with the Read tool to see it: %s]" % p
                         body = (body + "\n\n" + note) if body else note
