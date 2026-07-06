@@ -57,8 +57,17 @@ assert_eq "explicit arg5 overrides existing home" \
 # --- registry stays well-formed: exactly one row, 5 columns -----------------
 assert_eq "exactly one row for the bot" "1" \
   "$(awk -F'\t' '$1=="hephaestus"' "$(pds_registry)" | wc -l | tr -d ' ')"
-assert_eq "row has 6 tab-separated columns" "6" \
+assert_eq "row has 7 tab-separated columns (…mind, host)" "7" \
   "$(awk -F'\t' '$1=="hephaestus"{print NF; exit}' "$(pds_registry)")"
+
+# --- host column (col7): set, preserved on re-register, local filtering -----
+pds_register_bot faraway sysadmin faraway core "" universal cloud
+assert_eq "host lands in col7" "cloud" "$(pds_bot_host faraway)"
+pds_register_bot faraway sysadmin faraway core     # re-touch without host
+assert_eq "host preserved across re-register" "cloud" "$(pds_bot_host faraway)"
+assert_not_contains "remote bot invisible to pds_bots (local roster)" \
+  " $(pds_bots | tr '\n' ' ') " " faraway "
+check "remote bot visible to pds_bot_known (mail addressing)" pds_bot_known faraway
 
 # --- a second bot's home is untouched by the first's re-registration --------
 pds_register_bot jane assistant jane core brains/personal/jane_assistant
