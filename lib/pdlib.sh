@@ -94,6 +94,16 @@ pds_registry(){ printf '%s/state/bots.tsv\n' "$SWARM_ROOT"; }
 #     threaded  = one mind per project (a session per project, persistent — sangha-per-paper);
 #     episodic  = no persistent thread (fresh each conversation).
 #   It drives launch behavior (singleton vs per-project instance vs fresh) — see cmd_attach.
+# Auto-commit the registry after every write — the roster is TRUTH and truth gets
+# version control (a state/ mini-repo tracks bots.tsv only; see its .gitignore).
+# Best-effort: a missing repo or git never blocks a registry write.
+pds_registry_commit(){
+  local d; d="$(dirname "$(pds_registry)")"
+  [ -d "$d/.git" ] || return 0
+  git -C "$d" -c user.name=pds -c user.email=pds@localhost -c safe.directory="$d" \
+    commit -qm "${1:-registry update}" -- bots.tsv >/dev/null 2>&1 || true
+}
+
 pds_register_bot(){
   local reg tmp home mind; reg="$(pds_registry)"; mkdir -p "$(dirname "$reg")"; touch "$reg"
   # Preserve an existing relocated home (col5) AND mind (col6) when the caller passes none, so
@@ -111,6 +121,7 @@ pds_register_bot(){
   awk -F'\t' -v n="$1" '$1!=n' "$reg" > "$tmp" 2>/dev/null || true
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-core}" "$home" "$mind" "$host" >> "$tmp"
   chmod 0644 "$tmp"; mv -f "$tmp" "$reg"
+  pds_registry_commit "register $1"
 }
 # Set/replace a bot's home (col5). Leaves every other row byte-identical.
 pds_set_bot_home(){
@@ -118,6 +129,7 @@ pds_set_bot_home(){
   tmp="$(mktemp "$(dirname "$reg")/.bots.XXXXXX")"
   awk -F'\t' -v OFS='\t' -v n="$1" -v h="$2" '$1==n{$5=h} {print}' "$reg" > "$tmp"
   chmod 0644 "$tmp"; mv -f "$tmp" "$reg"
+  pds_registry_commit "relocate $1 -> $2"
 }
 # Read/set a bot's declared mind (col6). Reader defaults to 'universal' for a legacy row that
 # predates the column (the conservative behavior — a singleton, never a surprise per-project clone).
@@ -127,6 +139,7 @@ pds_set_bot_mind(){
   tmp="$(mktemp "$(dirname "$reg")/.bots.XXXXXX")"
   awk -F'\t' -v OFS='\t' -v n="$1" -v m="$2" '$1==n{$5=$5; $6=m} {print}' "$reg" > "$tmp"
   chmod 0644 "$tmp"; mv -f "$tmp" "$reg"
+  pds_registry_commit "mind $1 -> $2"
 }
 # host (col7, optional): which machine the bot lives on ('lair', 'cloud', …).
 # Empty/'-' = this machine. The LOCAL machine's own name is SWARM_HOST in pds.conf;
