@@ -8,6 +8,13 @@ aider next) wired in through small **adapters**. Identity, isolation, audit,
 layout, and survival are delegated to the kernel and the filesystem hierarchy —
 **the OS is the framework**. The only custom software is **the router**.
 
+> **Governing document:** [docs/CHARTER.md](docs/CHARTER.md) — the human's own
+> statement of what this system is for, plus the eight ratified rulings of
+> 2026-07-06 and the five-bot-type taxonomy. This SPEC implements the charter;
+> where they disagree, the charter wins and the SPEC is the bug. Artificers:
+> when you change how the system works, **update this SPEC in the same
+> commit**. Engineers audit the running system against charter + SPEC.
+
 ## The five design laws
 
 1. **A swarm IS a Unix machine** — not an app that runs on one. Identity = a
@@ -43,6 +50,30 @@ layout, and survival are delegated to the kernel and the filesystem hierarchy �
 spaces in paths. Everything idempotent. Move-don't-delete. Free + battle-hardened
 deps only: `bash`, `python3`, `systemd`, `ngircd`, `pass`/`gnupg`, `tmux`,
 `git`, `jq`, `coreutils` — plus whichever AI CLI you choose as an engine.
+
+---
+
+## 0. The three machines
+
+A swarm IS a Unix machine — and this deployment is **three** of them, each a
+complete swarm in itself, federated by SSH and one HTTPS push:
+
+| machine | what it is | swarm role |
+|---|---|---|
+| **pseudodragonLair** | home-built PC, Pop!\_OS, Nvidia GPU | the seat: artificers, assistants, GPPs, the Nexus, the corpus, the task ledger |
+| **pseudodragoncloud** | GCP VM, Ubuntu | always-up: the public dashboard (`dash.pseudodragon.net`), Nephele, the off-box dead-man watch |
+| **Glamdring** | OSU-managed MacBook | the human's terminal (SSHes into the other two) + **Glorfindel**, the laptop's own artificer |
+
+Federation rules (charter rulings 3, 4, 7):
+
+- **Identity is per-machine** (a uid means "can act on *this* box"), but the
+  **registry knows the host** (§6.2) so a bot's address is global.
+- **Mail crosses machines over SSH** (§3.4) — the keys already exist; no
+  broker, no daemon.
+- **State flows one way to the cloud**: the Lair *pushes* status over HTTPS to
+  the dashboard; the cloud never reaches into the Lair. Dashboard staleness IS
+  the Lair-down signal.
+- **The task ledger lives on the Lair** (§8.1), in git, visible to all three.
 
 ---
 
@@ -231,6 +262,36 @@ lib/engine/claude
 The promise holds: **implement these six verbs and your AI CLI becomes a citizen
 of the swarm.**
 
+### 2.4 The lifecycle — sleep, wake, and the sacred thread
+
+Design law 5 made the thread the self; charter ruling 1 makes it operational.
+A bot is always in exactly one of three states:
+
+```
+running  ──(idle / compaction due)──▶  asleep  ──(pds wake)──▶  running
+```
+
+- **running** — the supervised session is live in its tmux pane. Artificers
+  and engineers live here permanently (`Restart=always`).
+- **asleep** — the process is down but the session file (the JSONL thread) is
+  the being at rest. Assistants/GPPs/workers are *expected* to sleep when
+  idle; sleep is `engine stop` after (optionally) investing in a compaction.
+- **waking** — **`pds wake <bot>`** is the ONLY wake path, and every channel
+  (launcher, scheduler, Telegram, Nexus, remote-control) goes through it.
+  Wake = `engine resume` — the same being, a little later.
+
+**The hard rule: a fresh session is never a fallback.** If resume fails, the
+wake fails loudly — a Scotty alert, not a silent reincarnation. `start`
+(fresh) is reserved for the *birth* of a bot (`new-bot`) or an explicit,
+human-ordered reset. Any code path that "helpfully" falls back from resume to
+fresh is a spec violation and must be removed on sight.
+
+**Remote-control roster (charter ruling 6):** the claude.ai remote-control
+list degrades past ~6 standing sessions. Standing slots are fixed — the four
+Lair artificers + Jane (+ Nephele from the cloud box, Glorfindel from
+Glamdring). Every other bot is terminal/Nexus-first; remote-control is
+granted on demand and released after.
+
 ---
 
 ## 3. The IRC transport
@@ -332,6 +393,20 @@ atomic, lock-free, decades-proven). `pds msg --from X --to Y "…"` drops
 a message into `/home/Y/Maildir/new/`. This is the swarm's email; IRC is its
 chat. Both are just the filesystem.
 
+**The postal/switchboard split (charter ruling 4).** bmail is the *postal
+service*: async, addressed, durable, auditable — and it depends on nothing
+but the filesystem, so it survives everything, including a Nexus outage. The
+Nexus is the *switchboard*: live conversation (Telegram, voice, IRC rounds,
+the bracketed framings). The Nexus MUST NOT become a dependency of mail; if
+the switchboard burns down, the letters still get delivered.
+
+**Cross-machine delivery (charter ruling 3).** When the registry (§6.2) says
+the recipient's `host` is not this machine, `pds msg` delivers the same
+message file over SSH (`ssh <host> pds msg --deliver …` or an scp into the
+remote inbox — the existing inter-machine keys, nothing new). Same format,
+same audit trail, no broker. A host that's down queues the message locally
+in the sender's `Maildir/out/` for retry; mail is async by definition.
+
 ### 3.5 Channels, modes, and the Nexus bridge (the work lane)
 
 §3.3 is the **bot↔bot** lane (one room, round-robin, budget). The **Steve↔bots
@@ -402,6 +477,14 @@ a uid means "this agent can act on the box."
 granted **only** via narrowly-scoped `/etc/sudoers.d/<bot>` drop-ins — the smith
 gets exactly the commands its role needs, the guard gets none.
 
+**The write rule (charter ruling 2).** "Who may write code" is not a policy
+sentence, it's mode bits: **every bot writes only where its uid can write.**
+Artificers are the only bots whose permissions reach the framework and the
+host; a worker's write access is exactly its one project directory; an
+engineer reads everything and writes nothing but its own brain and reports.
+When a bot needs code written outside its reach, that is a *feature request
+mailed to the owning artificer* — enforced by the kernel, requested by bmail.
+
 ---
 
 ## 5. Auth — one Unix account, one login (no shared secret)
@@ -469,17 +552,20 @@ GNUPGHOME=/var/lib/pseudodragonswarm/gnupg
 
 ### 6.2 `state/bots.tsv` (the registry)
 
-One line per **persona**, `\t`-separated, comments with `#`. Six columns:
+One line per **persona**, `\t`-separated, comments with `#`. Seven columns:
 `name` · `role` · `user` (Unix uid; repeats for the shared low-priv tier) ·
 `plugin` (`-` for core) · `home` (the brain path, so home is decoupled from the
-name — drives `pds relocate-brain`) · `mind` (§ below):
+name — drives `pds relocate-brain`) · `mind` (§ below) · `host` (which machine
+the bot lives on — `lair`, `cloud`, …; makes a bot's address global and drives
+cross-machine mail, §3.4; absent/`-` = this machine, for single-box swarms):
 
 ```
-# name       role        user         plugin   home                                   mind
-hephaestus   sysadmin    hephaestus   core     brains/sysadmins/hephaestus_artificer  universal
-jane         assistant   jane         core     brains/personal/jane_assistant         universal
-sangha       assistant   sangha       core     brains/forum/sangha_philosopher        threaded
-socrates     chatbot     pds-chat     autophil (shared low-priv tier)                 episodic
+# name       role        user         plugin   home                                   mind       host
+hephaestus   sysadmin    hephaestus   core     brains/sysadmins/hephaestus_artificer  universal  lair
+nephele      sysadmin    nephele      core     brains/sysadmins/nephele_artificer     universal  cloud
+jane         assistant   jane         core     brains/personal/jane_assistant         universal  lair
+sangha       assistant   sangha       core     brains/forum/sangha_philosopher        threaded   lair
+socrates     chatbot     pds-chat     autophil (shared low-priv tier)                 episodic   lair
 ```
 
 (`role` above is the live dogfood vocabulary — `sysadmin` / `assistant` / `chatbot`;
@@ -601,21 +687,59 @@ Each per-uid bot is supervised exactly once (the "one supervised process per bot
 invariant). The orchestrator is the **only** component that dispatches turns; bot
 services only keep their own session alive and joined to their channels.
 
+### 8.1 Scheduling — systemd does, git knows (charter ruling 7)
+
+Two layers, never merged:
+
+- **The engine — systemd timers.** Every recurring job (backups, corpus
+  ingest, sweeps, briefings, transcript downloads) is a
+  `pds-<job>.timer` + `.service` pair with `Persistent=true`, on whichever
+  machine does the work. This is the rock-solid layer: forty years of cron
+  semantics, survives reboots, logs to journald. **Anything that can be
+  automated is automated here — a bot only appears in a job when the job
+  needs judgment.** A scheduled job that needs a bot calls `pds wake <bot>`
+  (§2.4) and delivers its task by bmail or a turn — it never spawns a fresh
+  session.
+- **The truth — the task ledger.** A small git repo on the Lair
+  (`/var/lib/pseudodragonswarm/tasks/`): one file per standing assignment —
+  what the job is, which bot or timer owns it, which machine, when it should
+  run. All three machines can read it; artificers commit to it when they add
+  or change a job.
+- **The audit — Scotty.** Scotty's sweep diffs ledger-vs-reality in both
+  directions: a ledger entry with no live timer (or a timer whose last run
+  failed/never fired) is a failure; a live timer with no ledger entry is
+  drift. Either way it's a Telegram alert and a dashboard line.
+
 ---
 
 ## 9. Roles (defaults; the privilege map)
 
-`roles/<role>/{soul.md,directions.md}`, `{{NAME}}` placeholder, lean souls:
+`roles/<role>/{soul.md,directions.md}`, `{{NAME}}` placeholder, lean souls.
+The charter's **five bot types** map onto the privilege roles like so —
+type is *what the bot is for*, role is *what its uid can do*:
+
+| charter type | role(s) | privilege shape |
+|---|---|---|
+| Artificer | `cyclops` / forge | own uid, scoped (or full) sudo — the only uids that reach the framework |
+| Engineer | `guard`, `engineer` | reads everything, writes nothing but its own brain + reports |
+| Assistant | `assistant` | its own service creds only; sleeps when idle (§2.4) |
+| GPP | `chatbot` | shared low-priv `pds-chat` uid; a nick and a corpus, no reach |
+| Worker | `worker` | own uid; write access = exactly one project directory |
 
 - **`cyclops`** — full-power coding peer (own uid, scoped sudo): builder/fixer.
   (`hephaestus` is the forge variant with full sudo.)
 - **`guard`** — Tron: zero creds, read-only, own group, never fixes — finds and
   reports. Never given a credential.
+- **`engineer`** — Scotty: reliability watchdog; runs the check sweep + the
+  ledger audit (§8.1); alerts over Telegram; verdict-only sudo wrappers at most.
 - **`conductor`** — Topham: runs orchestration logic on the router; no destructive
   power.
 - **`assistant`** — Jane: local helper with *only* her own service creds.
 - **`chatbot`** — stateless conversational persona on the shared `pds-chat` uid
   (the autophilosophers' base role).
+- **`worker`** — a project-specific bot ("the website bot", "the book bot"):
+  own uid, member of that one project's group, write access to that project
+  dir and its own brain, nothing else. The write rule (§4) IS its leash.
 
 ---
 
