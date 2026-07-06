@@ -10,7 +10,7 @@ layout, and survival are delegated to the kernel and the filesystem hierarchy â€
 
 > **Governing document:** [docs/CHARTER.md](docs/CHARTER.md) â€” the human's own
 > statement of what this system is for, plus the eight ratified rulings of
-> 2026-07-06 and the five-bot-type taxonomy. This SPEC implements the charter;
+> 2026-07-06 and the six-bot-type taxonomy. This SPEC implements the charter;
 > where they disagree, the charter wins and the SPEC is the bug. Artificers:
 > when you change how the system works, **update this SPEC in the same
 > commit**. Engineers audit the running system against charter + SPEC.
