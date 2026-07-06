@@ -26,6 +26,7 @@ BOTS_TSV = SWARM / "state" / "bots.tsv"
 # tradition-ish suffix for a promoted brain dir (Steve's naming: name_<topic>)
 TOPIC = {
     "buddhism": "buddhism", "navayana": "buddhism", "zen": "buddhism",
+    "early_buddhism": "buddhism", "theravada": "buddhism", "mahayana": "buddhism",
     "stoicism": "stoicism", "scripture": "scripture",
     "modern_indian": "polisci", "idea_osu": "philosophy",
 }
