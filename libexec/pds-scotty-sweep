@@ -89,8 +89,29 @@ def _transitions(old_checks, new_checks):
         p, n = prev.get(c["id"]), c["status"]
         if p is None or p == n or "unknown" in (p, n):
             continue
-        out.append({"title": c["title"], "prev": p, "new": n, "evidence": c.get("evidence", "")})
+        out.append({"id": c["id"], "title": c["title"], "prev": p, "new": n, "evidence": c.get("evidence", "")})
     return out
+
+
+def _run_recovery_hooks(transitions):
+    """On a check going down/degraded -> ok, run its optional recovery hook state/scotty/on-recover/<id>
+    (executable, run as scotty). This is how a FIX releases the work that was waiting on it — e.g. Gmail
+    auth recovering pings Jane that her Gmail tasks are unblocked. Best-effort; a hook that fails or hangs
+    can't wedge the sweep. Passes evidence on argv + $PDS_CHECK_* for the hook to use."""
+    hookdir = os.path.join(SDIR, "on-recover")
+    for t in transitions:
+        if t["new"] != "ok":
+            continue
+        hook = os.path.join(hookdir, t["id"])
+        if not (os.path.isfile(hook) and os.access(hook, os.X_OK)):
+            continue
+        try:
+            env = dict(os.environ, PDS_CHECK_ID=t["id"], PDS_CHECK_TITLE=t["title"],
+                       PDS_CHECK_PREV=t["prev"], PDS_CHECK_EVIDENCE=t.get("evidence", ""))
+            r = subprocess.run([hook, t["evidence"]], capture_output=True, text=True, timeout=90, env=env)
+            print("recovery-hook %s: rc=%d %s" % (t["id"], r.returncode, (r.stdout.strip().splitlines() or [""])[0][:120]))
+        except Exception as e:
+            print("recovery-hook %s: error %s" % (t["id"], e))
 
 
 def _inject_alert(transitions):
@@ -166,7 +187,9 @@ def main():
 
     # Alert only on a CHANGE (a fresh problem, or a recovery) — never nag while it's still broken.
     # First sweep ever (no old_checks) is a silent baseline.
-    _inject_alert(_transitions(old_checks, checks))
+    trans = _transitions(old_checks, checks)
+    _inject_alert(trans)              # tell the human (Telegram)
+    _run_recovery_hooks(trans)        # release the work that was waiting on the fix
     print("scotty-sweep: overall=%s (%d checks)" % (overall, len(checks)))
 
 
