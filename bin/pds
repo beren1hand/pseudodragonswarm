@@ -641,7 +641,14 @@ cmd_attach(){
       if [ "$(id -u)" = 0 ]; then cmd_remote "$bot"; else exec sudo pds remote "$bot"; fi
       return
     fi
-    die "$bot is not running — start it: sudo systemctl start pds-remote@$bot.service"
+    # Non-claude engine, not headless-active, not running: START it, never dead-end
+    # ("launchers should start the service if it's down" — the house rule).
+    echo ">> $bot is down — starting pds-bot@$bot.service…" >&2
+    if sudo -n systemctl start "pds-bot@$bot.service" 2>/dev/null || sudo systemctl start "pds-bot@$bot.service"; then
+      echo "$bot is up (headless). Reach it by message:   pds say $bot \"<your message>\"" >&2
+      exit 0
+    fi
+    die "$bot could not be started — check: pds logs $bot / journalctl -u pds-bot@$bot"
   fi
   # Leash guard: if an anvil restrict marker is set, this session is leashed (or will
   # relaunch leashed) to talk + edit comms/todo only. Offer to clear it so a bot can't
