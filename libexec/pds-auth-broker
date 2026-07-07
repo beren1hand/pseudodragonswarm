@@ -91,7 +91,10 @@ def set_state(bot, **kw):
 
 
 def tmux(user, sock, *args, timeout=15):
-    return subprocess.run(["sudo", "-n", "-u", user, "tmux", "-L", sock] + list(args),
+    # bot users are nologin — tmux runs pane commands through $SHELL, so hand the
+    # SERVER a real one (the same trap pds-remote-run documents).
+    return subprocess.run(["sudo", "-n", "-u", user, "env", "SHELL=/bin/bash",
+                           "tmux", "-L", sock] + list(args),
                           capture_output=True, text=True, timeout=timeout)
 
 
