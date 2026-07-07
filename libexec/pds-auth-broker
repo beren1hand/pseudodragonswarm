@@ -155,21 +155,29 @@ def start_login(bot):
     if r.returncode != 0:
         set_state(bot, stage="failed", msg="could not start pty: " + r.stderr.strip()[:200]); return
     set_state(bot, stage="starting")
-    # let the TUI settle, then ask for the login
+    # let the TUI settle, then ask for the login. The banner paints before the
+    # input box accepts keys (slow brains: MCP/config load), so typing /login on
+    # first banner-sight can vanish into the void — verify the login dialog
+    # actually appeared and re-send if not (aristotle taught us this).
     for _ in range(20):
         time.sleep(2)
         if "claude" in pane_text(user, sock, target).lower():
             break
     send(user, sock, target, "/login"); time.sleep(1)
     send(user, sock, target, "Enter", literal=False)
-    # the method menu (subscription = option 1) may or may not appear
-    for _ in range(20):
+    sent = 1
+    for i in range(30):
         time.sleep(2)
         txt = pane_text(user, sock, target)
+        low = txt.lower()
         if URL_RE.search(txt):
             break
-        if "subscription" in txt.lower() and ("❯" in txt or "1." in txt):
+        if "subscription" in low and ("❯" in txt or "1." in txt):
+            send(user, sock, target, "Enter", literal=False)   # method menu -> option 1
+        elif "run /login" in low and sent < 4 and i % 3 == 2:
+            send(user, sock, target, "/login"); time.sleep(1)  # first one got swallowed
             send(user, sock, target, "Enter", literal=False)
+            sent += 1
     txt = pane_text(user, sock, target)
     m = URL_RE.search(txt)
     if m:
