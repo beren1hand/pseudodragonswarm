@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""pds-auth-broker — dashboard-driven bot logins (the Gmail pattern, plus a pty).
+
+One cycle per invocation (the status probe runs it every ~30s via `sudo -n pds
+auth-broker`). The dance:
+
+  dashboard "start <bot>"  ->  we open a SCRATCH claude in the bot's brain
+                               (tmux -L pds-auth-<bot>), send /login, choose the
+                               subscription method, scrape the OAuth URL from
+                               the pane  ->  state file (probe ships it up)
+  Steve approves at Anthropic, pastes the code into the dashboard
+  dashboard "code <bot>"   ->  we type the code into the waiting pane, watch for
+                               the credential to land (own refresh token), kill
+                               the scratch session, mark done
+  anything stuck >15 min   ->  killed + marked failed (with the last pane text
+                               for debugging); the terminal always remains the
+                               fallback.
+
+State: /var/lib/pseudodragonswarm/state/auth-broker/<bot>.json
+       {stage: starting|awaiting_code|verifying|done|failed, url, msg, ts}
+Requests come from the dashboard's /auth/requests (token-auth GET, single-use),
+using the same ingest.env the probe pushes with. Security: the code is a
+short-lived one-time OAuth code over the authed HTTPS dashboard; the broker
+never writes credentials itself — claude does, into the bot's own .claude.
+"""
+from __future__ import annotations
+import json, os, pwd, re, subprocess, sys, time, urllib.request
+
+SWARM = "/var/lib/pseudodragonswarm"
+STATE = os.path.join(SWARM, "state", "auth-broker")
+REG = os.path.join(SWARM, "state", "bots.tsv")
+INGEST_ENV = "/home/beren1hand/.config/pds-dash/ingest.env"
+STALE_S = 15 * 60
+
+
+def dash_cfg():
+    url = tok = ""
+    try:
+        for line in open(INGEST_ENV):
+            if line.startswith("DASH_INGEST_URL="):
+                url = line.split("=", 1)[1].strip()
+            elif line.startswith("DASH_INGEST_TOKEN="):
+                tok = line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    base = url.rsplit("/ingest", 1)[0] if url else ""
+    return base, tok
+
+
+def fetch_requests(base, tok):
+    if not base:
+        return []
+    req = urllib.request.Request(base + "/auth/requests", headers={"X-Ingest-Token": tok})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.load(r) or []
+    except Exception:
+        return []
+
+
+def bot_row(name):
+    for line in open(REG):
+        p = line.rstrip("\n").split("\t")
+        if p and p[0] == name:
+            user = p[2] if len(p) > 2 and p[2] else name
+            home = p[4] if len(p) > 4 and p[4] else ("brains/" + name)
+            if not home.startswith("/"):
+                home = os.path.join(SWARM, home)
+            return user, home
+    return None, None
+
+
+def st_path(bot):
+    return os.path.join(STATE, bot + ".json")
+
+
+def get_state(bot):
+    try:
+        return json.load(open(st_path(bot)))
+    except Exception:
+        return {}
+
+
+def set_state(bot, **kw):
+    os.makedirs(STATE, exist_ok=True)
+    kw["ts"] = int(time.time())
+    tmp = st_path(bot) + ".tmp"
+    json.dump(kw, open(tmp, "w"))
+    os.replace(tmp, st_path(bot))
+    os.chmod(st_path(bot), 0o644)
+
+
+def tmux(user, sock, *args, timeout=15):
+    return subprocess.run(["sudo", "-n", "-u", user, "tmux", "-L", sock] + list(args),
+                          capture_output=True, text=True, timeout=timeout)
+
+
+def pane_text(user, sock, target):
+    r = tmux(user, sock, "capture-pane", "-p", "-t", target, "-S", "-200")
+    return r.stdout if r.returncode == 0 else ""
+
+
+def send(user, sock, target, keys, literal=True):
+    if literal:
+        tmux(user, sock, "send-keys", "-t", target, "-l", "--", keys)
+    else:
+        tmux(user, sock, "send-keys", "-t", target, keys)
+
+
+URL_RE = re.compile(r"https://[^\s\"')\]]+oauth[^\s\"')\]]*", re.I)
+
+
+def start_login(bot):
+    user, home = bot_row(bot)
+    if not user:
+        set_state(bot, stage="failed", msg="unknown bot"); return
+    sock, target = "pds-auth-" + bot, "login"
+    tmux(user, sock, "kill-server")
+    env = "HOME=%s CLAUDE_CONFIG_DIR=%s/.claude SHELL=/bin/bash" % (home, home)
+    r = tmux(user, sock, "new-session", "-d", "-s", target,
+             "cd %s && env %s claude" % (home, env))
+    if r.returncode != 0:
+        set_state(bot, stage="failed", msg="could not start pty: " + r.stderr.strip()[:200]); return
+    set_state(bot, stage="starting")
+    # let the TUI settle, then ask for the login
+    for _ in range(20):
+        time.sleep(2)
+        if "claude" in pane_text(user, sock, target).lower():
+            break
+    send(user, sock, target, "/login"); time.sleep(1)
+    send(user, sock, target, "Enter", literal=False)
+    # the method menu (subscription = option 1) may or may not appear
+    for _ in range(20):
+        time.sleep(2)
+        txt = pane_text(user, sock, target)
+        if URL_RE.search(txt):
+            break
+        if "subscription" in txt.lower() and ("❯" in txt or "1." in txt):
+            send(user, sock, target, "Enter", literal=False)
+    txt = pane_text(user, sock, target)
+    m = URL_RE.search(txt)
+    if m:
+        set_state(bot, stage="awaiting_code", url=m.group(0))
+    else:
+        set_state(bot, stage="failed", msg="no oauth url found in pane",
+                  pane=txt[-1500:])
+        tmux(user, sock, "kill-server")
+
+
+def feed_code(bot, code):
+    user, home = bot_row(bot)
+    if not user:
+        set_state(bot, stage="failed", msg="unknown bot"); return
+    sock, target = "pds-auth-" + bot, "login"
+    if tmux(user, sock, "has-session", "-t", target).returncode != 0:
+        set_state(bot, stage="failed", msg="login pane gone — start again"); return
+    set_state(bot, stage="verifying", url=get_state(bot).get("url", ""))
+    send(user, sock, target, code.strip()); time.sleep(1)
+    send(user, sock, target, "Enter", literal=False)
+    cred = os.path.join(home, ".claude", ".credentials.json")
+    ok = False
+    for _ in range(30):
+        time.sleep(2)
+        try:
+            d = json.load(open(cred)).get("claudeAiOauth", {})
+            if d.get("refreshToken"):
+                ok = True; break
+        except Exception:
+            pass
+        if "login successful" in pane_text(user, sock, target).lower():
+            ok = True; break
+    tmux(user, sock, "kill-server")
+    if ok:
+        set_state(bot, stage="done", msg="authenticated")
+        for unit in ("pds-remote@%s" % bot, "pds-bot@%s" % bot):
+            if subprocess.run(["systemctl", "is-active", "--quiet", unit]).returncode == 0:
+                subprocess.run(["systemctl", "restart", unit], capture_output=True)
+    else:
+        set_state(bot, stage="failed", msg="code did not produce a credential — use the terminal (sudo pds auth %s)" % bot)
+
+
+def reap_stale():
+    now = time.time()
+    if not os.path.isdir(STATE):
+        return
+    for f in os.listdir(STATE):
+        if not f.endswith(".json"):
+            continue
+        bot = f[:-5]
+        st = get_state(bot)
+        if st.get("stage") in ("starting", "awaiting_code", "verifying") and now - st.get("ts", 0) > STALE_S:
+            user, _ = bot_row(bot)
+            if user:
+                tmux(user, "pds-auth-" + bot, "kill-server")
+            set_state(bot, stage="failed", msg="timed out — start again or use the terminal")
+
+
+def main():
+    if os.geteuid() != 0:
+        sys.exit("pds-auth-broker: needs root (run via sudo pds auth-broker)")
+    base, tok = dash_cfg()
+    for r in fetch_requests(base, tok):
+        bot = re.sub(r"[^a-z0-9_-]", "", str(r.get("bot", "")))[:32]
+        if not bot:
+            continue
+        if r.get("action") == "start":
+            start_login(bot)
+        elif r.get("code"):
+            feed_code(bot, str(r.get("code"))[:256])
+    reap_stale()
+
+
+if __name__ == "__main__":
+    main()
