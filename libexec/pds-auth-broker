@@ -183,10 +183,17 @@ def start_login(bot):
     m = URL_RE.search(txt)
     if m:
         set_state(bot, stage="awaiting_code", url=m.group(0))
-    else:
-        set_state(bot, stage="failed", msg="no oauth url found in pane",
-                  pane=txt[-1500:])
-        tmux(user, sock, "kill-server")
+        return
+    tmux(user, sock, "kill-server")
+    # no URL — if the bot already holds a live credential, that's WHY the login
+    # dialog never appeared (authed TUIs show a plain prompt, no 'Run /login')
+    try:
+        d = json.load(open(os.path.join(home, ".claude", ".credentials.json"))).get("claudeAiOauth", {})
+        if d.get("refreshToken") and d.get("expiresAt", 0) > time.time() * 1000:
+            set_state(bot, stage="done", msg="already authenticated"); return
+    except Exception:
+        pass
+    set_state(bot, stage="failed", msg="no oauth url found in pane", pane=txt[-1500:])
 
 
 def feed_code(bot, code):
