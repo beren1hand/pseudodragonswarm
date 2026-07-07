@@ -1,0 +1,10 @@
+[Unit]
+Description=Sync the registry to peer hosts every 2 min (best-effort; a peer keeps its last copy if unreachable)
+
+[Timer]
+OnBootSec=90
+OnUnitActiveSec=2min
+AccuracySec=20
+
+[Install]
+WantedBy=timers.target

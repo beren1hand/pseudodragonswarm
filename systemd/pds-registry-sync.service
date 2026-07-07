@@ -1,0 +1,10 @@
+[Unit]
+Description=Push the LAIR-canonical registry (bots + projects) to peer hosts
+After=network-online.target
+
+[Service]
+Type=oneshot
+# runs as the user that holds SSH to the peers (same identity the mail courier uses)
+User=hephaestus
+ExecStart=/opt/pseudodragonswarm/bin/pds registry sync
+TimeoutStartSec=120

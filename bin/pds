@@ -1013,9 +1013,17 @@ _registry_receive(){
   done
   rm -rf "$tmp"
   [ -f "$d/bots.tsv" ] || die "registry receive: no bots.tsv after receive"
-  git -C "$d" -c user.name=pds -c user.email=pds@localhost -c safe.directory="$d" add -A >/dev/null 2>&1 || true
-  git -C "$d" -c user.name=pds -c user.email=pds@localhost -c safe.directory="$d" commit -qm "registry: sync from $from" >/dev/null 2>&1 || true
-  echo "registry received from $from ($(pds_bots_all | wc -l) bots, $(pds_projects_all | wc -l) projects)"
+  # Version-control the registry on THIS peer so it keeps its own history and can
+  # operate through a Lair outage (resilience). Auto-init on a fresh peer — the
+  # pushed .gitignore already allowlists the two tsvs.
+  [ -d "$d/.git" ] || git -C "$d" -c init.defaultBranch=main init -q 2>/dev/null || true
+  local g=(-C "$d" -c user.name=pds -c user.email=pds@localhost -c safe.directory="$d")
+  git "${g[@]}" add -A >/dev/null 2>&1 || true
+  if git "${g[@]}" commit -qm "registry: sync from $from" >/dev/null 2>&1; then
+    echo "registry received from $from ($(pds_bots_all | wc -l) bots, $(pds_projects_all | wc -l) projects) -> $(git "${g[@]}" rev-parse --short HEAD 2>/dev/null)"
+  else
+    echo "registry received from $from (files updated; nothing new to commit or git unavailable)"
+  fi
 }
 
 cmd_ledger(){
