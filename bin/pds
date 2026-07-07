@@ -1881,6 +1881,59 @@ case "$cmd" in
     for _d in "$SWARM_ROOT"/projects/*/.bots/"${1:?bot}"/; do
       [ -d "$_d" ] && basename "$(dirname "$(dirname "$_d")")"
     done; exit 0;;
+  threads)  # threads [--json] — every persona's living threads: library + desks (+ per-desk status)
+    pds_need_root threads
+    SWARM_HOST="${SWARM_HOST:-}" python3 - "$SWARM_ROOT" "$(pds_registry)" "${1:-}" <<'PYEOF'
+import json, os, subprocess, sys
+swarm, reg, mode = sys.argv[1:4]
+local = os.environ.get("SWARM_HOST", "")
+def live(user, sock, target):
+    return subprocess.run(["sudo","-n","-u",user,"tmux","-L",sock,"has-session","-t",target],
+                          capture_output=True).returncode == 0
+out = {}
+for line in open(reg):
+    p = line.rstrip("\n").split("\t")
+    if not p or not p[0] or line.startswith("#"): continue
+    name, user = p[0], (p[2] if len(p) > 2 and p[2] else p[0])
+    host = p[6] if len(p) > 6 else ""
+    if host and host != "-" and local and host != local: continue
+    sock = "pds-" + name
+    threads = [{"thread": name, "kind": "library", "live": live(user, sock, name)}]
+    pr = os.path.join(swarm, "projects")
+    if os.path.isdir(pr):
+        for proj in sorted(os.listdir(pr)):
+            desk = os.path.join(pr, proj, ".bots", name)
+            if not os.path.isdir(desk): continue
+            t = {"thread": "%s@%s" % (name, proj), "kind": "desk", "project": proj,
+                 "live": live(user, sock, "%s@%s" % (name, proj))}
+            sf = os.path.join(desk, "status")
+            if os.path.isfile(sf):
+                try: t["status"] = open(sf).read().strip()[:32]
+                except OSError: pass
+            threads.append(t)
+    out[name] = threads
+if mode == "--json":
+    print(json.dumps(out))
+else:
+    for b in sorted(out):
+        for t in out[b]:
+            if t["kind"] == "library" and len(out[b]) == 1:
+                print("  %-26s %s" % (b, "live" if t["live"] else "-"))
+            else:
+                st = ("  [%s]" % t["status"]) if t.get("status") else ""
+                print("  %-26s %s%s" % (t["thread"], "live" if t["live"] else "-", st))
+PYEOF
+    exit 0;;
+  thread-status)  # thread-status <persona>@<proj> <published|developing|down|paused>
+    pds_need_root thread-status
+    _t="${1:?usage: thread-status <persona>@<proj> <status>}"; _s="${2:?status: published|developing|down|paused}"
+    case "$_s" in published|developing|down|paused) :;; *) die "status must be: published|developing|down|paused";; esac
+    case "$_t" in *@*) :;; *) die "address a desk: <persona>@<project>";; esac
+    _desk="$(pds_desk "${_t%@*}" "${_t#*@}")"
+    [ -d "$_desk" ] || die "no desk: $_t (spawn it first)"
+    printf '%s\n' "$_s" > "$_desk/status"
+    chown "$(awk -F'\t' -v n="${_t%@*}" '$1==n{print $3; exit}' "$(pds_registry)")":"$GROUP" "$_desk/status" 2>/dev/null || true
+    echo "$_t -> $_s"; exit 0;;
   archive-project) cmd_archive_project "$@";;
   mindmap-commit) cmd_mindmap_commit "$@";;
   audit) cmd_audit "$@";;
