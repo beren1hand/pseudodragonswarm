@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# pds-codex-launch <bot> <brain> <log> — start/resume a codex bot's INTERACTIVE session.
+#
+# The codex twin of pds-remote-launch: runs INSIDE the bot's tmux pane (launched
+# by pds-remote-run), and is the ONE place charter ruling 1 is enforced for the
+# codex engine: WAKE = RESUME, NEVER FRESH.
+#
+#   1. first-ever launch   no rollout in CODEX_HOME/sessions — fresh is correct
+#                          exactly here (birth, not reincarnation): `codex`
+#   2. plain resume        codex resume --last   (the TUI continues the thread)
+#   3. retry with prompt   codex resume --last "<wake prompt>" — same thread
+#   4. still failing       REFUSE a fresh session. Drop the wake-failed marker,
+#                          bmail the engineer, exit 86. A held bot is
+#                          recoverable; a reincarnated one is not.
+#
+# Persona: codex reads AGENTS.md at cwd — we cd into the brain, where the
+# stamped AGENTS.md carries the shared scaffold + canon (codex has no
+# @import mechanism, so the file is generated flat; see pds new-bot).
+# Auth/state: CODEX_HOME=<brain>/.codex (the bot's OWN login, same per-bot
+# pattern as CLAUDE_CONFIG_DIR). Model/sandbox come from engine.conf:
+# CODEX_MODEL, CODEX_TUI_SANDBOX (default workspace-write — his uid and the
+# kernel are the real wall; the brain is his workspace).
+set -u
+bot="${1:?bot}"; brain="${2:?brain}"; log="${3:?log}"
+
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
+SWARM_ROOT="${SWARM_ROOT:-/var/lib/pseudodragonswarm}"
+markdir="$SWARM_ROOT/state/wake-failed"; mark="$markdir/$bot"
+wake_prompt="[pds wake] The supervisor resumed your thread. No action needed — check your inbox if you were expecting work."
+
+export HOME="$brain" CODEX_HOME="$brain/.codex"
+cd "$brain" || exit 1
+
+conf_get(){ sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -1; }
+model="$(conf_get "$brain/engine.conf" CODEX_MODEL)"
+sandbox="$(conf_get "$brain/engine.conf" CODEX_TUI_SANDBOX)"; sandbox="${sandbox:-workspace-write}"
+args=(-s "$sandbox"); [ -n "$model" ] && args+=(-m "$model")
+
+# first-ever launch: no session rollout anywhere under CODEX_HOME/sessions
+if ! find "$CODEX_HOME/sessions" -name 'rollout-*.jsonl' -print -quit 2>/dev/null | grep -q .; then
+  exec codex "${args[@]}" 2> >(tee -a "$log" >&2)
+fi
+
+codex resume --last "${args[@]}" 2> >(tee -a "$log" >&2)
+rc=$?
+if [ $rc -ne 0 ]; then
+  echo "[pds] codex resume failed (rc=$rc) — retrying with a wake prompt (same thread)" | tee -a "$log" >&2
+  codex resume --last "${args[@]}" "$wake_prompt" 2> >(tee -a "$log" >&2)
+  rc=$?
+fi
+if [ $rc -ne 0 ]; then
+  # ruling 1: never fresh. Hold the bot; a sysadmin investigates and clears.
+  mkdir -p "$markdir" 2>/dev/null
+  { date -u +%FT%TZ; echo "codex resume --last failed twice (rc=$rc); bot held (ruling 1)"; } > "$mark" 2>/dev/null
+  command -v pds >/dev/null 2>&1 && \
+    pds msg --from "$bot" --to scotty --subject "wake-failed: $bot (codex)" \
+      "codex resume failed twice (rc=$rc). Thread held, not reincarnated. Investigate: pds logs $bot, then rm $mark" 2>/dev/null
+  echo "[pds] $bot HELD after failed resume (see $mark)" | tee -a "$log" >&2
+  exit 86
+fi
+rm -f "$mark" 2>/dev/null || true
+exit 0

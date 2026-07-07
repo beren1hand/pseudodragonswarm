@@ -694,10 +694,22 @@ cmd_attach(){
       if [ "$(id -u)" = 0 ]; then cmd_remote "$bot"; else exec sudo pds remote "$bot"; fi
       return
     fi
-    # Non-claude (genuinely-sleepy ollama) bot: it's a headless poller with no tmux to
+    # A non-claude CONTINUOUS bot (pds-remote@ enabled — e.g. a codex citizen):
+    # same law as claude — wake it (resume, never fresh; ruling 1 enforced by its
+    # launch script) and fall through to the attach below. Never dead-end.
+    if systemctl is-enabled "pds-remote@$bot.service" >/dev/null 2>&1; then
+      echo ">> waking $bot (resuming its thread)…" >&2
+      sudo -n systemctl start "pds-remote@$bot.service" 2>/dev/null || sudo systemctl start "pds-remote@$bot.service"
+      local k=0
+      until sudo -n -u "$user" tmux -L "$sock" has-session -t "$target" 2>/dev/null; do
+        k=$((k+1)); [ "$k" -ge 30 ] && die "$bot did not come up within 30s (pds logs $bot)"
+        sleep 1
+      done
+    else
+    # Non-claude headless bot (genuinely-sleepy ollama poller): no tmux to
     # attach. If it's up, say how to reach it; if it's down, START it (never dead-end).
     if systemctl is-active "pds-bot@$bot.service" >/dev/null 2>&1; then
-      echo "$bot is a headless (ollama) bot — no live session to attach to." >&2
+      echo "$bot is a headless ($(_bot_engine "$bot")) bot — no live session to attach to." >&2
       echo "Reach it by message:   pds say $bot \"<your message>\"" >&2
       exit 0
     fi
@@ -707,6 +719,7 @@ cmd_attach(){
       exit 0
     fi
     die "$bot could not be started — check: pds logs $bot / journalctl -u pds-bot@$bot"
+    fi
   fi
   # Leash guard: if an anvil restrict marker is set, this session is leashed (or will
   # relaunch leashed) to talk + edit comms/todo only. Offer to clear it so a bot can't

@@ -30,6 +30,11 @@ export HOME="$brain" CLAUDE_CONFIG_DIR="$brain/.claude" SHELL=/bin/bash
 # a sysadmin bot carries the op token for vault access (same as the old inner.sh)
 [ -r "$HOME/.config/op/token" ] && export OP_SERVICE_ACCOUNT_TOKEN="$(cat "$HOME/.config/op/token")"
 
+# The continuous-session supervisor is ENGINE-AWARE (charter ruling 8: every mind
+# provides a tmux session + a resume mechanism). claude is the default; a codex
+# bot gets the same tmux+respawn lifecycle with its own launch/resume script.
+engine="$(pds_conf_get "$brain/engine.conf" ENGINE)"; engine="${engine:-claude}"
+
 while :; do
   # A wake-failed marker means the last resume failed twice and the bot is HELD
   # (charter ruling 1: wake resumes, never reincarnates — see pds-remote-launch).
@@ -42,20 +47,25 @@ while :; do
     rm -f "$mark" 2>/dev/null || true
   fi
   if ! tmux -L "$sock" has-session -t "$bot" 2>/dev/null; then
-    # ALL launch flags (continue/resume, model, bypass-vs-profile, anvil leash) come from
-    # the ONE shared resolver so this path and on-demand `pds remote` can never diverge.
-    # Per-bot "default state" lives in <brain>/engine.conf; see pds_launch_flags.
-    flags="$(pds_launch_flags "$bot")"
-    # UNIVERSAL guard (see pds_safe_continue): drop --continue if there's no real conversation for
-    # the cwd, so a brand-new bot's first launch doesn't die on "No conversation found to continue".
-    flags="$(pds_safe_continue "$flags" "$brain/.claude" "$brain")"
     # Durable error log (see cmd_remote): tee stderr so a crash survives the pane dying.
     mkdir -p "$brain/.logs" 2>/dev/null
     log="$brain/.logs/$bot.log"
-    # ALL resume logic lives in pds-remote-launch (the ONE enforcement point of
-    # charter ruling 1): plain resume -> wake-prompt resume (same thread) ->
-    # alert + hold. NEVER a fresh session.
-    inner="exec $PDS_PREFIX/libexec/pds-remote-launch '$bot' '$bot' '$brain' '$log' -- $flags"
+    if [ "$engine" = codex ]; then
+      # codex: same lifecycle, its own launch/resume enforcement point.
+      inner="exec $PDS_PREFIX/libexec/pds-codex-launch '$bot' '$brain' '$log'"
+    else
+      # ALL launch flags (continue/resume, model, bypass-vs-profile, anvil leash) come from
+      # the ONE shared resolver so this path and on-demand `pds remote` can never diverge.
+      # Per-bot "default state" lives in <brain>/engine.conf; see pds_launch_flags.
+      flags="$(pds_launch_flags "$bot")"
+      # UNIVERSAL guard (see pds_safe_continue): drop --continue if there's no real conversation for
+      # the cwd, so a brand-new bot's first launch doesn't die on "No conversation found to continue".
+      flags="$(pds_safe_continue "$flags" "$brain/.claude" "$brain")"
+      # ALL resume logic lives in pds-remote-launch (the ONE enforcement point of
+      # charter ruling 1): plain resume -> wake-prompt resume (same thread) ->
+      # alert + hold. NEVER a fresh session.
+      inner="exec $PDS_PREFIX/libexec/pds-remote-launch '$bot' '$bot' '$brain' '$log' -- $flags"
+    fi
     # Load the shared session tmux conf (mouse + tab-title) — HOME=brain here, so
     # tmux won't read /home/<bot>/.tmux.conf. Guard on the file so a missing copy
     # degrades to plain tmux rather than a failed `tmux -f`. See pds_tmux_conf.
