@@ -1881,8 +1881,8 @@ case "$cmd" in
     for _d in "$SWARM_ROOT"/projects/*/.bots/"${1:?bot}"/; do
       [ -d "$_d" ] && basename "$(dirname "$(dirname "$_d")")"
     done; exit 0;;
-  threads)  # threads [--json] — every persona's living threads: library + desks (+ per-desk status)
-    pds_need_root threads
+  sessions)  # sessions [--json] — every persona's living threads: library + desks (+ per-desk status)
+    pds_need_root sessions
     SWARM_HOST="${SWARM_HOST:-}" python3 - "$SWARM_ROOT" "$(pds_registry)" "${1:-}" <<'PYEOF'
 import json, os, subprocess, sys
 swarm, reg, mode = sys.argv[1:4]
