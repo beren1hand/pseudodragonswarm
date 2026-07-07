@@ -698,8 +698,11 @@ cmd_attach(){
     # same law as claude — wake it (resume, never fresh; ruling 1 enforced by its
     # launch script) and fall through to the attach below. Never dead-end.
     if systemctl is-enabled "pds-remote@$bot.service" >/dev/null 2>&1; then
+      # Not root? self-elevate the whole attach (mirrors the claude `sudo pds remote`
+      # path) — a non-root human can't systemctl, but has passwordless `sudo pds`.
+      if [ "$(id -u)" != 0 ]; then echo ">> waking $bot…" >&2; exec sudo pds attach "$bot"; fi
       echo ">> waking $bot (resuming its thread)…" >&2
-      sudo -n systemctl start "pds-remote@$bot.service" 2>/dev/null || sudo systemctl start "pds-remote@$bot.service"
+      systemctl start "pds-remote@$bot.service" 2>/dev/null
       local k=0
       until sudo -n -u "$user" tmux -L "$sock" has-session -t "$target" 2>/dev/null; do
         k=$((k+1)); [ "$k" -ge 30 ] && die "$bot did not come up within 30s (pds logs $bot)"
