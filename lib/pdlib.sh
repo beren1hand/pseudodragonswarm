@@ -88,6 +88,21 @@ pds_msg_write(){
 # home (col5, optional): relative path under SWARM_ROOT to the bot's brain. Empty
 # = the default brains/<name>. Set by `pds relocate-brain`; read by pds_brain.
 pds_registry(){ printf '%s/state/bots.tsv\n' "$SWARM_ROOT"; }
+# is <name> a registered bot? (col1 of the registry)
+pds_is_bot(){ awk -F'\t' -v n="$1" '$1==n{f=1} END{exit !f}' "$(pds_registry)" 2>/dev/null; }
+# the YYYY-MM bucket a message belongs to: its OWN send time (epoch prefix of the
+# filename <epoch>-<hex>__from-…), falling back to mtime. Archives group by when a
+# message was sent, so a month's traffic lands together instead of one flat heap.
+pds_msg_month(){ local ep; ep="$(basename "$1")"; ep="${ep%%-*}"
+  case "$ep" in ''|*[!0-9]*) ep="$(stat -c %Y "$1" 2>/dev/null)";; esac
+  date -u -d "@${ep:-0}" +%Y-%m 2>/dev/null || date -u +%Y-%m; }
+# short relative age of a message from its epoch prefix (e.g. 3d, 5h, 12m)
+pds_msg_age(){ local ep; ep="$(basename "$1")"; ep="${ep%%-*}"
+  case "$ep" in ''|*[!0-9]*) ep="$(stat -c %Y "$1" 2>/dev/null)";; esac
+  local s=$(( $(date +%s) - ${ep:-0} ))
+  if   [ "$s" -ge 86400 ]; then echo "$((s/86400))d"
+  elif [ "$s" -ge 3600 ];  then echo "$((s/3600))h"
+  else echo "$((s/60))m"; fi; }
 # registry row: name<TAB>role<TAB>user<TAB>plugin<TAB>home<TAB>mind
 #   mind = universal | threaded | episodic  — the SCOPE of the bot's continuous self:
 #     universal = one mind for the whole system (artificers, Jane);

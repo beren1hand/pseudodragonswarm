@@ -954,9 +954,60 @@ cmd_msg_deliver(){
 }
 
 cmd_inbox(){
-  local bot="${1:?usage: inbox <bot> [--read]}" inbox; inbox="$(pds_brain "$bot")/inbox"
-  if [ "${2:-}" = "--read" ]; then for f in "$inbox"/*.msg; do [ -e "$f" ] || continue; echo "=== $f ==="; cat "$f"; echo; done
-  else ls -1 "$inbox" 2>/dev/null | grep -c '\.msg$' | xargs -I{} echo "$bot inbox: {} message(s)"; ls -1 "$inbox"/*.msg 2>/dev/null || true; fi
+  # inbox [bot] [--read [N] | --done <N|all>]
+  #   no bot  -> the invoking bot (a session handling its own mail); admins name one.
+  #   list    -> numbered, with sender / age / subject.
+  #   --read  -> print message N (or all).
+  #   --done  -> archive N (or all) into archive/<YYYY-MM>/ (dated so it never piles
+  #              into one flat heap). THIS is the archive path a live session never had.
+  local bot="" action="list" arg=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --read|--show) action="read"; shift; case "${1:-}" in ""|--*) ;; *) arg="$1"; shift;; esac;;
+      --done|--archive) action="done"; shift; arg="${1:-}"; [ -n "$arg" ] && shift;;
+      --*) shift;;
+      *) [ -z "$bot" ] && bot="$1"; shift;;
+    esac
+  done
+  if [ -z "$bot" ]; then local me; me="$(id -un)"; pds_is_bot "$me" && bot="$me"; fi
+  [ -n "$bot" ] || die "usage: inbox <bot> [--read [N] | --done <N|all>]"
+  local inbox archive; inbox="$(pds_brain "$bot")/inbox"; archive="$(pds_brain "$bot")/archive"
+  local files=(); local f
+  while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(ls -1 "$inbox"/*.msg 2>/dev/null | sort)
+  case "$action" in
+    list)
+      echo "$bot inbox: ${#files[@]} unread"
+      local i=0 frm subj age
+      for f in "${files[@]}"; do
+        i=$((i+1))
+        frm="$(sed -n 's/^from: *//p' "$f" | head -1)"
+        subj="$(sed -n 's/^subject: *//p' "$f" | head -1)"
+        age="$(pds_msg_age "$f")"
+        printf '%3d. %-12s %4s  %s\n' "$i" "${frm:0:12}" "$age" "${subj:0:72}"
+      done
+      [ "$i" -gt 0 ] && echo "   read: pds inbox $bot --read <N>   archive: pds inbox $bot --done <N|all>"
+      ;;
+    read)
+      if [ -n "$arg" ]; then
+        f="${files[$((arg-1))]:-}"; [ -n "$f" ] || die "no message $arg (have ${#files[@]})"
+        echo "=== [$arg] $(basename "$f") ==="; cat "$f"
+      else for f in "${files[@]}"; do echo "=== $(basename "$f") ==="; cat "$f"; echo; done; fi
+      ;;
+    done)
+      [ -n "$arg" ] || die "usage: inbox $bot --done <N|all>"
+      local targets=()
+      if [ "$arg" = all ]; then targets=("${files[@]}")
+      else f="${files[$((arg-1))]:-}"; [ -n "$f" ] || die "no message $arg (have ${#files[@]})"; targets=("$f"); fi
+      local n=0 mon adir
+      for f in "${targets[@]}"; do
+        [ -e "$f" ] || continue
+        mon="$(pds_msg_month "$f")"; adir="$archive/$mon"
+        mkdir -p "$adir" 2>/dev/null || true
+        mv -f "$f" "$adir/" 2>/dev/null && n=$((n+1)) || echo "  could not archive $(basename "$f") (perms? try as $bot or root)" >&2
+      done
+      echo "archived $n message(s) -> $archive/<YYYY-MM>/"
+      ;;
+  esac
 }
 
 cmd_bots(){
@@ -1740,7 +1791,8 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   wake <bot>                THE wake path: resume a sleeping bot's thread (no-op if awake; never fresh)
   relocate-brain <bot> <brains/group/dir> [--dry-run]   move a bot's brain (legible layout; username unchanged)
   msg --from X --to Y [--subject S] "body"   bot-to-bot mail
-  inbox <bot> [--read]      list/read a bot's inbox
+  inbox [bot] [--read [N] | --done <N|all>]   list/read/archive a bot's mail
+                            (archives into archive/<YYYY-MM>/; no bot = the invoking bot)
   share <bot> [dir]         give a bot an SFTP drop zone (symmetric ACL: you + the bot; never a brain)
   bots                      list bots + service state
   auth <bot>                authenticate ONE claude bot (sudo) — its own login, its own
