@@ -1059,7 +1059,22 @@ cmd_logs(){ local bot="${1:?usage: logs <bot>}"; tail -n "${2:-40}" "$(pds_brain
 # ---------------------------------------------------------------- claude auth (per bot)
 cmd_auth(){
   pds_need_root auth
-  local bot="${1:?usage: auth <bot>}"
+  local bot="${1:?usage: auth <bot> [<bot>…]   (several = one sitting, one login each)}"
+  # SEVERAL bots = a login QUEUE: each still does its OWN OAuth (per-bot credential,
+  # never a shared secret — the keytab disaster stays buried, see §5 / DESIGN-NOTES d).
+  # This only saves you re-typing the command between browser dances.
+  if [ $# -gt 1 ]; then
+    local b n=0 total=$#
+    for b in "$@"; do
+      n=$((n+1))
+      echo ""
+      echo "=== login $n of $total: $b ==="
+      cmd_auth "$b" || echo ">> $b: auth did not complete — re-run: sudo pds auth $b"
+    done
+    echo ""
+    echo ">> queue done — verify the fleet:  sudo pds authall"
+    return 0
+  fi
   pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
   local user brain home ccd eng
   user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"; user="${user:-$(pds_user "$bot")}"
