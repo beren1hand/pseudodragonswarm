@@ -25,6 +25,7 @@ never writes credentials itself — claude does, into the bot's own .claude.
 """
 from __future__ import annotations
 import fcntl, json, os, pwd, re, subprocess, sys, time, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 SWARM = "/var/lib/pseudodragonswarm"
 STATE = os.path.join(SWARM, "state", "auth-broker")
@@ -266,16 +267,28 @@ def main():
             starts.append(bot)
         elif r.get("code"):
             codes.append((bot, str(r.get("code"))[:256]))
-    # acknowledge every start IMMEDIATELY (queued -> pushed), then do the slow work;
-    # codes first — they're quick and someone is actively waiting on them
+    # acknowledge every start IMMEDIATELY (queued -> pushed), then run every login
+    # CONCURRENTLY — each is its own tmux server + state file, so five clicked bots
+    # all reach their approve URLs together instead of queuing behind each other
     for bot in starts:
         set_state(bot, stage="queued")
-    for bot, code in codes:
-        feed_code(bot, code)
-    for bot in starts:
-        start_login(bot)
+    if starts or codes:
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for bot, code in codes:
+                ex.submit(_job, feed_code, bot, code)
+            for bot in starts:
+                ex.submit(_job, start_login, bot)
+        # the with-block joins all jobs before the cycle ends
     reap_stale()
     push_state()
+
+
+def _job(fn, bot, *args):
+    # one bot's surprise never takes down the others' logins
+    try:
+        fn(bot, *args)
+    except Exception as e:
+        set_state(bot, stage="failed", msg="broker error: %s" % str(e)[:200])
 
 
 if __name__ == "__main__":
