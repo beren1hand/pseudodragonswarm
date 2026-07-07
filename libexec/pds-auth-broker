@@ -120,7 +120,9 @@ def start_login(bot):
     sock, target = "pds-auth-" + bot, "login"
     tmux(user, sock, "kill-server")
     env = "HOME=%s CLAUDE_CONFIG_DIR=%s/.claude SHELL=/bin/bash" % (home, home)
-    r = tmux(user, sock, "new-session", "-d", "-s", target,
+    # a detached session defaults to 80x24 and the TUI clips the OAuth URL to
+    # fit — give it a wide pty so the URL renders whole.
+    r = tmux(user, sock, "new-session", "-d", "-x", "400", "-y", "50", "-s", target,
              "cd %s && env %s claude" % (home, env))
     if r.returncode != 0:
         set_state(bot, stage="failed", msg="could not start pty: " + r.stderr.strip()[:200]); return
