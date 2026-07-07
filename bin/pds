@@ -928,6 +928,11 @@ cmd_msg(){
   esac; done
   from="${from:-$(id -un)}"                    # default sender = the invoking user (a bot IS its unix name)
   [ -n "$to" ] || die "usage: msg --to Y [--from X] [--subject S] \"body\"   (--from defaults to you)"
+  # Body from positional args OR piped on stdin. The shared scaffold DOCUMENTS stdin
+  # for long bodies ("pipe a longer body in on stdin") — but this only read args, so
+  # every stdin-piped body was silently DROPPED (empty bmail). Read stdin when no
+  # positional body was given and stdin isn't a terminal.
+  if [ -z "$body" ] && [ ! -t 0 ]; then body="$(cat)"; fi
   pds_msg_write "$from" "$to" "$subj" none "" "$body"
 }
 
