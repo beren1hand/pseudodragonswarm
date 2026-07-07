@@ -351,7 +351,10 @@ cmd_new_bot(){
     chmod 2750 "$brain" 2>/dev/null || true; chmod 2770 "$brain/inbox" 2>/dev/null || true
     chmod g-w "$brain/CLAUDE.md" "$brain/soul.md" "$brain/directions.md" "$brain/identity.md" 2>/dev/null || true
     pds_register_bot "$name" "$role" "$user" "$plugin" "" "$mind" 2>/dev/null || true   # raw $mind: preserve unless --mind
-    [ "$nostart" = 1 ] || pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 || true
+    # a CLAUDE bot gets NO auto-mail poller — Steve is the gate on bmail, and mail
+    # is read in a live session, never auto-answered by a reincarnating -p burst.
+    # Only genuinely-sleepy (ollama) bots keep the headless poller.
+    { [ "$nostart" = 1 ] || [ "$eng" = claude ]; } || pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 || true
     pds_make_launcher "$name"; pds_make_attach_grant "$user"
     echo ">> bot '$name' already present — kept its brain (PDS_FORCE=1 to re-scaffold)"
     return 0
@@ -447,6 +450,10 @@ EOF
     echo ">> 🔒 private bot: RAM enclave (tmpfs), 2700, no bot-mail. Destroy with:  pds rm-bot $name"
   fi
   if [ "$nostart" = 1 ]; then echo ">> pds-bot@$name created (not started — --no-start; cutover will start it)"
+  elif [ "$eng" = claude ]; then
+    # No auto-mail poller for a Claude bot: bmail queues in its inbox and is read
+    # in a live session (you're the gate). Reach it live by name, or `pds wake $name`.
+    echo ">> '$name' ready (Claude, no auto-mail poller — you're the gate). Reach it:  $name   ·   wake:  pds wake $name"
   else pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 \
     && echo ">> pds-bot@$name started" || echo ">> WARN: could not start pds-bot@$name"; fi
   pds_make_launcher "$name"; pds_make_attach_grant "$user"
@@ -678,24 +685,22 @@ cmd_attach(){
       if [ "$(id -u)" = 0 ]; then cmd_remote "$bot" --project "$proj"; else exec sudo pds remote "$bot" --project "$proj"; fi
       return
     fi
-    # No interactive session. If this is a HEADLESS bot (inbox poller, no tmux to
-    # attach), say how to reach it instead of a misleading "start pds-remote@" hint —
-    # so the uniform per-bot launcher does the right thing for every bot type.
-    if systemctl is-active "pds-bot@$bot.service" >/dev/null 2>&1; then
-      echo "$bot is a headless bot (no live session to attach to)." >&2
-      echo "Reach it by message:   pds say $bot \"<your message>\"" >&2
-      exit 0
-    fi
-    # Not running and not headless: an ON-DEMAND interactive bot (e.g. Sangha — kept off
-    # the always-on slots). Start + attach via `pds remote`, which needs root, so
-    # self-elevate through the passwordless `sudo pds` path. This is what makes the
-    # uniform `pds attach <bot>` launcher work for on-demand bots — no bespoke launcher.
+    # No interactive session. A CLAUDE bot is ALWAYS an attachable, continuous
+    # personality — wake it (resume its thread, never fresh) and attach. This comes
+    # BEFORE any headless-poller check: a Claude bot never dead-ends to "pds say",
+    # even if a stray legacy poller is running (there should be none — Claude bots
+    # get no poller). `pds remote` needs root, so self-elevate via passwordless sudo.
     if [ "$(_bot_engine "$bot")" = claude ]; then
       if [ "$(id -u)" = 0 ]; then cmd_remote "$bot"; else exec sudo pds remote "$bot"; fi
       return
     fi
-    # Non-claude engine, not headless-active, not running: START it, never dead-end
-    # ("launchers should start the service if it's down" — the house rule).
+    # Non-claude (genuinely-sleepy ollama) bot: it's a headless poller with no tmux to
+    # attach. If it's up, say how to reach it; if it's down, START it (never dead-end).
+    if systemctl is-active "pds-bot@$bot.service" >/dev/null 2>&1; then
+      echo "$bot is a headless (ollama) bot — no live session to attach to." >&2
+      echo "Reach it by message:   pds say $bot \"<your message>\"" >&2
+      exit 0
+    fi
     echo ">> $bot is down — starting pds-bot@$bot.service…" >&2
     if sudo -n systemctl start "pds-bot@$bot.service" 2>/dev/null || sudo systemctl start "pds-bot@$bot.service"; then
       echo "$bot is up (headless). Reach it by message:   pds say $bot \"<your message>\"" >&2
