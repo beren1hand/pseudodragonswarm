@@ -113,7 +113,7 @@ def push_state():
                                  headers={"X-Ingest-Token": tok,
                                           "Content-Type": "application/json"})
     try:
-        urllib.request.urlopen(req, timeout=10)
+        urllib.request.urlopen(req, timeout=5)
     except Exception:
         pass
 
@@ -186,7 +186,15 @@ def feed_code(bot, code):
         set_state(bot, stage="failed", msg="unknown bot"); return
     sock, target = "pds-auth-" + bot, "login"
     if tmux(user, sock, "has-session", "-t", target).returncode != 0:
-        set_state(bot, stage="failed", msg="login pane gone — start again"); return
+        # the pane died (crash or reap) -- the pasted code is bound to the dead
+        # session's PKCE verifier and can't be salvaged. Recover: open a fresh
+        # login so Steve lands back at an approve link, not a dead end.
+        start_login(bot)
+        st = get_state(bot)
+        if st.get("stage") == "awaiting_code":
+            set_state(bot, stage="awaiting_code", url=st.get("url", ""),
+                      msg="that code's session had expired — fresh login opened, approve again")
+        return
     set_state(bot, stage="verifying", url=get_state(bot).get("url", ""))
     send(user, sock, target, code.strip()); time.sleep(1)
     send(user, sock, target, "Enter", literal=False)
@@ -221,7 +229,10 @@ def reap_stale():
             continue
         bot = f[:-5]
         st = get_state(bot)
-        if st.get("stage") in ("starting", "awaiting_code", "verifying") and now - st.get("ts", 0) > STALE_S:
+        # awaiting_code waits on a HUMAN (approve, find code, paste) -- give it an
+        # hour; the machine-paced stages keep the tight leash.
+        limit = 3600 if st.get("stage") == "awaiting_code" else STALE_S
+        if st.get("stage") in ("queued", "starting", "awaiting_code", "verifying") and now - st.get("ts", 0) > limit:
             user, _ = bot_row(bot)
             if user:
                 tmux(user, "pds-auth-" + bot, "kill-server")

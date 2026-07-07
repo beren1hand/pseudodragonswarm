@@ -6,3 +6,7 @@ After=network-online.target
 Type=oneshot
 ExecStart=/opt/pseudodragonswarm/bin/pds auth-broker
 TimeoutStartSec=300
+# The broker spawns per-bot scratch tmux servers (the claude /login panes) that must
+# OUTLIVE this cycle -- with the default control-group KillMode, systemd reaps them
+# the moment the run ends, and every pasted code meets a dead pane.
+KillMode=process
