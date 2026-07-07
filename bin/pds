@@ -1584,6 +1584,23 @@ cmd_remote(){
     # (charter ruling 1) — it never comes up as a stranger wearing the name.
     sudo -u "$user" env HOME="$home" CLAUDE_CONFIG_DIR="$ccd" SHELL=/bin/bash \
       tmux -L "pds-$bot" "${fopt[@]}" new-session -d -s "$iname" "$inner"
+    # Resuming a LARGE session pauses on Claude Code's "Resume from summary?" chooser.
+    # A detached wake has no human to press Enter, so the seat would freeze at the menu
+    # instead of coming up ready. Watch briefly and accept the highlighted default
+    # (option 1, resume-from-summary — cheaper + recommended) so the bot wakes READY.
+    # Bounded + best-effort: breaks as soon as a normal prompt appears (small sessions
+    # never show the chooser, so this returns in a couple seconds).
+    local _t _pane
+    for _t in $(seq 1 20); do
+      sleep 2
+      _pane="$(sudo -u "$user" env SHELL=/bin/bash tmux -L "pds-$bot" capture-pane -p -J -t "$iname" -S -40 2>/dev/null)"
+      case "$_pane" in
+        *"Resume from summary"*)
+          sudo -u "$user" env SHELL=/bin/bash tmux -L "pds-$bot" send-keys -t "$iname" Enter 2>/dev/null
+          sleep 2; break;;
+      esac
+      case "$_pane" in *"? for shortcuts"*|*"esc to interrupt"*) break;; esac
+    done
     echo ">> '$iname' launched detached (headless, resuming its session)."
     return 0
   fi
