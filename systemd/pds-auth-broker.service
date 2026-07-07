@@ -1,0 +1,8 @@
+[Unit]
+Description=Pseudodragon dashboard auth broker (one cycle: poll requests, drive logins, push state)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/pseudodragonswarm/bin/pds auth-broker
+TimeoutStartSec=300

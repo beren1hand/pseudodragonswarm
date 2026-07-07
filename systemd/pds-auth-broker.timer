@@ -1,0 +1,10 @@
+[Unit]
+Description=Poll dashboard auth requests every 10s (idle cost: one HTTPS GET; flock skips overlap)
+
+[Timer]
+OnBootSec=45
+OnUnitActiveSec=10
+AccuracySec=2
+
+[Install]
+WantedBy=timers.target

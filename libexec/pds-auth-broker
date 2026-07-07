@@ -24,7 +24,7 @@ short-lived one-time OAuth code over the authed HTTPS dashboard; the broker
 never writes credentials itself — claude does, into the bot's own .claude.
 """
 from __future__ import annotations
-import json, os, pwd, re, subprocess, sys, time, urllib.request
+import fcntl, json, os, pwd, re, subprocess, sys, time, urllib.request
 
 SWARM = "/var/lib/pseudodragonswarm"
 STATE = os.path.join(SWARM, "state", "auth-broker")
@@ -88,6 +88,34 @@ def set_state(bot, **kw):
     json.dump(kw, open(tmp, "w"))
     os.replace(tmp, st_path(bot))
     os.chmod(st_path(bot), 0o644)
+    push_state()  # the dashboard reflects every stage change within seconds, not a probe cycle
+
+
+def push_state():
+    """Best-effort: push the whole authflow snapshot to the cloud dashboard NOW.
+    Without this, the UI waits on two 30s polls (broker + probe) — dead air Steve
+    reads as 'nothing happened'."""
+    base, tok = dash_cfg()
+    if not base:
+        return
+    flows = {}
+    try:
+        for fn in os.listdir(STATE):
+            if fn.endswith(".json"):
+                try:
+                    flows[fn[:-5]] = json.load(open(os.path.join(STATE, fn)))
+                except Exception:
+                    pass
+    except OSError:
+        pass
+    body = json.dumps({"authflow": flows}).encode()
+    req = urllib.request.Request(base + "/auth/state", data=body,
+                                 headers={"X-Ingest-Token": tok,
+                                          "Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=10)
+    except Exception:
+        pass
 
 
 def tmux(user, sock, *args, timeout=15):
@@ -203,16 +231,32 @@ def reap_stale():
 def main():
     if os.geteuid() != 0:
         sys.exit("pds-auth-broker: needs root (run via sudo pds auth-broker)")
+    # single-flight: the 10s timer may fire while a start_login (~60s) is mid-dance
+    lock = open("/run/pds-auth-broker.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return
     base, tok = dash_cfg()
+    starts, codes = [], []
     for r in fetch_requests(base, tok):
         bot = re.sub(r"[^a-z0-9_-]", "", str(r.get("bot", "")))[:32]
         if not bot:
             continue
         if r.get("action") == "start":
-            start_login(bot)
+            starts.append(bot)
         elif r.get("code"):
-            feed_code(bot, str(r.get("code"))[:256])
+            codes.append((bot, str(r.get("code"))[:256]))
+    # acknowledge every start IMMEDIATELY (queued -> pushed), then do the slow work;
+    # codes first — they're quick and someone is actively waiting on them
+    for bot in starts:
+        set_state(bot, stage="queued")
+    for bot, code in codes:
+        feed_code(bot, code)
+    for bot in starts:
+        start_login(bot)
     reap_stale()
+    push_state()
 
 
 if __name__ == "__main__":
