@@ -115,8 +115,10 @@ pds_msg_age(){ local ep; ep="$(basename "$1")"; ep="${ep%%-*}"
 pds_registry_commit(){
   local d; d="$(dirname "$(pds_registry)")"
   [ -d "$d/.git" ] || return 0
+  git -C "$d" -c user.name=pds -c user.email=pds@localhost -c safe.directory="$d" add \
+    bots.tsv projects.tsv >/dev/null 2>&1 || true
   git -C "$d" -c user.name=pds -c user.email=pds@localhost -c safe.directory="$d" \
-    commit -qm "${1:-registry update}" -- bots.tsv >/dev/null 2>&1 || true
+    commit -qm "${1:-registry update}" -- bots.tsv projects.tsv >/dev/null 2>&1 || true
 }
 
 pds_register_bot(){
@@ -169,6 +171,24 @@ pds_bots_all(){ local reg; reg="$(pds_registry)"; [ -f "$reg" ] && cut -f1 "$reg
 pds_bots(){ local b; for b in $(pds_bots_all); do pds_bot_is_local "$b" && printf '%s\n' "$b"; done; }
 pds_bot_role(){ local reg; reg="$(pds_registry)"; [ -f "$reg" ] && awk -F'\t' -v n="$1" '$1==n{print $2; exit}' "$reg"; }
 pds_bot_known(){ local b; for b in $(pds_bots_all); do [ "$b" = "$1" ] && return 0; done; return 1; }
+
+# --- projects registry (state/projects.tsv): name<TAB>host<TAB>group<TAB>personas ---
+# A project is host-pinned: its tree (projects/<name>), git, group and desks live on ONE
+# machine. `host` empty/'-' = this machine. `personas` = comma-list of who has a desk.
+# Same shape + git-tracking as bots.tsv, so both ride the one synced registry.
+pds_projects_registry(){ printf '%s/state/projects.tsv\n' "$SWARM_ROOT"; }
+pds_project_known(){ awk -F'\t' -v n="$1" '$1==n{f=1} END{exit !f}' "$(pds_projects_registry)" 2>/dev/null; }
+pds_project_host(){ awk -F'\t' -v n="$1" '$1==n{print $2; exit}' "$(pds_projects_registry)" 2>/dev/null; }
+pds_project_is_local(){ local h; h="$(pds_project_host "$1")"; [ -z "$h" ] || [ "$h" = "-" ] || [ "$h" = "$(pds_local_host)" ]; }
+pds_projects_all(){ local r; r="$(pds_projects_registry)"; [ -f "$r" ] && sed '/^#/d;/^$/d' "$r" | cut -f1 || true; }
+# register/update a project row (idempotent by name); then git-commit the registry
+pds_register_project(){ # name host group personas
+  local reg tmp; reg="$(pds_projects_registry)"; mkdir -p "$(dirname "$reg")"; touch "$reg"
+  tmp="$(mktemp)"; awk -F'\t' -v n="$1" '$1!=n' "$reg" > "$tmp"
+  printf '%s\t%s\t%s\t%s\n' "$1" "${2:-}" "${3:-}" "${4:-}" >> "$tmp"
+  sort -o "$tmp" "$tmp"; mv -f "$tmp" "$reg"
+  pds_registry_commit "project $1 -> host ${2:-local}"
+}
 
 # read one KEY=VALUE from a bot's engine.conf-style file (trailing # comment + ws trimmed).
 pds_conf_get(){ awk -F= -v k="$2" '$1==k{sub(/^[^=]*=/,"");sub(/[[:space:]]*#.*$/,"");gsub(/^[[:space:]]+|[[:space:]]+$/,"");print;exit}' "$1" 2>/dev/null; }

@@ -963,6 +963,61 @@ cmd_msg_deliver(){
   echo "delivered: $to <- $from"
 }
 
+cmd_registry(){
+  # registry status | sync | receive
+  #   The registry (state/bots.tsv + projects.tsv) is git-tracked and LAIR-canonical.
+  #   sync    — push it to every peer host (Lair authors; cloud records). Dashboard pattern:
+  #             the Lair reaches OUT; a peer never reaches into the Lair. A peer keeps its
+  #             last copy if the push fails, so it survives a Lair outage (operates from
+  #             its own local git). Run on the canonical host.
+  #   receive — the peer side (root, over SSH): adopt the pushed registry + commit locally.
+  local sub="${1:-status}"; shift 2>/dev/null || true
+  case "$sub" in
+    status) _registry_status "$@";;
+    sync|push) _registry_sync "$@";;
+    receive) _registry_receive "$@";;
+    *) die "usage: pds registry [status | sync | receive]";;
+  esac
+}
+_registry_status(){
+  local d="$SWARM_ROOT/state" me; me="$(pds_local_host)"; me="${me:-?}"
+  echo "registry host: $me  (canonical = the Lair; a peer records what the Lair pushes)"
+  echo "bots: $(pds_bots_all | wc -l) total, $(pds_bots | wc -l) local to $me"
+  echo "projects: $(pds_projects_all | tr '\n' ' ')"
+  echo "last registry commit: $(git -C "$d" log -1 --format='%h %s (%cr)' 2>/dev/null)"
+}
+_registry_sync(){
+  local d="$SWARM_ROOT/state" hosts="/etc/pseudodragonswarm/hosts.tsv" me; me="$(pds_local_host)"; me="${me:-lair}"
+  [ -f "$hosts" ] || { echo "no hosts.tsv — no peers to sync"; return 0; }
+  local host dest n=0
+  while IFS=$'\t' read -r host dest _; do
+    [ -n "$host" ] || continue; case "$host" in \#*) continue;; esac
+    [ "$host" = "$me" ] && continue; [ -n "$dest" ] || continue
+    if tar -C "$d" -c bots.tsv projects.tsv .gitignore 2>/dev/null \
+        | ssh -o BatchMode=yes -o ConnectTimeout=10 "$dest" sudo -n /usr/local/bin/pds registry receive "$me" 2>/dev/null; then
+      echo "  registry -> $host ($dest): synced"; n=$((n+1))
+    else
+      echo "  registry -> $host ($dest): unreachable — it keeps its last copy" >&2
+    fi
+  done < "$hosts"
+  [ "$n" -gt 0 ] || echo "  (no peers reached — this may be the only host, or peers are down)"
+}
+_registry_receive(){
+  pds_need_root "registry receive"
+  local from="${1:-?}" d="$SWARM_ROOT/state" tmp; mkdir -p "$d"
+  tmp="$(mktemp -d)"; tar -C "$tmp" -x 2>/dev/null || { rm -rf "$tmp"; die "registry receive: bad payload"; }
+  local f b                                   # accept ONLY the registry files — nothing else lands
+  for f in "$tmp"/* "$tmp"/.gitignore; do
+    [ -e "$f" ] || continue; b="$(basename "$f")"
+    case "$b" in bots.tsv|projects.tsv|.gitignore) cp -f "$f" "$d/$b";; *) rm -rf "$tmp"; die "registry receive: unexpected file '$b'";; esac
+  done
+  rm -rf "$tmp"
+  [ -f "$d/bots.tsv" ] || die "registry receive: no bots.tsv after receive"
+  git -C "$d" -c user.name=pds -c user.email=pds@localhost -c safe.directory="$d" add -A >/dev/null 2>&1 || true
+  git -C "$d" -c user.name=pds -c user.email=pds@localhost -c safe.directory="$d" commit -qm "registry: sync from $from" >/dev/null 2>&1 || true
+  echo "registry received from $from ($(pds_bots_all | wc -l) bots, $(pds_projects_all | wc -l) projects)"
+}
+
 cmd_ledger(){
   # ledger check | reconcile [--apply [--prune]]
   #   check     — audit the task ledger vs systemd (both directions). Engineers run this.
@@ -1951,6 +2006,7 @@ case "$cmd" in
   msg-deliver) cmd_msg_deliver "$@";;
   inbox) cmd_inbox "$@";;
   ledger) cmd_ledger "$@";;
+  registry) cmd_registry "$@";;
   bots) cmd_bots;;
   auth)
     # The keytab (shared-cred) model is RETIRED — it fanned ONE rotating refresh token to all
