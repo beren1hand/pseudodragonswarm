@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# pds-ledger-reconcile — reconcile the task ledger with systemd reality.
+#
+#   dry-run (default): print the exact rows to ADD (a live pds-* unit with no ledger
+#                      entry) and flag ORPHANs (a ledger row whose unit is gone). Pure
+#                      read — an ENGINEER (Scotty) runs this to FIND drift and hand over
+#                      the precise diff. No write, no sudo.
+#   --apply:           write the ADD rows and git-commit them. Needs ledger write, which
+#                      only pdsdev (the artificers) + root hold — so the find-vs-fix line
+#                      is enforced by the filesystem, not convention. An engineer's
+#                      --apply fails at the write, by design.
+#   --apply --prune:   also move ORPHAN rows to tasks/retired/ (reversible) and commit.
+#
+# SPEC §8.1: systemd does, git knows. This keeps the "knows" honest with one command
+# each side — engine detects, human/artificer commits.
+set -u
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
+. "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
+LEDGER="$SWARM_ROOT/tasks"
+HOSTN="$(pds_local_host)"; HOSTN="${HOSTN:-lair}"
+apply=0; prune=0
+for a in "$@"; do case "$a" in --apply) apply=1;; --prune) prune=1;; esac; done
+[ -d "$LEDGER" ] || { echo "no task ledger at $LEDGER" >&2; exit 2; }
+
+mentioned="$(mktemp)"; live="$(mktemp)"; trap 'rm -f "$mentioned" "$live"' EXIT
+declare -A rowfile
+for f in "$LEDGER"/*.task; do
+  [ -e "$f" ] || continue
+  [ "$(awk -F': ' '$1=="host"{print $2; exit}' "$f")" = "$HOSTN" ] || continue
+  u="$(awk -F': ' '$1=="unit"{print $2; exit}' "$f")"
+  [ -n "$u" ] || continue
+  echo "$u" >> "$mentioned"
+  case "$u" in *.timer) echo "${u%.timer}.service" >> "$mentioned";; esac
+  # Only SYSTEMD kinds are orphan-checkable — a docker/manual row's "unit" isn't a
+  # systemd unit, so LoadState is meaningless for it. Record it as mentioned (so it's
+  # never re-ADDed) but keep it out of orphan detection.
+  kind="$(awk -F': ' '$1=="kind"{print $2; exit}' "$f")"
+  case "$kind" in timer|service) rowfile["$u"]="$f";; esac
+done
+
+# live pds-* units (skip templates '@.')
+{ systemctl list-timers --no-legend --plain 2>/dev/null | awk '{print $NF}'
+  systemctl list-units --type=service --state=running --no-legend --plain 2>/dev/null | awk '{print $1}'
+} | grep -E '^pds-' | grep -v '@\.' | sort -u > "$live"
+
+adds=()
+while read -r u; do
+  [ -n "$u" ] || continue
+  grep -qx "$u" "$mentioned" && continue
+  case "$u" in *.service) grep -qx "${u%.service}.timer" "$mentioned" && continue;; esac  # covered by its timer
+  adds+=("$u")
+done < "$live"
+
+orphans=()
+for u in "${!rowfile[@]}"; do
+  [ "$(systemctl show -p LoadState --value "$u" 2>/dev/null)" = "not-found" ] && orphans+=("$u")
+done
+
+propose_row(){                     # unit -> a ready .task body (best-effort from the unit itself)
+  local u="$1" kind svc desc owner
+  case "$u" in *.timer) kind=timer; svc="${u%.timer}.service";; *) kind=service; svc="$u";; esac
+  desc="$(systemctl show -p Description --value "$u" 2>/dev/null)"; desc="${desc:-$u}"
+  owner="$(systemctl show -p User --value "$svc" 2>/dev/null)"; owner="${owner:-root}"
+  printf 'title: %s\nhost: %s\nkind: %s\nunit: %s\nowner: %s\n' "$desc" "$HOSTN" "$kind" "$u" "$owner"
+}
+slug(){ printf '%s-%s' "$HOSTN" "$(printf '%s' "$1" | sed 's/\.timer$//; s/\.service$//; s/^pds-//; s/[^a-zA-Z0-9]/-/g')"; }
+
+if [ "${#adds[@]}" -eq 0 ] && [ "${#orphans[@]}" -eq 0 ]; then
+  echo "ledger and reality agree — nothing to reconcile (host $HOSTN, $(ls "$LEDGER"/*.task 2>/dev/null | wc -l) rows)"
+  exit 0
+fi
+
+if [ "$apply" = 0 ]; then
+  echo "# reconcile — DRY RUN (host $HOSTN). Commit with: sudo pds ledger reconcile --apply$([ "${#orphans[@]}" -gt 0 ] && echo ' --prune')"
+  for u in "${adds[@]}"; do echo; echo "## ADD  $(slug "$u").task"; propose_row "$u" | sed 's/^/    /'; done
+  for u in "${orphans[@]}"; do echo; echo "## ORPHAN  ${rowfile[$u]##*/}  (unit '$u' not-found) — remove with --apply --prune"; done
+  exit 1
+fi
+
+# --- apply (write path: pdsdev/root only) ---
+changed=0
+for u in "${adds[@]}"; do
+  f="$LEDGER/$(slug "$u").task"
+  propose_row "$u" > "$f" 2>/dev/null || { echo "cannot write $f — the ledger is artificer-write only (pdsdev/root). An engineer finds; an artificer commits." >&2; exit 3; }
+  git -C "$LEDGER" add "$(basename "$f")" 2>/dev/null || true; changed=1; echo "added $(basename "$f") ($u)"
+done
+pruned=0
+if [ "$prune" = 1 ]; then
+  for u in "${orphans[@]}"; do
+    mkdir -p "$LEDGER/retired" 2>/dev/null
+    b="${rowfile[$u]##*/}"
+    git -C "$LEDGER" mv "$b" "retired/$b" 2>/dev/null || mv "${rowfile[$u]}" "$LEDGER/retired/$b" || { echo "cannot retire $b (pdsdev/root only)" >&2; exit 3; }
+    changed=1; pruned=$((pruned+1)); echo "retired $b (unit gone -> tasks/retired/)"
+  done
+fi
+if [ "$changed" = 1 ]; then
+  git -C "$LEDGER" -c user.name="${SUDO_USER:-$(id -un)}" -c user.email="ledger@pseudodragon" \
+    commit -q -m "ledger: reconcile to systemd reality (+${#adds[@]} row(s), -${pruned} orphan(s))" \
+    && echo "committed to the ledger." || echo "staged, but commit failed (check ledger git perms)" >&2
+fi
+exit 0

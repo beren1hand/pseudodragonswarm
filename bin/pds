@@ -963,6 +963,20 @@ cmd_msg_deliver(){
   echo "delivered: $to <- $from"
 }
 
+cmd_ledger(){
+  # ledger check | reconcile [--apply [--prune]]
+  #   check     — audit the task ledger vs systemd (both directions). Engineers run this.
+  #   reconcile — propose the exact diff (dry-run: engineer FINDS) or --apply it
+  #               (write: artificer/pdsdev COMMITS; an engineer's --apply fails at the
+  #               filesystem, which is where the find-vs-fix line is enforced).
+  local sub="${1:-check}"; shift 2>/dev/null || true
+  case "$sub" in
+    check|status|"") exec "$PDS_PREFIX/libexec/pds-check-ledger" "$@";;
+    reconcile|sync)  exec "$PDS_PREFIX/libexec/pds-ledger-reconcile" "$@";;
+    *) die "usage: pds ledger [check | reconcile [--apply [--prune]]]";;
+  esac
+}
+
 cmd_inbox(){
   # inbox [bot] [--read [N] | --done <N|all>]
   #   no bot  -> the invoking bot (a session handling its own mail); admins name one.
@@ -1820,6 +1834,8 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   msg --from X --to Y [--subject S] "body"   bot-to-bot mail
   inbox [bot] [--read [N] | --done <N|all>]   list/read/archive a bot's mail
                             (archives into archive/<YYYY-MM>/; no bot = the invoking bot)
+  ledger [check | reconcile [--apply [--prune]]]   audit / reconcile the task ledger vs systemd
+                            (reconcile dry-run = engineer FINDS drift; --apply = artificer COMMITS)
   share <bot> [dir]         give a bot an SFTP drop zone (symmetric ACL: you + the bot; never a brain)
   bots                      list bots + service state
   auth <bot>                authenticate ONE claude bot (sudo) — its own login, its own
@@ -1934,6 +1950,7 @@ case "$cmd" in
   msg) cmd_msg "$@";;
   msg-deliver) cmd_msg_deliver "$@";;
   inbox) cmd_inbox "$@";;
+  ledger) cmd_ledger "$@";;
   bots) cmd_bots;;
   auth)
     # The keytab (shared-cred) model is RETIRED — it fanned ONE rotating refresh token to all
