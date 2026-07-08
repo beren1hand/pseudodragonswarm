@@ -1731,8 +1731,8 @@ cmd_project(){
     ls|list)    _project_ls "$@";;
     new|create) _project_new "$@";;
     init-local) _project_init_local "$@";;   # create the tree/group/git on THIS host (called locally or over SSH)
-    move)       die "pds project move isn't built yet — the cross-machine mind migration is being built with care. For a fresh cloud project use: pds project new <name> --host cloud";;
-    *) die "usage: pds project [ls | new <name> [--host lair|cloud] [--with p1,p2] | init-local <name>]";;
+    move)       _project_move "$@";;
+    *) die "usage: pds project [ls | new <name> [--host lair|cloud] [--with p1,p2] | move <name> --to <host> | init-local <name>]";;
   esac
 }
 _project_ls(){
@@ -1784,6 +1784,99 @@ _project_new(){
   pds_register_project "$proj" "$host" "proj-$proj" ""     # canonical (Lair) + sync so every host learns it
   "$PDS_PREFIX/bin/pds" registry sync >/dev/null 2>&1 || true
   echo ">> registered '$proj' -> host $host. Add desks:  sudo pds spawn <persona> --project $proj  (on $host)"
+}
+
+# _bot_ensure_user <user> <brain> — target-side: create the nologin swarm user if absent.
+# Called over SSH by a move, so quoting stays simple. Idempotent.
+_bot_ensure_user(){
+  pds_need_root "bot ensure-user"
+  local user="${1:?user}" brain="${2:?brain}"
+  id "$user" >/dev/null 2>&1 || useradd -M -d "$brain" -s /usr/sbin/nologin -g "$GROUP" "$user"
+  mkdir -p "$(dirname "$brain")"
+  echo ">> user '$user' present on $(pds_local_host)"
+}
+
+# _bot_move <persona> <target-host> — move a persona's MIND to another machine: quiesce its
+# session, ensure its user on the target, rsync the brain (incl. canon/memory/mindmap/creds),
+# fix ownership to the target uid, flip the registry host, archive the source (move-not-delete).
+# Refuses if the target already has the persona (a DUP needs reconciliation, not a blind copy).
+_bot_move(){
+  pds_need_root "bot move"
+  local persona="${1:?persona}" target="${2:?target-host}"
+  local me; me="$(pds_local_host)"; me="${me:-lair}"
+  pds_bot_known "$persona" || die "unknown persona '$persona'"
+  pds_host_known "$target" || die "unknown host '$target'"
+  [ "$target" != "$me" ] || die "'$persona' is already on $me"
+  pds_bot_is_local "$persona" || die "'$persona' is native to '$(pds_bot_host "$persona")' — run the move from there"
+  local dest; dest="$(pds_host_dest "$target")"; [ -n "$dest" ] || die "no SSH route to '$target'"
+  local user role mind brain relpath
+  user="$(awk -F'\t' -v n="$persona" '$1==n{print $3}' "$(pds_registry)")"; user="${user:-$persona}"
+  role="$(pds_bot_role "$persona")"
+  mind="$(awk -F'\t' -v n="$persona" '$1==n{print $6}' "$(pds_registry)")"; mind="${mind:-universal}"
+  brain="$(pds_brain "$persona")"; relpath="${brain#"$SWARM_ROOT"/}"
+  [ -d "$brain" ] || die "no brain at $brain"
+  # DUP guard: does the target already have this user or brain?
+  if pds_peer_ssh "$dest" "id $user >/dev/null 2>&1 || sudo -n test -d '$brain'"; then
+    die "'$persona' already exists on '$target' (dup) — reconcile by hand, don't blind-copy. See the autoneblo case."
+  fi
+  echo ">> moving '$persona' ($user) mind -> $target …"
+  sudo -u "$user" tmux -L "pds-$persona" kill-server 2>/dev/null || true      # quiesce; it resumes on the target
+  pds_peer_ssh "$dest" sudo -n /usr/local/bin/pds bot ensure-user "$user" "$brain" || die "user-create failed on $target"
+  # tar-pipe (not rsync -e ssh): root tars locally (reads even 0600 creds), pipes through the
+  # SSH identity (pds_peer_ssh drops to hephaestus), root untars on the target. Separates
+  # file-access (root, both ends) from SSH-transport (the keyed user).
+  tar -C "$brain" -cf - . | pds_peer_ssh "$dest" "sudo -n mkdir -p '$brain' && sudo -n tar -C '$brain' -xpf -" || die "brain transfer -> $target failed"
+  pds_peer_ssh "$dest" sudo -n chown -R "$user:$GROUP" "$brain" || die "chown on $target failed"
+  pds_register_bot "$persona" "$role" "$user" "" "$relpath" "$mind" "$target"   # canonical: host=target
+  local arch="$SWARM_ROOT/history/relocated-$persona-$(date +%s)"; mkdir -p "$(dirname "$arch")"
+  mv "$brain" "$arch"
+  "$PDS_PREFIX/bin/pds" registry sync >/dev/null 2>&1 || true
+  echo ">> '$persona' now lives on $target. Source brain archived: $arch"
+  echo "   reach it by name (launcher SSH-routes) or: ssh $dest pds attach $persona"
+}
+
+# _project_move <project> --to <host> — move a project AND its bots to another machine.
+_project_move(){
+  pds_need_root "project move"
+  local proj="" target=""
+  while [ $# -gt 0 ]; do case "$1" in --to) target="${2:-}"; shift 2;; -*) shift;; *) [ -z "$proj" ] && proj="$1"; shift;; esac; done
+  [ -n "$proj" ] && [ -n "$target" ] || die "usage: project move <name> --to <host>"
+  pds_project_known "$proj" || die "unknown project '$proj' (pds project ls)"
+  pds_project_is_local "$proj" || die "project '$proj' is on '$(pds_project_host "$proj")' — move it from there"
+  pds_host_known "$target" || die "unknown host '$target'"
+  local me; me="$(pds_local_host)"; me="${me:-lair}"; [ "$target" != "$me" ] || die "already on $me"
+  local dest; dest="$(pds_host_dest "$target")"; [ -n "$dest" ] || die "no SSH route to '$target'"
+  local projroot="$SWARM_ROOT/projects/$proj" pgroup="proj-$proj"
+  [ -d "$projroot" ] || die "no project tree at $projroot"
+  # personas that work it (desks in .bots/)
+  local personas=() d
+  for d in "$projroot"/.bots/*/; do [ -d "$d" ] && personas+=("$(basename "$d")"); done
+  echo ">> moving project '$proj' + its bots (${personas[*]:-none}) -> $target …"
+  # 1) move each persona's MIND first (their desks travel inside the project tree)
+  local p; for p in "${personas[@]}"; do
+    if pds_bot_is_local "$p"; then _bot_move "$p" "$target"; else echo "   '$p' already on $(pds_bot_host "$p") — skipping mind move"; fi
+  done
+  # 2) create the project group on the target + rsync the tree (incl .git + desks), fix ownership
+  pds_peer_ssh "$dest" sudo -n /usr/local/bin/pds project init-local "$proj" >/dev/null 2>&1 || true
+  tar -C "$projroot" -cf - . | pds_peer_ssh "$dest" "sudo -n mkdir -p '$projroot' && sudo -n tar -C '$projroot' -xpf -" || die "project transfer -> $target failed"
+  pds_peer_ssh "$dest" sudo -n chgrp -R "$pgroup" "$projroot" || true
+  for p in "${personas[@]}"; do
+    local puser; puser="$(awk -F'\t' -v n="$p" '$1==n{print $3}' "$(pds_registry)")"; puser="${puser:-$p}"
+    pds_peer_ssh "$dest" sudo -n bash -c "'usermod -aG $pgroup $puser 2>/dev/null; chown -R $puser:$pgroup \"$projroot/.bots/$p\" 2>/dev/null'" || true
+  done
+  # 3) flip the project host (canonical) + archive the source tree
+  pds_register_project "$proj" "$target" "$pgroup" "$(IFS=,; echo "${personas[*]}")"
+  local arch="$SWARM_ROOT/history/project-$proj-$(date +%s)"; mkdir -p "$(dirname "$arch")"; mv "$projroot" "$arch"
+  "$PDS_PREFIX/bin/pds" registry sync >/dev/null 2>&1 || true
+  echo ">> project '$proj' now lives on $target. Source archived: $arch"
+}
+cmd_bot(){
+  local sub="${1:-}"; shift 2>/dev/null || true
+  case "$sub" in
+    move)        local p="${1:-}"; shift 2>/dev/null || true; local t=""; while [ $# -gt 0 ]; do case "$1" in --to) t="${2:-}"; shift 2;; *) shift;; esac; done; _bot_move "$p" "$t";;
+    ensure-user) _bot_ensure_user "$@";;
+    *) die "usage: pds bot move <persona> --to <host>";;
+  esac
 }
 
 cmd_spawn(){
@@ -2232,6 +2325,7 @@ PYEOF
     chown "$(awk -F'\t' -v n="${_t%@*}" '$1==n{print $3; exit}' "$(pds_registry)")":"$GROUP" "$_desk/status" 2>/dev/null || true
     echo "$_t -> $_s"; exit 0;;
   project) cmd_project "$@";;
+  bot) cmd_bot "$@";;
   archive-project) cmd_archive_project "$@";;
   mindmap-commit) cmd_mindmap_commit "$@";;
   audit) cmd_audit "$@";;
