@@ -22,9 +22,10 @@ CHECKS_DIR = os.path.join(SDIR, "checks")
 TSV = os.path.join(SDIR, "checks.tsv")
 OUT = os.path.join(SDIR, "report.json")
 VERDICT = {0: "ok", 1: "degraded", 2: "down"}
-# Scotty's own brain (for injecting alert ticks) + who to alert (his telegram roster).
+# Scotty's own brain (for his telegram roster) + the bridge's outbound spool.
 BRAIN = os.path.join(ROOT, "brains", "engineering", "scotty_engineering")
 ROSTER = os.path.join(BRAIN, "telegram-roster.conf")
+RESP = os.path.join(ROOT, "comms", "responses")   # the telegram bridge delivers tg-*.reply here
 PROBLEM = ("down", "degraded")
 
 
@@ -114,41 +115,64 @@ def _run_recovery_hooks(transitions):
             print("recovery-hook %s: error %s" % (t["id"], e))
 
 
-def _inject_alert(transitions):
-    """Drop a tick in Scotty's inbox so his poller composes + pushes a Telegram alert (via the
-    bridge). Reuses Arges's proactive path: reply_to `cli:tg-scotty-<chat>-<uid>` is what delivers;
-    `thread` must match the roster name so alert + reply share one session."""
-    if not transitions:
-        return
-    inbox = os.path.join(BRAIN, "inbox")
+def _telegram(text):
+    """Brief bullet alert -> Steve, via the bridge's outbound spool (tg-<bot>-<chat>-<ts>.reply
+    in comms/responses/; the bridge holds the token and sends it). The sweep runs as the
+    UNPRIVILEGED engineer and must not touch the token — it only drops a file the bridge delivers."""
     roster = _roster()
-    if not os.path.isdir(inbox) or not roster:
+    if not roster or not os.path.isdir(RESP):
         return
+    for chat_id, _name in roster:
+        fn = "tg-scotty-%s-%d%s.reply" % (chat_id, int(time.time()), secrets.token_hex(2))
+        tmp = os.path.join(RESP, "." + fn)
+        try:
+            with open(tmp, "w") as f:
+                f.write(text)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, os.path.join(RESP, fn))
+        except OSError:
+            pass
+
+
+def _bmail_steropes(subject, body):
+    """Full diagnosis -> Steropes (the everyday-OS fixer owns the wrenches now). A plain bmail;
+    body on stdin (pds msg reads stdin). No privilege needed — just a file into his inbox."""
+    try:
+        subprocess.run(["/usr/local/bin/pds", "msg", "--to", "steropes", "--from", "scotty",
+                        "--subject", subject[:120]], input=body, text=True, timeout=25)
+    except Exception:
+        pass
+
+
+def _alert(transitions):
+    """On a state CHANGE: a VERY brief bullet Telegram to Steve (so he knows to talk to Steropes),
+    and a LONG detailed bmail to Steropes (so he can turn the wrench). Deterministic — the alert
+    is a runtime path, so it stays sleepy (Steve's smart-vs-sleepy doctrine); Scotty's judgment
+    already went into designing the checks."""
     problems = [t for t in transitions if t["new"] in PROBLEM]
     recovered = [t for t in transitions if t["new"] == "ok"]
-    lines = ["PROBLEM   %(title)s: %(prev)s -> %(new)s  (%(evidence)s)" % t for t in problems]
-    lines += ["RECOVERED %(title)s: %(prev)s -> %(new)s  (%(evidence)s)" % t for t in recovered]
-    summary = "\n".join(lines)
-    for chat_id, name in roster:
-        ts, uid = int(time.time()), secrets.token_hex(3)
-        reply_to = "cli:tg-scotty-%s-%d%s" % (chat_id, ts, uid)
-        body = (
-            "[health change] Your sweep just detected a state change:\n%s\n\n"
-            "Write %s a short, plain alert — what changed and whether it needs a wrench (or a brief "
-            "'all clear' for a recovery). Just WRITE the message as your reply; the bridge delivers it "
-            "to Telegram automatically, so do NOT use any notification tool, and do NOT claim it landed "
-            "or invent why it didn't (you can't see delivery). A sentence or two; more if they ask."
-            % (summary, name)
-        )
-        hdr = ("from: scotty-sweep\nto: scotty\nsubject: health alert\nthread: %s\nreply_to: %s\n"
-               "date: %s\n---\n%s\n"
-               % (name, reply_to, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), body))
-        fn = "%d-%s__from-scotty-sweep.msg" % (ts, uid)
-        tmp = os.path.join(inbox, "." + fn)
-        with open(tmp, "w") as f:
-            f.write(hdr)
-        os.chmod(tmp, 0o644)                          # the poller must read it
-        os.replace(tmp, os.path.join(inbox, fn))
+    if not problems and not recovered:
+        return
+    n = len(problems) + len(recovered)
+    brief = ["\U0001F527 Scotty sweep — %d change%s:" % (n, "" if n == 1 else "s")]
+    brief += ["• %s: %s" % (t["title"], t["new"].upper()) for t in problems]
+    brief += ["• %s: recovered ✓" % t["title"] for t in recovered]
+    if problems:
+        brief.append("Full details sent to Steropes.")
+    _telegram("\n".join(brief))
+    if problems:
+        body = ["Steropes — my hourly sweep detected state changes. These are yours to turn;",
+                "Steve's had the headline over Telegram.", ""]
+        for t in problems:
+            body.append("▼ %s:  %s → %s" % (t["title"], t.get("prev") or "?", t["new"].upper()))
+            body.append("    %s" % t.get("evidence", "(no evidence captured)"))
+            body.append("")
+        if recovered:
+            body.append("Recovered since last sweep: " + ", ".join(t["title"] for t in recovered))
+            body.append("")
+        body.append("— Scotty (deterministic sweep)")
+        subj = "Sweep: " + ", ".join("%s %s" % (t["title"], t["new"]) for t in problems)
+        _bmail_steropes(subj, "\n".join(body))
 
 
 def main():
@@ -188,7 +212,7 @@ def main():
     # Alert only on a CHANGE (a fresh problem, or a recovery) — never nag while it's still broken.
     # First sweep ever (no old_checks) is a silent baseline.
     trans = _transitions(old_checks, checks)
-    _inject_alert(trans)              # tell the human (Telegram)
+    _alert(trans)                     # brief Telegram -> Steve, detailed bmail -> Steropes
     _run_recovery_hooks(trans)        # release the work that was waiting on the fix
     print("scotty-sweep: overall=%s (%d checks)" % (overall, len(checks)))
 
