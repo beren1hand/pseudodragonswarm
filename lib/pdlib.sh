@@ -198,6 +198,17 @@ pds_conf_get(){ awk -F= -v k="$2" '$1==k{sub(/^[^=]*=/,"");sub(/[[:space:]]*#.*$
 # is the project-local cwd. A persona instanced on a project = its user pointed here. See
 # persona-instance-model. (No new Unix user — instances reuse the persona's one login.)
 pds_desk(){ printf '%s/projects/%s/.bots/%s\n' "${SWARM_ROOT%/}" "$2" "$1"; }
+# pds_host_dest <host> — the SSH destination for a peer host from hosts.tsv (empty if unknown/self).
+pds_host_dest(){ local h; [ "$1" = "$(pds_local_host)" ] && return 0
+  h="$(awk -F'\t' -v n="$1" '$1==n{print $2; exit}' /etc/pseudodragonswarm/hosts.tsv 2>/dev/null)"; printf '%s' "$h"; }
+pds_host_known(){ [ "$1" = "$(pds_local_host)" ] && return 0
+  awk -F'\t' -v n="$1" '$1==n{f=1} END{exit !f}' /etc/pseudodragonswarm/hosts.tsv 2>/dev/null; }
+# pds_peer_ssh <dest> <cmd…> — run a command on a peer over SSH AS the peer-SSH identity (the
+# user that holds the keys + known_hosts — same one the mail courier uses). A root-context caller
+# (project new, needs root locally) would otherwise SSH as root, which has no cloud creds.
+pds_peer_ssh(){ local dest="$1"; shift; local u="${PDS_PEER_SSH_USER:-hephaestus}"
+  if [ "$(id -un)" = "$u" ]; then ssh -o BatchMode=yes -o ConnectTimeout=15 "$dest" "$@"
+  else sudo -u "$u" ssh -o BatchMode=yes -o ConnectTimeout=15 "$dest" "$@"; fi; }
 
 # pds_project_from_cwd — if the current directory is anywhere inside a project tree, echo the
 # project name (the FIRST component under projects/, so any depth resolves to the one project).

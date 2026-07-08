@@ -610,7 +610,15 @@ cmd_attach(){
   case "$bot" in *@*) proj="${bot#*@}"; bot="${bot%@*}";; esac
   while [ $# -gt 0 ]; do case "$1" in --project|-p) proj="${2:-}"; shift 2;; *) shift;; esac; done
   pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
-  pds_bot_is_local "$bot" || die "'$bot' lives on host '$(pds_bot_host "$bot")' — reach it by mail (pds msg --to $bot) or SSH to that machine"
+  # Cross-machine: a bot native to another host is still reachable by NAME — SSH-route to its
+  # home host and attach there (feels local: one command). The remote 'pds attach' does the
+  # real wake+attach on that machine.
+  if ! pds_bot_is_local "$bot"; then
+    local _h _dest; _h="$(pds_bot_host "$bot")"; _dest="$(pds_host_dest "$_h")"
+    [ -n "$_dest" ] || die "'$bot' lives on host '$_h' — no SSH route in hosts.tsv; reach it by mail: pds msg --to $bot"
+    echo ">> '$bot' lives on $_h — attaching over SSH ($_dest)…" >&2
+    exec ssh -t "$_dest" "pds attach ${bot}${proj:+@$proj}"
+  fi
   # WHICH THREAD? A persona with desks has SEVERAL living threads — the library
   # (its own brain) plus one per project desk. When more than one exists and the
   # human is at a terminal, SHOW the choice (Steve, 2026-07-06: make the
@@ -1716,6 +1724,68 @@ cmd_remote(){
 # RW workspace. The persona's one Unix user / one login is reused (NO new user, NO new registry
 # row). A project gets a `proj-<proj>` group on its SHARED files (drafts/notes/sources) so a team
 # of personas can collaborate; each persona's own desk stays private. See persona-instance-model.
+cmd_project(){
+  # project ls | new <name> [--host H] [--with p1,p2] | init-local <name>
+  local sub="${1:-ls}"; shift 2>/dev/null || true
+  case "$sub" in
+    ls|list)    _project_ls "$@";;
+    new|create) _project_new "$@";;
+    init-local) _project_init_local "$@";;   # create the tree/group/git on THIS host (called locally or over SSH)
+    move)       die "pds project move isn't built yet — the cross-machine mind migration is being built with care. For a fresh cloud project use: pds project new <name> --host cloud";;
+    *) die "usage: pds project [ls | new <name> [--host lair|cloud] [--with p1,p2] | init-local <name>]";;
+  esac
+}
+_project_ls(){
+  local r; r="$(pds_projects_registry)"; local me; me="$(pds_local_host)"; me="${me:-lair}"
+  printf '%-20s %-7s %-24s %s\n' PROJECT HOST GROUP PERSONAS
+  [ -f "$r" ] || { echo "(none registered)"; return 0; }
+  local name host grp per
+  while IFS=$'\t' read -r name host grp per; do
+    [ -n "$name" ] || continue; case "$name" in \#*) continue;; esac
+    printf '%-20s %-7s %-24s %s\n' "$name" "${host:-$me}" "${grp:-proj-$name}" "${per:-}"
+  done < "$r"
+}
+# create the project tree/group/git on THIS machine — the primitive local + remote 'new' share.
+_project_init_local(){
+  pds_need_root "project init-local"
+  local proj="${1:?usage: project init-local <name>}"
+  case "$proj" in *[!a-z0-9_-]*|-*|"") die "project must be lowercase [a-z0-9_-]: '$proj'";; esac
+  local pgroup="proj-$proj" projroot="$SWARM_ROOT/projects/$proj"
+  getent group "$pgroup" >/dev/null 2>&1 || groupadd "$pgroup"
+  mkdir -p "$projroot"/{drafts,notes,sources,docs} "$projroot/.bots"
+  chgrp "$pgroup" "$projroot" "$projroot"/{drafts,notes,sources,docs} "$projroot/.bots" 2>/dev/null || true
+  chmod 2770 "$projroot" "$projroot"/{drafts,notes,sources,docs} "$projroot/.bots"
+  [ -f "$projroot/README.md" ] || printf '# %s\n\nProject workspace. Shared: drafts/ notes/ sources/ docs/. Per-persona desks in .bots/.\n' "$proj" > "$projroot/README.md"
+  [ -d "$projroot/.git" ] || { git -C "$projroot" -c init.defaultBranch=main init -q 2>/dev/null \
+      && git -C "$projroot" -c user.name=pds -c user.email=pds@localhost -c safe.directory="$projroot" add -A >/dev/null 2>&1 \
+      && git -C "$projroot" -c user.name=pds -c user.email=pds@localhost -c safe.directory="$projroot" commit -qm "project $proj: init" >/dev/null 2>&1; } || true
+  echo ">> project '$proj' initialized at $projroot (group $pgroup)"
+}
+_project_new(){
+  pds_need_root "project new"
+  local proj="" host="" extra=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --host) host="${2:-}"; shift 2;; --with) extra="${2:-}"; shift 2;;
+    -*) shift;; *) [ -z "$proj" ] && proj="$1"; shift;;
+  esac; done
+  [ -n "$proj" ] || die "usage: project new <name> [--host lair|cloud] [--with p1,p2]"
+  case "$proj" in *[!a-z0-9_-]*|-*) die "project must be lowercase [a-z0-9_-]: '$proj'";; esac
+  pds_project_known "$proj" && die "project '$proj' already registered (pds project ls)"
+  local me; me="$(pds_local_host)"; me="${me:-lair}"; host="${host:-$me}"
+  pds_host_known "$host" || die "unknown host '$host' (see /etc/pseudodragonswarm/hosts.tsv)"
+  if [ "$host" = "$me" ]; then
+    _project_init_local "$proj"
+  else
+    local dest; dest="$(pds_host_dest "$host")"; [ -n "$dest" ] || die "no SSH route to host '$host'"
+    echo ">> creating project '$proj' on $host ($dest)…"
+    pds_peer_ssh "$dest" sudo -n /usr/local/bin/pds project init-local "$proj" \
+      || die "remote project init failed on $host — is the framework deployed + SSH reachable?"
+  fi
+  pds_register_project "$proj" "$host" "proj-$proj" ""     # canonical (Lair) + sync so every host learns it
+  "$PDS_PREFIX/bin/pds" registry sync >/dev/null 2>&1 || true
+  echo ">> registered '$proj' -> host $host. Add desks:  sudo pds spawn <persona> --project $proj  (on $host)"
+}
+
 cmd_spawn(){
   pds_need_root spawn
   local persona="${1:-}" proj="" extra=""
@@ -1727,6 +1797,18 @@ cmd_spawn(){
   done
   [ -n "$persona" ] && [ -n "$proj" ] || die "usage: spawn <persona> --project <proj> [--with p2,p3]"
   case "$proj" in *[!a-z0-9_-]*|-*|"") die "project must be lowercase [a-z0-9_-]: '$proj'";; esac
+  # host guard (cross-machine model): a desk is created only where the PROJECT lives, and only
+  # for a persona whose mind is native to that host. Keeps a desk from being stranded on a box
+  # its persona/project can't reach.
+  if pds_project_known "$proj"; then
+    local _ph; _ph="$(pds_project_host "$proj")"
+    if [ -n "$_ph" ] && [ "$_ph" != "-" ] && [ "$_ph" != "$(pds_local_host)" ]; then
+      die "project '$proj' lives on host '$_ph' — spawn its desks there:  ssh $(pds_host_dest "$_ph") sudo pds spawn $persona --project $proj"
+    fi
+  fi
+  if pds_bot_known "$persona" && ! pds_bot_is_local "$persona"; then
+    die "persona '$persona' is native to host '$(pds_bot_host "$persona")' — a persona works projects on its OWN host (move its mind there first)"
+  fi
 
   local pgroup="proj-$proj" projroot="$SWARM_ROOT/projects/$proj"
   local -a personas=("$persona") _extra=(); local p
@@ -2134,6 +2216,7 @@ PYEOF
     printf '%s\n' "$_s" > "$_desk/status"
     chown "$(awk -F'\t' -v n="${_t%@*}" '$1==n{print $3; exit}' "$(pds_registry)")":"$GROUP" "$_desk/status" 2>/dev/null || true
     echo "$_t -> $_s"; exit 0;;
+  project) cmd_project "$@";;
   archive-project) cmd_archive_project "$@";;
   mindmap-commit) cmd_mindmap_commit "$@";;
   audit) cmd_audit "$@";;
