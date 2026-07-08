@@ -190,11 +190,30 @@ def main():
         except Exception:
             pass
 
-    log("pds-bot-run start bot=%s engine=%s model=%s" % (bot, conf["ENGINE"], conf.get("OLLAMA_MODEL")))
+    _model = conf.get("CLAUDE_MODEL") or conf.get("CODEX_MODEL") or conf.get("OLLAMA_MODEL") or "?"
+    log("pds-bot-run start bot=%s engine=%s model=%s" % (bot, conf["ENGINE"], _model))
     poll = float(conf.get("POLL_INTERVAL", "2"))
+    # Telegram-scoped mode (engine.conf POLL_SCOPE=telegram): a telegram-facing bot
+    # auto-answers ONLY human Telegram DMs (reply_to=cli:tg-*). Everything else —
+    # bot-to-bot bmail above all — is LEFT QUEUED in the inbox for the human to read
+    # and gate in a live session. This keeps "Steve is the gate" intact for BOT mail
+    # while letting the family reach Poppins live. (Retiring the undistinguishing
+    # poller silently broke telegram inbound: the 2026-07-08 Poppins incident. A
+    # telegram-facing bot MUST keep this processor running.)
+    tg_scoped = conf.get("POLL_SCOPE", "all").strip().lower() == "telegram"
+    if tg_scoped:
+        log("telegram-scoped: auto-answering only cli:tg-* DMs; bot-mail left queued")
 
     while True:
         for path in sorted(glob.glob(os.path.join(inbox, "*.msg"))):
+            if tg_scoped:
+                # Cheap pre-check BEFORE the try/finally: skip (and LEAVE QUEUED — do
+                # not archive) anything that isn't a human Telegram DM, so a queued
+                # bot-mail is never archived out from under the human.
+                _peek = read_inbox_msg(path)
+                if _peek and "\n---\n" in _peek and \
+                   not parse_msg(_peek)[0].get("reply_to", "none").startswith("cli:tg-"):
+                    continue
             try:
                 raw = read_inbox_msg(path)
                 if raw is None:                     # symlink / non-regular: refuse, archive the link
