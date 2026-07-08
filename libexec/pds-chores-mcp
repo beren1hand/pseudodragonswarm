@@ -124,6 +124,35 @@ CREATE TABLE IF NOT EXISTS log (
     action TEXT NOT NULL,
     detail TEXT
 );
+-- Poppins's configurable per-child escalation engine (requested 2026-07-08). A running
+-- state machine the per-minute scheduler (pds-poppins-nudge) drives; the MCP tools set the
+-- config and feed it the content-based signals (done / delay) Poppins reads from the child.
+CREATE TABLE IF NOT EXISTS escalations (
+    id            INTEGER PRIMARY KEY,
+    person        TEXT NOT NULL COLLATE NOCASE,
+    what          TEXT NOT NULL DEFAULT 'the kitchen',    -- label for the message ("dishes and pots")
+    -- config:
+    start_time    TEXT NOT NULL DEFAULT '19:00',          -- HH:MM local — when the annoyance begins
+    curve         TEXT NOT NULL DEFAULT '5,4,3,2,1',      -- minutes BETWEEN prods; last value repeats for the tail
+    window_min    INTEGER NOT NULL DEFAULT 60,            -- total annoyance window before parent escalation
+    bedtime       TEXT NOT NULL DEFAULT '22:00',          -- one last note, then silence for the night
+    wake_time     TEXT NOT NULL DEFAULT '09:00',          -- morning resume time
+    camera_verify INTEGER NOT NULL DEFAULT 0,             -- morning: check the kitchen cam before re-annoying
+    parents       TEXT NOT NULL DEFAULT '',               -- comma names to escalate to; '' = all parents
+    parent_wait_min    INTEGER NOT NULL DEFAULT 60,       -- after escalating, wait this long before re-annoying the child
+    parent_reannoy_min INTEGER NOT NULL DEFAULT 10,       -- then re-annoy at the top of each hour (window, minutes)
+    active        INTEGER NOT NULL DEFAULT 1,
+    -- live state (the running machine):
+    phase         TEXT NOT NULL DEFAULT 'idle',           -- idle|annoying|waiting|delayed|bedtime|morning|parent
+    cycle_start   INTEGER,                                -- epoch the current annoyance window began
+    step          INTEGER NOT NULL DEFAULT 0,             -- index into curve
+    next_fire     INTEGER,                                -- epoch of the next scheduled action
+    delay_until   INTEGER,                                -- epoch to resume (phase=delayed)
+    parent_start  INTEGER,                                -- epoch parent escalation began
+    last_done_day TEXT,                                   -- 'YYYY-MM-DD' completed (don't re-arm same day)
+    updated_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(person, what)
+);
 """
 
 
@@ -583,6 +612,182 @@ def _deliver(con, kind, names, body, action):
     return sent, missing
 
 
+# -------------------------------------------------------------- escalation engine
+# A configurable per-child "annoyance" policy. Poppins sets the config + feeds the
+# content signals (done / delay); the per-minute scheduler (pds-poppins-nudge) runs
+# the state machine and does the actual prodding. Requested by Poppins 2026-07-08.
+def _esc_curve(s):
+    """Validate a back-off curve -> canonical 'a,b,c' of positive-int minutes, or None if invalid."""
+    vals = [x for x in re.split(r"[,\s]+", str(s or "").strip()) if x]
+    out = []
+    for v in vals:
+        if not v.isdigit() or int(v) <= 0:
+            return None
+        out.append(str(int(v)))
+    return ",".join(out) or None
+
+
+def _when_to_epoch(when):
+    """Natural 'when' (via _parse_when) -> a concrete FUTURE epoch (int), or None."""
+    now = datetime.datetime.now()
+    parsed = _parse_when(when, now)
+    if not parsed:
+        return None
+    at_time, on_date, _rec = parsed
+    try:
+        h, mn = (int(x) for x in at_time.split(":"))
+    except Exception:
+        return None
+    d = datetime.date.fromisoformat(on_date) if on_date else now.date()
+    tgt = datetime.datetime.combine(d, datetime.time(h, mn))
+    if tgt <= now:
+        tgt += datetime.timedelta(days=1)
+    return int(tgt.timestamp())
+
+
+def _esc_row(con, person, what=""):
+    if what:
+        return con.execute("SELECT * FROM escalations WHERE person=? AND what=? AND active=1",
+                           (person, what)).fetchone()
+    rows = con.execute("SELECT * FROM escalations WHERE person=? AND active=1 ORDER BY id", (person,)).fetchall()
+    return rows[0] if rows else None
+
+
+def t_set_escalation(person, what="the kitchen", start_time="", curve="", window_min="",
+                     bedtime="", wake_time="", camera_verify="", parents="",
+                     parent_wait_min="", parent_reannoy_min=""):
+    """Create/update a child's escalation policy. Blank fields keep the current value (or a default)."""
+    con = _db()
+    ex = con.execute("SELECT * FROM escalations WHERE person=? AND what=?", (person, what)).fetchone()
+    cur = dict(ex) if ex else {}
+
+    def _time(v, key, dflt):
+        if v == "" or v is None:
+            return cur.get(key, dflt)
+        return _norm_time(v)
+
+    def _int(v, key, dflt):
+        if v == "" or v is None:
+            return cur.get(key, dflt)
+        try:
+            return int(str(v).strip())
+        except Exception:
+            return None
+
+    st = _time(start_time, "start_time", "19:00")
+    bt = _time(bedtime, "bedtime", "22:00")
+    wt = _time(wake_time, "wake_time", "09:00")
+    if None in (st, bt, wt):
+        con.close(); return "One of the times didn't parse — use like '7pm', '10:00pm', '9am'."
+    cv = _esc_curve(curve) if curve else cur.get("curve", "5,4,3,2,1")
+    if curve and cv is None:
+        con.close(); return "That back-off curve didn't parse — give me minutes like '5,4,3,2,1'."
+    win = _int(window_min, "window_min", 60)
+    pw = _int(parent_wait_min, "parent_wait_min", 60)
+    pr = _int(parent_reannoy_min, "parent_reannoy_min", 10)
+    if None in (win, pw, pr):
+        con.close(); return "A number field (window/parent minutes) wasn't a number."
+    if camera_verify == "" or camera_verify is None:
+        cam = cur.get("camera_verify", 0)
+    else:
+        cam = 1 if str(camera_verify).strip().lower() in ("1", "true", "yes", "on") else 0
+    par = cur.get("parents", "") if parents == "" or parents is None else parents
+
+    if ex:
+        con.execute("""UPDATE escalations SET what=?, start_time=?, curve=?, window_min=?, bedtime=?,
+                       wake_time=?, camera_verify=?, parents=?, parent_wait_min=?, parent_reannoy_min=?,
+                       active=1, updated_at=datetime('now') WHERE id=?""",
+                    (what, st, cv, win, bt, wt, cam, par, pw, pr, ex["id"]))
+        verb = "Updated"
+    else:
+        con.execute("""INSERT INTO escalations(person, what, start_time, curve, window_min, bedtime,
+                       wake_time, camera_verify, parents, parent_wait_min, parent_reannoy_min)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                    (person, what, st, cv, win, bt, wt, cam, par, pw, pr))
+        verb = "Set up"
+    _log(con, "set_escalation", "%s/%s start=%s curve=%s win=%d cam=%d" % (person, what, st, cv, win, cam))
+    con.commit(); con.close()
+    who = par or "the parents"
+    return ("%s %s's escalation for %s — start %s; nudge after %s min; keep on for %d min then tell %s; "
+            "one last word at %s; %s from %s%s." %
+            (verb, person, what, st, cv.replace(",", ", "), win, who, bt,
+             "camera-check" if cam else "resume", wt, "" if cam else " (no camera)"))
+
+
+def t_escalation_done(person, what=""):
+    """The child did it (said 'done' or a camera check showed it clean) — close today's cycle."""
+    con = _db(); r = _esc_row(con, person, what)
+    if not r:
+        con.close(); return "No active escalation for %s to close." % person
+    con.execute("UPDATE escalations SET phase='idle', last_done_day=?, cycle_start=NULL, next_fire=NULL, "
+                "step=0, delay_until=NULL, parent_start=NULL, updated_at=datetime('now') WHERE id=?",
+                (_today(), r["id"]))
+    _log(con, "escalation_done", "%s/%s" % (person, r["what"])); con.commit(); con.close()
+    return "Lovely — closed %s's %s for today; I'll not chase again until tomorrow." % (person, r["what"])
+
+
+def t_escalation_delay(person, when, what=""):
+    """The child asked to be reminded later — pause until `when`, then resume the curve fresh."""
+    con = _db(); r = _esc_row(con, person, what)
+    if not r:
+        con.close(); return "No active escalation for %s to delay." % person
+    ep = _when_to_epoch(when)
+    if not ep:
+        con.close(); return "I couldn't read the new time %r — try 'at 8pm' or 'in 30 minutes'." % when
+    con.execute("UPDATE escalations SET phase='delayed', delay_until=?, next_fire=NULL, "
+                "updated_at=datetime('now') WHERE id=?", (ep, r["id"]))
+    _log(con, "escalation_delay", "%s/%s -> %d" % (person, r["what"], ep)); con.commit(); con.close()
+    when_s = datetime.datetime.fromtimestamp(ep).strftime("%I:%M%p").lstrip("0").lower()
+    return "Right — leaving %s be; I'll pick the %s back up at %s." % (person, r["what"], when_s)
+
+
+def t_escalation_resume(person, what=""):
+    """Restart the annoyance curve now (e.g. the morning camera showed the job still undone)."""
+    con = _db(); r = _esc_row(con, person, what)
+    if not r:
+        con.close(); return "No active escalation for %s to resume." % person
+    now_ep = int(time.time())
+    con.execute("UPDATE escalations SET phase='annoying', cycle_start=?, step=0, next_fire=?, "
+                "delay_until=NULL, parent_start=NULL, updated_at=datetime('now') WHERE id=?",
+                (now_ep, now_ep, r["id"]))
+    _log(con, "escalation_resume", "%s/%s" % (person, r["what"])); con.commit(); con.close()
+    return "Back on it — restarting %s's reminders for the %s now." % (person, r["what"])
+
+
+def t_escalation_off(person, what=""):
+    """Turn a child's escalation policy off entirely (deactivate; keeps the config for later)."""
+    con = _db(); r = _esc_row(con, person, what)
+    if not r:
+        con.close(); return "No active escalation for %s." % person
+    con.execute("UPDATE escalations SET active=0, phase='idle', next_fire=NULL, updated_at=datetime('now') WHERE id=?",
+                (r["id"],))
+    _log(con, "escalation_off", "%s/%s" % (person, r["what"])); con.commit(); con.close()
+    return "Turned off %s's escalation for %s." % (person, r["what"])
+
+
+def t_escalations(person=""):
+    """Show escalation policies and their current live state — for one child or everyone."""
+    con = _db()
+    q = "SELECT * FROM escalations WHERE active=1"
+    args = ()
+    if person:
+        q += " AND person=?"; args = (person,)
+    rows = con.execute(q + " ORDER BY person, what", args).fetchall()
+    con.close()
+    if not rows:
+        return "No escalation policies set%s." % (" for %s" % person if person else "")
+    out = ["Escalation policies:"]
+    for r in rows:
+        state = r["phase"]
+        if r["phase"] == "delayed" and r["delay_until"]:
+            state += " until " + datetime.datetime.fromtimestamp(r["delay_until"]).strftime("%I:%M%p").lstrip("0").lower()
+        out.append("  %s — %s: start %s, curve [%s], %dmin -> %s, bed %s, wake %s%s  [%s]"
+                   % (r["person"], r["what"], r["start_time"], r["curve"], r["window_min"],
+                      (r["parents"] or "parents"), r["bedtime"], r["wake_time"],
+                      ", camera" if r["camera_verify"] else "", state))
+    return "\n".join(out)
+
+
 def t_message_now(person, text):
     """Send a message to one or more people's Telegram RIGHT NOW (person may be 'Nick and Polly',
     'everyone', etc.). Spools replies the bridge delivers; needs them reachable."""
@@ -1038,6 +1243,54 @@ def _register(mcp):
         return t_check_in(person)
 
     @mcp.tool()
+    def set_escalation(person: str, what: str = "the kitchen", start_time: str = "", curve: str = "",
+                       window_min: str = "", bedtime: str = "", wake_time: str = "",
+                       camera_verify: str = "", parents: str = "", parent_wait_min: str = "",
+                       parent_reannoy_min: str = "") -> str:
+        """Set a child's persistent, configurable chore-escalation policy — the "keep after them"
+        engine. It runs itself from then on: starts at `start_time`, nudges on the back-off `curve`
+        (minutes BETWEEN prods, e.g. '5,4,3,2,1' — the last value repeats), keeps on for `window_min`
+        minutes, then if there's been NO reply at all, tells the parents. At `bedtime` it sends one
+        last note and goes quiet; at `wake_time` it resumes (and if camera_verify is on, it first
+        checks the kitchen camera). Blank fields keep the current value. Example for Polly's dishes:
+        set_escalation('Polly','dishes and pots', start_time='7pm', curve='5,4,3,2,1', window_min='60',
+        bedtime='10pm', wake_time='9am', camera_verify='yes', parents='Steve, Ellie').
+        You still handle the words; this just decides WHEN to prod. Feed it signals with
+        escalation_done / escalation_delay / escalation_resume."""
+        return t_set_escalation(person, what, start_time, curve, window_min, bedtime, wake_time,
+                                camera_verify, parents, parent_wait_min, parent_reannoy_min)
+
+    @mcp.tool()
+    def escalation_done(person: str, what: str = "") -> str:
+        """Close a child's escalation for today — call this the moment they say it's done, or a
+        camera check shows the job clean. Stops all further prodding until tomorrow."""
+        return t_escalation_done(person, what)
+
+    @mcp.tool()
+    def escalation_delay(person: str, when: str, what: str = "") -> str:
+        """The child asked to be reminded LATER — pause their escalation until `when` (natural time,
+        e.g. 'at 8pm', 'in 30 minutes'), then it resumes the curve fresh. Use whenever they negotiate
+        a new time instead of doing it now."""
+        return t_escalation_delay(person, when, what)
+
+    @mcp.tool()
+    def escalation_resume(person: str, what: str = "") -> str:
+        """Restart a child's annoyance curve right now — e.g. after the morning camera check you did
+        showed their job is STILL undone. (If the camera showed it clean, call escalation_done instead.)"""
+        return t_escalation_resume(person, what)
+
+    @mcp.tool()
+    def escalation_off(person: str, what: str = "") -> str:
+        """Turn a child's escalation policy off entirely (keeps the config so you can switch it back on)."""
+        return t_escalation_off(person, what)
+
+    @mcp.tool()
+    def escalations(person: str = "") -> str:
+        """Show the escalation policies and their live state (whose is running, delayed, at bedtime,
+        escalated to parents...) — for one child or everyone."""
+        return t_escalations(person)
+
+    @mcp.tool()
     def add_checklist(person: str, name: str, items: str = "", scope: str = "") -> str:
         """Make a named checklist for a person — e.g. add_checklist('Nick','Bathroom',
         'wipe the sink, clean the mirror, empty the bin', scope='bathroom'). `items` may be
@@ -1111,6 +1364,20 @@ def _selftest():
     print(t_open_tasks())
     print(t_task_done("Nick", "spill"))
     print(t_open_tasks())
+
+    print("\n== escalation engine ==")
+    print(t_set_escalation("Polly", "dishes and pots", start_time="7pm", curve="5,4,3,2,1",
+                           window_min="60", bedtime="10pm", wake_time="9am",
+                           camera_verify="yes", parents="Steve, Ellie"))
+    print(t_set_escalation("Polly", "dishes and pots", curve="bad,curve"))   # invalid -> keeps old
+    print(t_escalations("Polly"))
+    print(t_escalation_delay("Polly", "in 30 minutes"))
+    print(t_escalations("Polly"))
+    print(t_escalation_done("Polly"))
+    con = _db()
+    r = con.execute("SELECT phase, last_done_day, curve FROM escalations WHERE person='Polly'").fetchone()
+    print("  state after done:", dict(r))
+    con.close()
 
 
 if __name__ == "__main__":

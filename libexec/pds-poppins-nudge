@@ -57,6 +57,36 @@ TASK_ESCALATE_BODY = (
     "couple of gentle reminders. Let {by} know kindly, so they can decide what to do."
 )
 
+# --- the configurable escalation engine (Poppins's request, 2026-07-08) -----------------
+# Ticks the state machine (run_escalations) drops for Poppins to voice. She sets the config and
+# the done/delay signals via the chores MCP; this decides WHEN and injects the prompt.
+ESC_FIRST = (
+    "[escalation start] It's {person}'s time to sort {what}. Send a warm, brief FIRST reminder — "
+    "kind, never nagging. This is you reaching out, not a reply."
+)
+ESC_PROD = (
+    "[escalation — still waiting] {person} hasn't sorted {what} or answered. Prod again — a touch "
+    "firmer, still kind and short. If they say it's done, call escalation_done; if they ask for later, "
+    "call escalation_delay with the new time."
+)
+ESC_BEDTIME = (
+    "[escalation — bedtime] It's {person}'s bedtime cutoff and {what} still isn't done. Send EXACTLY "
+    "ONE gentle note: they haven't done it, and you'll remind them in the morning. Then nothing more tonight."
+)
+ESC_CAMERA = (
+    "[escalation — morning check] Morning check for {person}. Use your kitchen camera tool to LOOK at "
+    "{what}. If it's still not done, call escalation_resume to start the reminders again. If it's clean, "
+    "call escalation_done and let {person} off with a kind word."
+)
+ESC_RESUME = (
+    "[escalation resume] Picking {person}'s {what} back up now, as arranged. Send a warm reminder that "
+    "it's time again."
+)
+ESC_PARENT = (
+    "[escalation -> parent] {person} has had a full hour of reminders about {what} with no reply at all. "
+    "Let the parent you're speaking with know kindly, so a grown-up can step in."
+)
+
 
 def inject_tick(inbox, person, chat_id, now, body, subject="nudge"):
     ts = int(now.timestamp()); uid = secrets.token_hex(3)
@@ -87,6 +117,132 @@ def last_seen_epoch(person):
                    .replace(tzinfo=datetime.timezone.utc).timestamp())
     except (ValueError, TypeError):
         return 0
+
+
+def run_escalations(con, now, send, parents, dry=False):
+    """Drive every active escalation policy one tick. `send(person, chat, body, subject)` delivers a
+    prompt (inject_tick in prod; a recorder in tests). `parents` = rows with name+chat_id. Pure state
+    machine over the `escalations` table — the single place the curve / bedtime / morning / parent
+    logic lives, so it's testable across a simulated day. Phases:
+        idle -> annoying -> (waiting | delayed | bedtime -> morning | parent) -> idle(done)
+    """
+    if not con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='escalations'").fetchone():
+        return                              # table not created yet (no chores tool used) — clean no-op
+    day = now.strftime("%Y-%m-%d")
+    now_ep = int(now.timestamp())
+    now_min = now.hour * 60 + now.minute
+
+    def _min(hm):
+        try:
+            h, m = str(hm).split(":"); return int(h) * 60 + int(m)
+        except Exception:
+            return -1
+
+    def _due(target):                      # at/just-after a HH:MM, within the catch-up window
+        return 0 <= now_min - target <= GRACE
+
+    def chat_of(person):
+        r = con.execute("SELECT chat_id FROM people WHERE name=?", (person,)).fetchone()
+        return r["chat_id"] if r else None
+
+    def replied_since(person, ep):
+        return bool(ep) and last_seen_epoch(person) > int(ep)
+
+    def chores_done(person):
+        rows = con.execute("SELECT id FROM chores WHERE person=? AND active=1", (person,)).fetchall()
+        if not rows:
+            return False                    # no chores -> never auto-"done" (only the tool closes it)
+        done = {r["chore_id"] for r in con.execute(
+            "SELECT chore_id FROM chore_log WHERE day=? AND status='done'", (day,))}
+        return all(c["id"] in done for c in rows)
+
+    def gap(e, n):                          # seconds BEFORE the n-th prod (1-based); last curve val repeats
+        vals = [int(x) for x in str(e["curve"]).split(",") if x.strip().isdigit()] or [1]
+        return vals[min(max(n, 1) - 1, len(vals) - 1)] * 60
+
+    def parents_for(e):
+        want = [x.strip().lower() for x in (e["parents"] or "").split(",") if x.strip()]
+        return [p for p in parents
+                if (not want or p["name"].lower() in want) and p["name"].lower() != e["person"].lower()]
+
+    def upd(e, **kw):
+        if dry:
+            return
+        sets = ", ".join("%s=?" % k for k in kw) + ", updated_at=datetime('now')"
+        con.execute("UPDATE escalations SET %s WHERE id=?" % sets, tuple(kw.values()) + (e["id"],))
+        con.commit()
+
+    for e in con.execute("SELECT * FROM escalations WHERE active=1").fetchall():
+        person, phase = e["person"], e["phase"]
+        chat = chat_of(person)
+        bedt, waket, startt = _min(e["bedtime"]), _min(e["wake_time"]), _min(e["start_time"])
+        done = (e["last_done_day"] == day) or chores_done(person)
+
+        def arm():                          # (re)start the annoyance curve from now, sending the first word
+            send(person, chat, ESC_FIRST.format(person=person, what=e["what"]), "escalation")
+            upd(e, phase="annoying", cycle_start=now_ep, step=0, next_fire=now_ep + gap(e, 1),
+                delay_until=None, parent_start=None)
+
+        # completion closes any live phase for the day
+        if done and phase != "idle":
+            upd(e, phase="idle", last_done_day=day, cycle_start=None, next_fire=None, step=0,
+                delay_until=None, parent_start=None)
+            continue
+
+        if phase == "idle":
+            if e["last_done_day"] != day and _due(startt):
+                arm()
+            continue
+
+        # bedtime cutoff: one last note, then silence, from any noisy phase
+        if phase in ("annoying", "waiting", "parent") and now_min >= bedt:
+            send(person, chat, ESC_BEDTIME.format(person=person, what=e["what"]), "escalation")
+            upd(e, phase="bedtime", next_fire=None)
+            continue
+
+        if phase == "annoying":
+            if now_ep - (e["cycle_start"] or now_ep) >= e["window_min"] * 60:
+                if not replied_since(person, e["cycle_start"]):
+                    for par in parents_for(e):
+                        send(par["name"], par["chat_id"], ESC_PARENT.format(person=person, what=e["what"]), "escalate")
+                    upd(e, phase="parent", parent_start=now_ep, next_fire=now_ep + max(1, e["parent_wait_min"]) * 60)
+                else:
+                    upd(e, phase="waiting", next_fire=None)     # engaged; stop prodding (bedtime still applies)
+                continue
+            if e["next_fire"] and now_ep >= e["next_fire"]:
+                send(person, chat, ESC_PROD.format(person=person, what=e["what"]), "escalation")
+                new_step = e["step"] + 1
+                upd(e, step=new_step, next_fire=now_ep + gap(e, new_step + 1))
+            continue
+
+        if phase == "delayed":
+            if e["delay_until"] and now_ep >= e["delay_until"]:
+                # ONE "picking it back up" word, then re-arm the curve (arm() would send a second).
+                send(person, chat, ESC_RESUME.format(person=person, what=e["what"]), "escalation")
+                upd(e, phase="annoying", cycle_start=now_ep, step=0, next_fire=now_ep + gap(e, 1),
+                    delay_until=None, parent_start=None)
+            continue
+
+        if phase == "bedtime":
+            if _due(waket):
+                if e["camera_verify"]:
+                    send(person, chat, ESC_CAMERA.format(person=person, what=e["what"]), "escalation")
+                    upd(e, phase="morning", next_fire=None)
+                else:
+                    arm()
+            continue
+
+        if phase == "morning":                 # awaiting your camera verdict; fallback re-arm at start_time
+            if _due(startt) and e["last_done_day"] != day:
+                arm()
+            continue
+
+        if phase == "parent":
+            if e["next_fire"] and now_ep >= e["next_fire"]:
+                send(person, chat, ESC_PROD.format(person=person, what=e["what"]), "escalation")
+                nxt = now.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=1)
+                upd(e, next_fire=int(nxt.timestamp()))
+            continue
 
 
 def main():
@@ -252,6 +408,21 @@ def main():
         if tk["chat_id"]:
             inject_tick(inbox, tk["assignee"], tk["chat_id"], now, TASK_CHASE_BODY.format(assignee=tk["assignee"], text=tk["text"]), subject="task")
             con.execute("INSERT INTO log(actor,action,detail) VALUES ('scheduler','task_chase',?)", ("#%d %s: %s" % (tk["id"], tk["assignee"], tk["text"]),)); con.commit()
+
+    # ---- CONFIGURABLE ESCALATION ENGINE (per-child policy state machine) --------------------
+    if dry:
+        def _send(person, chat, body, subject="escalation"):
+            print("would escalate-tick %s (%s): %s" % (person, subject, body.split(']', 1)[0].lstrip('[')))
+    else:
+        def _send(person, chat, body, subject="escalation"):
+            if chat:
+                inject_tick(inbox, person, chat, now, body, subject=subject)
+                con.execute("INSERT INTO log(actor,action,detail) VALUES ('scheduler','escalation',?)",
+                            ("%s: %s" % (person, subject),)); con.commit()
+    try:
+        run_escalations(con, now, _send, parents, dry=dry)
+    except Exception as e:
+        con.execute("INSERT INTO log(actor,action,detail) VALUES ('scheduler','escalation_error',?)", (str(e),)); con.commit()
     con.close()
 
 
