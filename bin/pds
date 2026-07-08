@@ -353,8 +353,15 @@ cmd_new_bot(){
     pds_register_bot "$name" "$role" "$user" "$plugin" "" "$mind" 2>/dev/null || true   # raw $mind: preserve unless --mind
     # a CLAUDE bot gets NO auto-mail poller — Steve is the gate on bmail, and mail
     # is read in a live session, never auto-answered by a reincarnating -p burst.
-    # Only genuinely-sleepy (ollama) bots keep the headless poller.
-    { [ "$nostart" = 1 ] || [ "$eng" = claude ]; } || pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 || true
+    # Only genuinely-sleepy (ollama) bots keep the headless poller — AND telegram-
+    # facing bots (POLL_SCOPE=telegram), whose scoped poller IS their human-DM inbound
+    # path. Retiring it silently breaks the family reaching them (2026-07-08 Poppins
+    # incident). Mark = engine.conf POLL_SCOPE=telegram; it survives any poller cleanup.
+    if grep -q '^POLL_SCOPE=telegram' "$brain/engine.conf" 2>/dev/null; then
+      [ "$nostart" = 1 ] || pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 || true
+    else
+      { [ "$nostart" = 1 ] || [ "$eng" = claude ]; } || pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 || true
+    fi
     pds_make_launcher "$name"; pds_make_attach_grant "$user"
     echo ">> bot '$name' already present — kept its brain (PDS_FORCE=1 to re-scaffold)"
     return 0
