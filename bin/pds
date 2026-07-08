@@ -2174,13 +2174,28 @@ for line in open(reg):
     sock = "pds-" + name
     brain = (p[4] if len(p) > 4 and p[4] else "brains/" + name)
     if not brain.startswith("/"): brain = os.path.join(swarm, brain)
-    authed = False
+    # 'authed' is ENGINE-AWARE: a codex bot authenticates via .codex/auth.json, ollama
+    # needs no per-bot login, claude uses the OAuth credential. Without this, a codex
+    # citizen (daedalus) reads as "needs login" forever though it's fully authed.
+    eng = "claude"
     try:
-        authed = bool(json.load(open(os.path.join(brain, ".claude", ".credentials.json")))
-                      .get("claudeAiOauth", {}).get("refreshToken"))
+        for _l in open(os.path.join(brain, "engine.conf")):
+            if _l.startswith("ENGINE="): eng = _l.split("=", 1)[1].strip(); break
     except Exception:
         pass
-    threads = [{"thread": name, "kind": "library", "live": live(user, sock, name), "authed": authed}]
+    if eng == "codex":
+        authed = os.path.isfile(os.path.join(brain, ".codex", "auth.json"))
+    elif eng == "ollama":
+        authed = True
+    else:
+        authed = False
+        try:
+            authed = bool(json.load(open(os.path.join(brain, ".claude", ".credentials.json")))
+                          .get("claudeAiOauth", {}).get("refreshToken"))
+        except Exception:
+            pass
+    threads = [{"thread": name, "kind": "library", "live": live(user, sock, name),
+                "authed": authed, "engine": eng}]
     pr = os.path.join(swarm, "projects")
     if os.path.isdir(pr):
         for proj in sorted(os.listdir(pr)):
