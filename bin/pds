@@ -1792,6 +1792,7 @@ _bot_ensure_user(){
   pds_need_root "bot ensure-user"
   local user="${1:?user}" brain="${2:?brain}"
   id "$user" >/dev/null 2>&1 || useradd -M -d "$brain" -s /usr/sbin/nologin -g "$GROUP" "$user"
+  usermod -d "$brain" "$user" 2>/dev/null || true   # keep the passwd home aligned with the (moved) brain
   mkdir -p "$(dirname "$brain")"
   echo ">> user '$user' present on $(pds_local_host)"
 }
@@ -1815,9 +1816,11 @@ _bot_move(){
   mind="$(awk -F'\t' -v n="$persona" '$1==n{print $6}' "$(pds_registry)")"; mind="${mind:-universal}"
   brain="$(pds_brain "$persona")"; relpath="${brain#"$SWARM_ROOT"/}"
   [ -d "$brain" ] || die "no brain at $brain"
-  # DUP guard: does the target already have this user or brain?
-  if pds_peer_ssh "$dest" "id $user >/dev/null 2>&1 || sudo -n test -d '$brain'"; then
-    die "'$persona' already exists on '$target' (dup) — reconcile by hand, don't blind-copy. See the autoneblo case."
+  # DUP guard: refuse only if a BRAIN already sits at the target path (the real conflict). A
+  # pre-existing USER is fine to reuse (ensure-user is idempotent + re-homes it) — that's the
+  # reconcile case (autoneblo: user present, its old brain archived, target path now free).
+  if pds_peer_ssh "$dest" "sudo -n test -d '$brain'"; then
+    die "'$target' already has a brain at $brain — reconcile/archive it first, don't blind-copy."
   fi
   echo ">> moving '$persona' ($user) mind -> $target …"
   sudo -u "$user" tmux -L "pds-$persona" kill-server 2>/dev/null || true      # quiesce; it resumes on the target
