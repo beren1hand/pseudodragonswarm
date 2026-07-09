@@ -1273,15 +1273,18 @@ def _register(mcp):
 
     @mcp.tool()
     def escalation_delay(person: str, when: str, what: str = "") -> str:
-        """The child asked to be reminded LATER — pause their escalation until `when` (natural time,
-        e.g. 'at 8pm', 'in 30 minutes'), then it resumes the curve fresh. Use whenever they negotiate
-        a new time instead of doing it now."""
+        """Schedule (or reschedule) a child's reminders to START/RESUME at `when` (natural time, e.g.
+        'at 8pm', 'in 30 minutes'). Until then it stays silent. Use this for BOTH cases:
+        (1) the child negotiated a later time instead of doing it now, and (2) you want to START a
+        reminder late — e.g. the usual time was missed, or they agreed to 'do it after dinner'. Works
+        even if today's reminder hasn't started yet."""
         return t_escalation_delay(person, when, what)
 
     @mcp.tool()
     def escalation_resume(person: str, what: str = "") -> str:
-        """Restart a child's annoyance curve right now — e.g. after the morning camera check you did
-        showed their job is STILL undone. (If the camera showed it clean, call escalation_done instead.)"""
+        """Start (or restart) a child's reminders RIGHT NOW. Use it to kick off a reminder immediately
+        (e.g. the 7pm start was missed and you want it going now), or after a morning camera check that
+        showed the job STILL undone. (If it's clean or done, call escalation_done instead.)"""
         return t_escalation_resume(person, what)
 
     @mcp.tool()

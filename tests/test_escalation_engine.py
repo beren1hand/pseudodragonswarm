@@ -132,6 +132,15 @@ def main():
     check("8:00pm WITH a reply -> parents NOT told", tick(20, 0) == [])
     check("replied-at-window -> phase waiting", phase() == "waiting")
 
+    # --- 8. defer-to-START-late from IDLE (missed window) — Steve's use case -------------
+    reset()                                       # idle, nothing done, window (7pm) "missed"
+    dl = int(datetime.datetime.combine(D, datetime.time(21, 30)).timestamp())
+    con.execute("UPDATE escalations SET phase='delayed', delay_until=? WHERE person='Polly'", (dl,))
+    con.commit()
+    check("9:00pm (before deferred time) -> silent", tick(21, 0) == [])
+    check("9:30pm (deferred start) -> reminders begin", tick(21, 30) == [("Polly", "escalation")])
+    check("late-started -> phase annoying", phase() == "annoying")
+
     print()
     if fails:
         print("FAILED (%d): %s" % (len(fails), "; ".join(fails)))
