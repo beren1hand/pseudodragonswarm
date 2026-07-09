@@ -7,7 +7,16 @@ never touches an index file: it sends a JSON request to pds-corpus-serve over th
 socket and formats the fused passages. So a "Kant bot" and a "Sangha bot" differ only by
 that one env var — persona + reading-list, exactly the swarm's bot model.
 
+A FACETED bot (e.g. BuddhismBot) may additionally set PDS_CORPUS_READING_LISTS to a
+whitespace-list of ALSO-permitted reading lists. Then search_corpus accepts an optional
+`reading_list` argument, letting one bot narrow the same corpus to a lens on demand
+(the whole Buddhist shelf → just Dōgen, or just the Zen sub-tree) without a second bot.
+The pinned list stays the default; a request outside the permitted set is refused (the
+gateway resolves any name, so the allowlist is the client-side guard). Bots without the
+env are unchanged: no arg, one list, exactly as before.
+
   PDS_CORPUS_READING_LIST   the reading list this bot may search (author / node / ensemble)
+  PDS_CORPUS_READING_LISTS  optional extra lists this bot may narrow to (whitespace-separated)
   PDS_CORPUS_SOCK           the gateway socket (default /run/pseudodragonswarm/corpus.sock)
   PDS_CORPUS_TOP_K          default number of passages (default 6)
 """
@@ -21,16 +30,47 @@ import sys
 
 try:
     from mcp.server.fastmcp import FastMCP
+    mcp = FastMCP("pds-corpus")
 except ImportError:
-    sys.stderr.write("pds-corpus-mcp: the 'mcp' package is required (the corpus venv provides it)\n")
-    raise
+    # Running as an MCP server needs the 'mcp' package (the corpus venv provides it), but
+    # importing this module for unit tests should not. Fall back to a no-op registrar so the
+    # tool functions + allowlist logic stay importable/testable; refuse only if run as a server.
+    class _NoMCP:
+        def tool(self, *a, **k):
+            def _deco(fn):
+                return fn
+            return _deco
+
+        def run(self):
+            sys.stderr.write("pds-corpus-mcp: the 'mcp' package is required to run as a server "
+                             "(the corpus venv provides it)\n")
+            raise SystemExit(1)
+    mcp = _NoMCP()
 
 READING_LIST = os.environ.get("PDS_CORPUS_READING_LIST", "").strip()
+# The lists this bot may search: its pinned one, plus any it's explicitly permitted to
+# narrow to. A single-list bot has just the pin; a faceted bot (BuddhismBot) has the shelf.
+PERMITTED = {READING_LIST} | {
+    w for w in os.environ.get("PDS_CORPUS_READING_LISTS", "").split() if w.strip()
+}
+PERMITTED.discard("")
 SOCK = os.environ.get("PDS_CORPUS_SOCK", "/run/pseudodragonswarm/corpus.sock")
 DEFAULT_TOP_K = int(os.environ.get("PDS_CORPUS_TOP_K", "6"))
 PDS_BIN = os.environ.get("PDS_BIN", "/opt/pseudodragonswarm/bin/pds")
 
-mcp = FastMCP("pds-corpus")
+
+def resolve_reading_list(requested):
+    """Map a caller's requested lens to the one we'll actually search, or refuse it.
+
+    Returns (reading_list, None) when permitted, or (None, error_message) when not. Empty
+    request -> the pinned default (READING_LIST). A request outside PERMITTED is refused with
+    the permitted names listed — the gateway resolves any name, so this client-side allowlist
+    is the guard that keeps a faceted bot inside its own domain. Pure (no socket): unit-tested."""
+    rl = (requested or "").strip() or READING_LIST
+    if rl not in PERMITTED:
+        return None, (f"'{rl}' is not one of this bot's permitted corpora. "
+                      f"Choose one of: {', '.join(sorted(PERMITTED))}.")
+    return rl, None
 
 
 def _ask(payload, timeout=130):
@@ -79,20 +119,29 @@ def _provenance(m):
 
 
 @mcp.tool()
-def search_corpus(query: str, top_k: int = DEFAULT_TOP_K) -> str:
-    """Search this bot's own corpus (its reading list) for passages relevant to `query`,
-    and return the most relevant ones with their source and similarity distance. Use it to
-    ground answers in the primary texts instead of relying on memory."""
+def search_corpus(query: str, top_k: int = DEFAULT_TOP_K, reading_list: str = "") -> str:
+    """Search a corpus for passages relevant to `query`, returning the most relevant ones
+    with their source and similarity distance. Use it to ground answers in the primary texts
+    instead of relying on memory.
+
+    `reading_list` selects which corpus (lens) to search. Leave it empty for this bot's
+    default. A faceted bot may narrow to a permitted lens by name — e.g. an author ('dogen',
+    'nhathanh', 'chah', 'suzuki', 'dalailama', 'nagarjuna', 'buddha', 'sadhanas'), a tradition
+    ('zen', 'theravada', 'tibetan_buddhism'), or the whole shelf ('sangha'). A name outside
+    this bot's permitted set is refused and the permitted names are listed back to you."""
     if not READING_LIST:
         return "No reading list is configured for this bot (PDS_CORPUS_READING_LIST is unset)."
-    resp = _ask({"reading_list": READING_LIST, "query": query, "top_k": int(top_k)})
+    rl, err = resolve_reading_list(reading_list)
+    if err:
+        return err
+    resp = _ask({"reading_list": rl, "query": query, "top_k": int(top_k)})
     if not resp.get("ok"):
         return f"corpus search failed: {resp.get('error', 'unknown error')}"
     hits = resp.get("hits", [])
     if not hits:
-        return f"No passages found in '{READING_LIST}' for: {query}"
+        return f"No passages found in '{rl}' for: {query}"
     leaves = resp.get("leaves", [])
-    out = [f"# {len(hits)} passages from '{READING_LIST}' "
+    out = [f"# {len(hits)} passages from '{rl}' "
            f"({len(leaves)} corpora: {', '.join(leaves)}) for: {query}\n"]
     for h in hits:
         m = h.get("metadata") or {}
