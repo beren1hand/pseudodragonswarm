@@ -653,11 +653,16 @@ def _esc_row(con, person, what=""):
     return rows[0] if rows else None
 
 
-def t_set_escalation(person, what="the kitchen", start_time="", curve="", window_min="",
+def t_set_escalation(person, what="", start_time="", curve="", window_min="",
                      bedtime="", wake_time="", camera_verify="", parents="",
                      parent_wait_min="", parent_reannoy_min=""):
-    """Create/update a child's escalation policy. Blank fields keep the current value (or a default)."""
+    """Create/update a child's escalation policy. Blank fields keep the current value (or a default).
+    Omit `what` to UPDATE the child's existing policy (only names a new one when creating)."""
     con = _db()
+    if not what:
+        # no label given -> update the child's existing policy if there's exactly one; else name a new
+        have = con.execute("SELECT what FROM escalations WHERE person=?", (person,)).fetchall()
+        what = have[0]["what"] if len(have) == 1 else "the kitchen"
     ex = con.execute("SELECT * FROM escalations WHERE person=? AND what=?", (person, what)).fetchone()
     cur = dict(ex) if ex else {}
 
@@ -1243,7 +1248,7 @@ def _register(mcp):
         return t_check_in(person)
 
     @mcp.tool()
-    def set_escalation(person: str, what: str = "the kitchen", start_time: str = "", curve: str = "",
+    def set_escalation(person: str, what: str = "", start_time: str = "", curve: str = "",
                        window_min: str = "", bedtime: str = "", wake_time: str = "",
                        camera_verify: str = "", parents: str = "", parent_wait_min: str = "",
                        parent_reannoy_min: str = "") -> str:
@@ -1370,6 +1375,12 @@ def _selftest():
                            window_min="60", bedtime="10pm", wake_time="9am",
                            camera_verify="yes", parents="Steve, Ellie"))
     print(t_set_escalation("Polly", "dishes and pots", curve="bad,curve"))   # invalid -> keeps old
+    print(t_set_escalation("Polly", start_time="8pm"))                        # no 'what' -> UPDATES, no dup
+    con = _db()
+    n = con.execute("SELECT COUNT(*) c FROM escalations WHERE person='Polly'").fetchone()["c"]
+    con.close()
+    print("  Polly escalation rows (must be 1, no duplicate):", n)
+    assert n == 1, "set_escalation without 'what' duplicated the policy"
     print(t_escalations("Polly"))
     print(t_escalation_delay("Polly", "in 30 minutes"))
     print(t_escalations("Polly"))
