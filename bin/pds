@@ -766,6 +766,12 @@ cmd_attach(){
     esac
   fi
   echo "attaching to $target — detach with Ctrl-b then d" >&2
+  # wezterm tab identity: emit a stable 'wezbot:<name>' OSC title right before attaching.
+  # wezterm caches this per-pane and keeps using it even after the bot's TUI clobbers the
+  # title (codex overwrites with <nick>_<role>; Claude Code sets a glyph+name). Emitted at
+  # attach so it reaches wezterm through the (possibly SSH-routed) pty every time — uniform
+  # for both engines. The clean bot name matches bot_colors for the tab colour.
+  printf '\033]0;wezbot:%s\007' "$bot"
   exec sudo -n -u "$user" tmux -L "$sock" attach -t "$target"
 }
 
