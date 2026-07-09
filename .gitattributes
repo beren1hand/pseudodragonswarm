@@ -1,0 +1,5 @@
+# The public boundary: paths marked export-ignore are excluded from
+# `git archive` release tarballs. docs/history/ is the operator's own
+# correspondence — provenance for this swarm, not documentation for
+# strangers. Its ratified substance lives in docs/CHARTER.md.
+docs/history/ export-ignore
