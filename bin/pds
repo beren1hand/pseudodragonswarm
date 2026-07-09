@@ -1025,7 +1025,7 @@ cmd_sleep(){
   pds_bot_known "$bot" || die "unknown bot '$bot'"
   pds_is_always_up "$bot" && die "'$bot' is always-up (artificer/Jane) — not sleeping it"
   pds_is_live "$bot" || { echo "'$bot' is already asleep."; return 0; }
-  systemctl stop "pds-remote@$bot.service" 2>/dev/null || true
+  systemctl disable --now "pds-remote@$bot.service" 2>/dev/null || true   # enforce on-demand for non-roster
   local u; u="$(pds_bot_user "$bot")"
   sudo -n -u "$u" tmux -L "pds-$bot" kill-session -t "$bot" 2>/dev/null || true
   echo ">> '$bot' asleep — interactive session ended, state persists. Wake:  $bot   (or: pds wake $bot)"

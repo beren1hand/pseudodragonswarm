@@ -28,7 +28,7 @@ for b in $(pds_bots); do
   fi
   # Sleep the INTERACTIVE session only: stop its supervisor if any, kill the tmux
   # session. Leave pds-bot@ (telegram poller) alone.
-  systemctl stop "pds-remote@$b.service" 2>/dev/null || true
+  systemctl disable --now "pds-remote@$b.service" 2>/dev/null || true   # non-roster: on-demand, no auto-restart
   u="$(pds_bot_user "$b")"
   sudo -n -u "$u" tmux -L "pds-$b" kill-session -t "$b" 2>/dev/null || true
   echo "reaped: $b (was up ${up}s, detached)"
