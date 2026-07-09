@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# pds-persona — run a stable of persona-pseudodragons under ONE shared unix user.
+#
+# Model B (Steve, 2026-07-09): "a bot is a session; each persona a pseudodragon of its own,
+# on the same user account." Each persona is a FULL continuous mind — its own soul, its own
+# memory, its own --continue conversation, its own pinned corpus lens — and the ONLY thing it
+# shares with its siblings is the unix uid and the single claude login. Isolation is by CWD:
+# claude keys both the conversation (--continue) and the memory store to
+# <config>/projects/<encoded-cwd>, so N minds under one login stay separate selves.
+#
+# The BuddhismBot concierge routes Telegram DMs into these sessions and relays the reply. You
+# can also reach one directly:  sudo -u <user> tmux -L pds-<user> attach -t <persona>.
+#
+# Registry: state/personas.tsv  —  persona<TAB>user<TAB>mind<TAB>reading_list<TAB>display
+#   mind is relative to SWARM_ROOT (or absolute). The shared login is the user's own brain/.claude.
+set -uo pipefail
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
+. "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
+
+REG="$SWARM_ROOT/state/personas.tsv"
+die(){ echo "pds-persona: $*" >&2; exit 1; }
+
+_row(){ awk -F'\t' -v n="$1" '$0!~/^#/ && $1==n {print; exit}' "$REG" 2>/dev/null; }
+p_user(){  _row "$1" | cut -f2; }
+p_display(){ _row "$1" | cut -f5; }
+p_reading(){ _row "$1" | cut -f4; }
+p_mind(){ local m; m="$(_row "$1" | cut -f3)"; case "$m" in /*) printf '%s' "$m";; *) printf '%s/%s' "${SWARM_ROOT%/}" "$m";; esac; }
+p_login(){ printf '%s/.claude' "$(pds_brain "$(p_user "$1")")"; }   # shared login = user's brain/.claude
+p_sock(){ printf 'pds-%s' "$(p_user "$1")"; }
+
+known(){ [ -n "$(_row "$1")" ]; }
+is_live(){ local p="$1" u; u="$(p_user "$p")"; sudo -n -u "$u" tmux -L "$(p_sock "$p")" has-session -t "$p" 2>/dev/null; }
+
+cmd_list(){
+  printf '%-12s %-8s %-8s %-10s %s\n' PERSONA USER LIVE LENS DISPLAY
+  awk -F'\t' '$0!~/^#/ && NF>=5 {print $1}' "$REG" 2>/dev/null | while read -r p; do
+    [ -n "$p" ] || continue
+    local live; is_live "$p" && live=up || live=down
+    printf '%-12s %-8s %-8s %-10s %s\n' "$p" "$(p_user "$p")" "$live" "$(p_reading "$p")" "$(p_display "$p")"
+  done
+}
+
+# launch <persona> — start/resume the persona as a detached continuous claude session under its
+# shared user, on socket pds-<user>, session named <persona>. Idempotent (no-op if already up).
+cmd_launch(){
+  [ "$(id -u)" = 0 ] || die "launch needs root (sudo pds-persona launch $*)"
+  local p="${1:?usage: launch <persona>}"
+  known "$p" || die "unknown persona '$p' (see: pds-persona list)"
+  local user mind login sock
+  user="$(p_user "$p")"; mind="$(p_mind "$p")"; login="$(p_login "$p")"; sock="$(p_sock "$p")"
+  [ -d "$mind" ]  || die "no mind dir for '$p' at $mind"
+  [ -d "$login" ] || die "shared login '$login' missing — auth the shared user: sudo pds auth $user"
+  if is_live "$p"; then echo "$p is awake."; return 0; fi
+  # pre-accept onboarding + trust for THIS cwd in the shared login, so the TUI doesn't stall
+  python3 "$PDS_PREFIX/libexec/pds-seed-claude-onboarding" "$login/.claude.json" "$mind" 2>/dev/null || true
+  chown "$user:$GROUP" "$login/.claude.json" 2>/dev/null || true
+  # flags from the mind's engine.conf; guard --continue against "no conversation to continue"
+  local conf="$mind/engine.conf" model effort flags=""
+  [ "$(pds_conf_get "$conf" CONTINUE)" != 0 ] && flags="--continue"
+  model="$(pds_conf_get "$conf" CLAUDE_MODEL)";  [ -n "$model" ]  && flags="$flags --model $model"
+  effort="$(pds_conf_get "$conf" CLAUDE_EFFORT)"; [ -n "$effort" ] && flags="$flags --effort $effort"
+  flags="$(pds_safe_continue "$flags" "$login" "$mind")"
+  local tconf; tconf="$(pds_tmux_conf)"; local -a fopt=(); [ -f "$tconf" ] && fopt=(-f "$tconf")
+  # HOME differs per persona but the tmux SERVER (one per socket) is shared, so set env INSIDE the
+  # pane command — never rely on the server's inherited env (the second persona would inherit the
+  # first's HOME). CLAUDE_CONFIG_DIR is the shared login for all; cwd is the persona mind.
+  # SHELL=/bin/bash is MANDATORY: the shared user is nologin, so without it tmux runs the pane
+  # command through /usr/sbin/nologin and the session exits instantly (the framework's own
+  # cmd_remote hit exactly this — see bin/pds).
+  # `exec env …` (NOT `env … exec …`: there, env would try to run a program named 'exec').
+  # exec replaces the pane's shell with claude, so the session dies cleanly when claude exits.
+  sudo -n -u "$user" env HOME="$mind" CLAUDE_CONFIG_DIR="$login" SHELL=/bin/bash \
+    tmux -L "$sock" "${fopt[@]}" new-session -d -s "$p" -c "$mind" \
+    "exec env HOME='$mind' CLAUDE_CONFIG_DIR='$login' claude $flags"
+  # wait for the session to exist
+  local i=0
+  until is_live "$p"; do i=$((i+1)); [ "$i" -ge 30 ] && die "'$p' did not come up in 30s"; sleep 1; done
+  echo ">> persona '$p' ($(p_display "$p")) live as $user:$p on socket $sock (lens: $(p_reading "$p"))"
+}
+
+# stop <persona> — end the persona's session (state persists; relaunch resumes it)
+cmd_stop(){
+  [ "$(id -u)" = 0 ] || die "stop needs root"
+  local p="${1:?usage: stop <persona>}"; known "$p" || die "unknown persona '$p'"
+  local user; user="$(p_user "$p")"
+  sudo -n -u "$user" tmux -L "$(p_sock "$p")" kill-session -t "$p" 2>/dev/null && echo "$p asleep." || echo "$p was not live."
+}
+
+case "${1:-}" in
+  list|ls)  shift; cmd_list "$@";;
+  launch)   shift; cmd_launch "$@";;
+  stop)     shift; cmd_stop "$@";;
+  *) echo "usage: pds-persona {list | launch <persona> | stop <persona>}" >&2; exit 2;;
+esac

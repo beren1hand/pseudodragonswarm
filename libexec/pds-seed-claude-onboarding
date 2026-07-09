@@ -55,6 +55,11 @@ def seed(config_path, brains):
     # version, so a claude upgrade doesn't re-pop it). Best-effort — the launcher Esc-dismisses
     # any dialog that slips through.
     d.setdefault("seenNotifications", {})
+    # The "Try the new fullscreen renderer?" first-run dialog is gated by its OWN counter, not
+    # lastReleaseNotesSeen — an unanswered one stalls (and in a detached pane, kills) a headless
+    # launch. Mark it well past the show-threshold so it never appears. (Found the hard way
+    # standing up the persona-pseudodragon runtime, 2026-07-09.)
+    d["fullscreenUpsellSeenCount"] = max(int(d.get("fullscreenUpsellSeenCount", 0) or 0), 99)
     ver = _claude_version()
     if ver:
         d["lastReleaseNotesSeen"] = ver
