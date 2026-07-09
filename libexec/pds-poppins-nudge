@@ -88,6 +88,22 @@ ESC_PARENT = (
 )
 
 
+def brain_of(bot):
+    """Resolve a bot's brain from the registry (bots.tsv col 5), NOT the hardcoded brains/<bot> —
+    which is wrong for any RELOCATED bot (Poppins lives at brains/personal/poppins_nanny, so the old
+    path silently exited the scheduler every run). Falls back to the legacy flat path."""
+    reg = os.path.join(SWARM, "state", "bots.tsv")
+    try:
+        with open(reg) as f:
+            for ln in f:
+                p = ln.rstrip("\n").split("\t")
+                if p and p[0] == bot and len(p) > 4 and p[4].strip():
+                    return os.path.join(SWARM, p[4].strip())
+    except OSError:
+        pass
+    return os.path.join(SWARM, "brains", bot)
+
+
 def inject_tick(inbox, person, chat_id, now, body, subject="nudge"):
     ts = int(now.timestamp()); uid = secrets.token_hex(3)
     fn = "%d-%s__from-scheduler.msg" % (ts, uid)
@@ -251,7 +267,7 @@ def main():
     now_epoch = int(now.timestamp())
     override = next((a for a in sys.argv[1:] if a != "--dry" and ":" in a), None)
     day = now.strftime("%Y-%m-%d")
-    inbox = os.path.join(SWARM, "brains", BOT, "inbox")
+    inbox = os.path.join(brain_of(BOT), "inbox")
     if not os.path.isdir(inbox):
         return
     con = sqlite3.connect(DB, timeout=15)
