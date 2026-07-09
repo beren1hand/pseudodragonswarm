@@ -40,8 +40,8 @@ fi
 if [ $rc -ne 0 ]; then
   echo "[pds] RESUME FAILED TWICE (rc=$rc) — refusing a fresh session (charter ruling 1: wake resumes, never reincarnates)." | tee -a "$log" >&2
   mkdir -p "$markdir" 2>/dev/null; touch "$mark" 2>/dev/null || true
-  pds msg --to scotty     --subject "wake failed: $iname" "Resume failed twice (rc=$rc); the bot is HELD DOWN rather than reincarnated (charter ruling 1). Investigate: pds logs $bot — then remove $mark to let the supervisor retry." >/dev/null 2>&1 || true
-  pds msg --to hephaestus --subject "wake failed: $iname" "Resume failed twice (rc=$rc) for $iname. Held down, not reincarnated. Marker: $mark" >/dev/null 2>&1 || true
+  pds msg --to "${PDS_ENGINEER_BOT:-scotty}"     --subject "wake failed: $iname" "Resume failed twice (rc=$rc); the bot is HELD DOWN rather than reincarnated (charter ruling 1). Investigate: pds logs $bot — then remove $mark to let the supervisor retry." >/dev/null 2>&1 || true
+  pds msg --to "${PDS_OPERATOR_BOT:-hephaestus}" --subject "wake failed: $iname" "Resume failed twice (rc=$rc) for $iname. Held down, not reincarnated. Marker: $mark" >/dev/null 2>&1 || true
   exit 86
 fi
 rm -f "$mark" 2>/dev/null || true

@@ -1,5 +1,5 @@
 [Unit]
-Description=pseudodragon corpus ingest (gateway-safe: embed new transcripts into keyhoe)
+Description=pseudodragon corpus ingest (gateway-safe: embed new transcripts into the corpus store)
 After=network-online.target ollama.service
 Wants=network-online.target
 # the embed needs the gateway's own venv + the bge-m3 model on ollama

@@ -220,8 +220,8 @@ pds_stamp_claude_md(){
 
 You are $Name, the $role bot in a pseudodragon swarm. Stay in your role. Be concise.
 
-## Shared swarm scaffold — read-only, centrally maintained (/opt/pseudodragonswarm/share/CLAUDE.md)
-@/opt/pseudodragonswarm/share/CLAUDE.md
+## Shared swarm scaffold — read-only, centrally maintained ($PDS_PREFIX/share/CLAUDE.md)
+@$PDS_PREFIX/share/CLAUDE.md
 
 ## Your canon
 @identity.md
@@ -351,12 +351,12 @@ cmd_new_bot(){
     chmod 2750 "$brain" 2>/dev/null || true; chmod 2770 "$brain/inbox" 2>/dev/null || true
     chmod g-w "$brain/CLAUDE.md" "$brain/soul.md" "$brain/directions.md" "$brain/identity.md" 2>/dev/null || true
     pds_register_bot "$name" "$role" "$user" "$plugin" "" "$mind" 2>/dev/null || true   # raw $mind: preserve unless --mind
-    # a CLAUDE bot gets NO auto-mail poller — Steve is the gate on bmail, and mail
+    # a CLAUDE bot gets NO auto-mail poller — the human is the gate on bmail, and mail
     # is read in a live session, never auto-answered by a reincarnating -p burst.
     # Only genuinely-sleepy (ollama) bots keep the headless poller — AND telegram-
     # facing bots (POLL_SCOPE=telegram), whose scoped poller IS their human-DM inbound
-    # path. Retiring it silently breaks the family reaching them (2026-07-08 Poppins
-    # incident). Mark = engine.conf POLL_SCOPE=telegram; it survives any poller cleanup.
+    # path — retiring it silently breaks humans reaching them over Telegram.
+    # Mark = engine.conf POLL_SCOPE=telegram; it survives any poller cleanup.
     if grep -q '^POLL_SCOPE=telegram' "$brain/engine.conf" 2>/dev/null; then
       [ "$nostart" = 1 ] || pds_systemctl enable --now "pds-bot@$name.service" >/dev/null 2>&1 || true
     else
@@ -628,8 +628,8 @@ cmd_attach(){
   fi
   # WHICH THREAD? A persona with desks has SEVERAL living threads — the library
   # (its own brain) plus one per project desk. When more than one exists and the
-  # human is at a terminal, SHOW the choice (Steve, 2026-07-06: make the
-  # multiplicity visible) — defaulting to what the cwd implies, Enter accepts.
+  # human is at a terminal, SHOW the choice (make the multiplicity visible) —
+  # defaulting to what the cwd implies, Enter accepts.
   # Explicit @project, non-interactive callers, and single-thread bots skip the
   # menu and behave exactly as before. Desk dirs are group-only (the human can't
   # stat them), so enumeration goes through the passwordless `sudo pds` grant.
@@ -906,7 +906,7 @@ cmd_relocate_brain(){
     tgt="$(readlink "$lnk")"
     case "$tgt" in "$old"/*) ln -sfn "$new${tgt#"$old"}" "$lnk"; chown -h "$user" "$lnk" 2>/dev/null || true;; esac
   done
-  # NO back-compat symlink (2026-07-06): every consumer resolves brains through the
+  # NO back-compat symlink: every consumer resolves brains through the
   # registry now (pds_brain, nexus, telegram, bot-run, voice). A symlink here would
   # only hide a consumer that regressed to hardcoding brains/<bot> — better that it
   # breaks loudly and gets fixed at the source.
@@ -1714,7 +1714,7 @@ cmd_remote(){
   # display; richer full-pane capture is a separate follow-up — see session-observability task.)
   local log="$brain/.logs/$iname.log"
   mkdir -p "$brain/.logs" 2>/dev/null; chown "$user:$GROUP" "$brain/.logs" 2>/dev/null || true
-  # RESUME (the chalmers bug, 2026-06-15, RE-RULED 2026-07-06 by charter ruling 1):
+  # RESUME (re-ruled by charter ruling 1):
   # `--continue --remote-control` exits "No deferred tool marker…" on a CLEANLY-ended
   # session — but retrying WITH a wake prompt resumes the SAME thread (verified live).
   # ALL of that logic lives in pds-remote-launch, the one enforcement point:

@@ -230,8 +230,8 @@ pds_peer_ssh(){ local dest="$1"; shift; local u="${PDS_PEER_SSH_USER:-hephaestus
 # project name (the FIRST component under projects/, so any depth resolves to the one project).
 # Empty otherwise. Resolves by DEVICE:INODE, not by string-matching the path: `~/pseudodragonswarm`
 # is a BIND MOUNT of `$SWARM_ROOT` (same inode, different path) and `pwd -P` does NOT resolve bind
-# mounts, so a string compare against $SWARM_ROOT/projects silently misses (autosteve hit this from
-# ~/pseudodragonswarm/projects/...). Instead, walk up from cwd until a dir whose PARENT is the real
+# mounts, so a string compare against $SWARM_ROOT/projects silently misses (a shared-account bot
+# hit this from a bind-mounted path). Instead, walk up from cwd until a dir whose PARENT is the real
 # projects/ dir (same dev:inode) — works through the bind mount, symlinks, and the real path alike.
 pds_project_from_cwd(){
   local d parent want pid

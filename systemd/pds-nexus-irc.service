@@ -1,5 +1,5 @@
 [Unit]
-Description=pseudodragon nexus — IRC bridge for Steve<->artificer FIREY work (#anvil)
+Description=pseudodragon nexus — IRC bridge for human<->artificer FIREY work (#anvil)
 Documentation=man:pds-nexus-irc
 After=network.target ngircd.service
 Wants=ngircd.service
@@ -8,7 +8,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-# Runs as ROOT for the slice: the bridge injects Steve's tasks into FULL-SUDO artificer
+# Runs as ROOT for the slice: the bridge injects the human's tasks into FULL-SUDO artificer
 # sessions (via pds-session-ask -> sudo -u <bot> tmux), which is inherently root-tier
 # capability — root is the honest representation, no sudo-laundering daemon user.
 # HARDENING FOLLOW-UP: a dedicated injector user scoped (sudoers) to ONLY the artificers'

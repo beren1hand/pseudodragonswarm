@@ -22,8 +22,11 @@ CHECKS_DIR = os.path.join(SDIR, "checks")
 TSV = os.path.join(SDIR, "checks.tsv")
 OUT = os.path.join(SDIR, "report.json")
 VERDICT = {0: "ok", 1: "degraded", 2: "down"}
-# Scotty's own brain (for his telegram roster) + the bridge's outbound spool.
-BRAIN = os.path.join(ROOT, "brains", "engineering", "scotty_engineering")
+# The sweep bot's identity and brain (for its telegram roster) + the bridge's outbound spool.
+SWEEP_BOT = os.environ.get("PDS_SWEEP_BOT", "scotty")
+FIXER_BOT = os.environ.get("PDS_SWEEP_FIXER_BOT", "steropes")
+BRAIN = os.environ.get("PDS_SWEEP_BRAIN",
+        os.path.join(ROOT, "brains", "engineering", "scotty_engineering"))
 ROSTER = os.path.join(BRAIN, "telegram-roster.conf")
 RESP = os.path.join(ROOT, "comms", "responses")   # the telegram bridge delivers tg-*.reply here
 PROBLEM = ("down", "degraded")
@@ -134,11 +137,11 @@ def _telegram(text):
             pass
 
 
-def _bmail_steropes(subject, body):
+def _bmail_fixer(subject, body):
     """Full diagnosis -> Steropes (the everyday-OS fixer owns the wrenches now). A plain bmail;
     body on stdin (pds msg reads stdin). No privilege needed — just a file into his inbox."""
     try:
-        subprocess.run(["/usr/local/bin/pds", "msg", "--to", "steropes", "--from", "scotty",
+        subprocess.run(["/usr/local/bin/pds", "msg", "--to", FIXER_BOT, "--from", SWEEP_BOT,
                         "--subject", subject[:120]], input=body, text=True, timeout=25)
     except Exception:
         pass
@@ -172,7 +175,7 @@ def _alert(transitions):
             body.append("")
         body.append("— Scotty (deterministic sweep)")
         subj = "Sweep: " + ", ".join("%s %s" % (t["title"], t["new"]) for t in problems)
-        _bmail_steropes(subj, "\n".join(body))
+        _bmail_fixer(subj, "\n".join(body))
 
 
 def main():
