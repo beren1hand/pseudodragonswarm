@@ -29,9 +29,12 @@ markdir="$SWARM_ROOT/state/wake-failed"; mark="$markdir/$bot"
 wake_prompt="[pds wake] The supervisor resumed your thread. No action needed — check your inbox if you were expecting work."
 
 export HOME="$brain" CODEX_HOME="$brain/.codex"
-cd "$brain" || exit 1
-
 conf_get(){ sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -1; }
+# A CODE bot works IN its project, not its brain: WORKDIR in engine.conf overrides the
+# cwd (mind stays $brain via HOME/CODEX_HOME; the repo becomes the working directory).
+workdir="$(conf_get "$brain/engine.conf" WORKDIR)"; workdir="${workdir:-$brain}"
+cd "$workdir" 2>/dev/null || cd "$brain" || exit 1
+
 model="$(conf_get "$brain/engine.conf" CODEX_MODEL)"
 sandbox="$(conf_get "$brain/engine.conf" CODEX_TUI_SANDBOX)"; sandbox="${sandbox:-workspace-write}"
 args=(-s "$sandbox"); [ -n "$model" ] && args+=(-m "$model")
