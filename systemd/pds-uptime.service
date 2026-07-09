@@ -1,0 +1,6 @@
+[Unit]
+Description=Snapshot per-bot session uptime into state/uptime.tsv
+[Service]
+Type=oneshot
+ExecStart=/opt/pseudodragonswarm/libexec/pds-uptime-probe
+TimeoutStartSec=60

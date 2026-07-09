@@ -1000,6 +1000,37 @@ cmd_msg_deliver(){
   echo "delivered: $to <- $from"
 }
 
+_dur(){ local s="$1"; [ "$s" -lt 0 ] 2>/dev/null && s=0
+  if   [ "$s" -ge 86400 ]; then printf '%dd%dh' "$((s/86400))" "$((s%86400/3600))"
+  elif [ "$s" -ge 3600 ];  then printf '%dh%dm' "$((s/3600))" "$((s%3600/60))"
+  else printf '%dm' "$((s/60))"; fi; }
+cmd_uptime(){
+  # uptime — the infra log of who's live and for how long (state/uptime.tsv, probe-maintained).
+  local f="$SWARM_ROOT/state/uptime.tsv" now; now="$(date +%s)"
+  printf '%-14s %-6s %-9s %-8s %s\n' BOT STATUS UPTIME CLIENT ROLE
+  [ -f "$f" ] || { echo "(no uptime log yet — pds-uptime.timer runs every 2 min)"; return 0; }
+  local b st since att upd dur role
+  while IFS=$'\t' read -r b st since att upd; do
+    [ -n "$b" ] || continue; case "$b" in \#*) continue;; esac
+    dur='-'; [ "$st" = up ] && dur="$(_dur $((now - since)))"
+    role='on-demand'; pds_is_always_up "$b" && role='always-up'
+    printf '%-14s %-6s %-9s %-8s %s\n' "$b" "$st" "$dur" "$([ "$att" = 1 ] && echo attached || echo -)" "$role"
+  done < "$f"
+}
+cmd_sleep(){
+  # sleep <bot> — end a bot's INTERACTIVE session to reclaim memory (state persists;
+  # wake with its name or `pds wake`). Leaves telegram pollers (pds-bot@) running.
+  pds_need_root sleep
+  local bot="${1:?usage: sleep <bot>}"
+  pds_bot_known "$bot" || die "unknown bot '$bot'"
+  pds_is_always_up "$bot" && die "'$bot' is always-up (artificer/Jane) — not sleeping it"
+  pds_is_live "$bot" || { echo "'$bot' is already asleep."; return 0; }
+  systemctl stop "pds-remote@$bot.service" 2>/dev/null || true
+  local u; u="$(pds_bot_user "$bot")"
+  sudo -n -u "$u" tmux -L "pds-$bot" kill-session -t "$bot" 2>/dev/null || true
+  echo ">> '$bot' asleep — interactive session ended, state persists. Wake:  $bot   (or: pds wake $bot)"
+}
+
 cmd_registry(){
   # registry status | sync | receive
   #   The registry (state/bots.tsv + projects.tsv) is git-tracked and LAIR-canonical.
@@ -2222,6 +2253,8 @@ case "$cmd" in
   inbox) cmd_inbox "$@";;
   ledger) cmd_ledger "$@";;
   registry) cmd_registry "$@";;
+  uptime) cmd_uptime "$@";;
+  sleep) cmd_sleep "$@";;
   bots) cmd_bots;;
   auth)
     # The keytab (shared-cred) model is RETIRED — it fanned ONE rotating refresh token to all

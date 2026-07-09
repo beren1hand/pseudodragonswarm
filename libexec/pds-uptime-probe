@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# pds-uptime-probe — snapshot each LOCAL bot's live-session uptime into state/uptime.tsv.
+# Runs on a short timer. up_since = tmux #{session_created} (authoritative), so a restarted
+# session correctly resets. The log is the infrastructure record of who's up + since when;
+# `pds uptime`, the reaper, and dreamtime all read it.
+set -uo pipefail
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
+. "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
+OUT="$SWARM_ROOT/state/uptime.tsv"
+now="$(date +%s)"
+tmp="$(mktemp)"
+printf '# bot\tstatus\tup_since\tattached\tupdated\n' > "$tmp"
+for b in $(pds_bots); do                                  # local bots only
+  if pds_is_live "$b"; then
+    created="$(pds_session_created "$b")"; created="${created:-$now}"
+    att="$(pds_session_attached "$b")"; att="${att:-0}"
+    printf '%s\tup\t%s\t%s\t%s\n' "$b" "$created" "$att" "$now" >> "$tmp"
+  else
+    printf '%s\tdown\t0\t0\t%s\n' "$b" "$now" >> "$tmp"
+  fi
+done
+mv -f "$tmp" "$OUT"
+chgrp "$GROUP" "$OUT" 2>/dev/null || true; chmod 664 "$OUT" 2>/dev/null || true

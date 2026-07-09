@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# pds-reap — sleep idle, non-roster INTERACTIVE bot sessions to reclaim memory.
+#
+# The uptime doctrine: state is resumable (wake=resume), so an idle session is pure
+# waste. Reap the memory-heavy interactive sessions (Claude/codex) that are:
+#   - NOT in the always-up roster (artificers + Jane stay live)
+#   - detached (no client attached — nobody's working in it)
+#   - up >= PDS_REAP_IDLE_SECS (a buffer so a just-woken bot isn't yanked)
+# NEVER touches the light telegram pollers (pds-bot@ — Poppins's family path lives
+# there) or attached sessions (someone's using them). A reaped bot simply sleeps;
+# `pds wake <bot>` (or typing its name) resumes it.
+set -uo pipefail
+PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
+. "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
+IDLE="${PDS_REAP_IDLE_SECS:-7200}"        # default 2h up-and-detached before reaping
+DRY="${1:-}"
+now="$(date +%s)"
+reaped=0 kept=0
+for b in $(pds_bots); do
+  pds_is_live "$b" || continue
+  if pds_is_always_up "$b"; then kept=$((kept+1)); continue; fi
+  att="$(pds_session_attached "$b")"; [ "$att" = 1 ] && { kept=$((kept+1)); continue; }   # in use
+  created="$(pds_session_created "$b")"; created="${created:-$now}"
+  up=$(( now - created ))
+  if [ "$up" -lt "$IDLE" ]; then kept=$((kept+1)); continue; fi
+  if [ "$DRY" = "--dry" ] || [ "$DRY" = "-n" ]; then
+    echo "would reap: $b (idle+detached, up ${up}s)"; continue
+  fi
+  # Sleep the INTERACTIVE session only: stop its supervisor if any, kill the tmux
+  # session. Leave pds-bot@ (telegram poller) alone.
+  systemctl stop "pds-remote@$b.service" 2>/dev/null || true
+  u="$(pds_bot_user "$b")"
+  sudo -n -u "$u" tmux -L "pds-$b" kill-session -t "$b" 2>/dev/null || true
+  echo "reaped: $b (was up ${up}s, detached)"
+  reaped=$((reaped+1))
+done
+echo "pds-reap: reaped $reaped, kept $kept (roster/attached/fresh)"

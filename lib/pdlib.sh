@@ -172,6 +172,22 @@ pds_bots(){ local b; for b in $(pds_bots_all); do pds_bot_is_local "$b" && print
 pds_bot_role(){ local reg; reg="$(pds_registry)"; [ -f "$reg" ] && awk -F'\t' -v n="$1" '$1==n{print $2; exit}' "$reg"; }
 pds_bot_known(){ local b; for b in $(pds_bots_all); do [ "$b" = "$1" ] && return 0; done; return 1; }
 
+# --- uptime + the always-up roster (bots that stay live: artificers + Jane) ---
+# State is resumable (wake=resume), so aliveness is EARNED, not default: only the
+# always-up set holds an interactive session; everyone else sleeps and is woken on
+# demand. The reaper sleeps idle non-roster INTERACTIVE sessions (never the light
+# telegram pollers). Dreaming is a reward for sustained uptime, not a rude wake.
+pds_always_up_file(){ printf '%s/state/always-up\n' "$SWARM_ROOT"; }
+pds_is_always_up(){ local f; f="$(pds_always_up_file)"; [ -f "$f" ] && grep -qxF "$1" "$f"; }
+pds_bot_user(){ local u; u="$(awk -F'\t' -v n="$1" '$1==n{print $3; exit}' "$(pds_registry)" 2>/dev/null)"; printf '%s' "${u:-$1}"; }
+# session_created epoch (0 if no live session), and whether a client is attached.
+pds_session_created(){ local b="$1" u; u="$(pds_bot_user "$b")"
+  sudo -n -u "$u" tmux -L "pds-$b" display -p -t "$b" '#{session_created}' 2>/dev/null || true; }
+pds_session_attached(){ local b="$1" u; u="$(pds_bot_user "$b")"
+  sudo -n -u "$u" tmux -L "pds-$b" display -p -t "$b" '#{session_attached}' 2>/dev/null || true; }
+pds_is_live(){ local b="$1" u; u="$(pds_bot_user "$b")"
+  sudo -n -u "$u" tmux -L "pds-$b" has-session -t "$b" 2>/dev/null; }
+
 # --- projects registry (state/projects.tsv): name<TAB>host<TAB>group<TAB>personas ---
 # A project is host-pinned: its tree (projects/<name>), git, group and desks live on ONE
 # machine. `host` empty/'-' = this machine. `personas` = comma-list of who has a desk.

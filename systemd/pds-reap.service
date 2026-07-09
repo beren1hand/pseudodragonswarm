@@ -1,0 +1,6 @@
+[Unit]
+Description=Sleep idle, non-roster interactive bot sessions (reclaim memory)
+[Service]
+Type=oneshot
+ExecStart=/opt/pseudodragonswarm/libexec/pds-reap
+TimeoutStartSec=120

@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh the bot uptime log every 2 min
+[Timer]
+OnBootSec=40
+OnUnitActiveSec=2min
+AccuracySec=15
+[Install]
+WantedBy=timers.target
