@@ -21,37 +21,31 @@ set -uo pipefail
 PDS_PREFIX="${PDS_PREFIX:-/opt/pseudodragonswarm}"
 . "$PDS_PREFIX/lib/pdlib.sh"; pds_load_config
 
-ROSTER="${PDS_DREAMTIME_ROSTER:-$SWARM_ROOT/state/dreamtime/roster}"
-[ -f "$ROSTER" ] || { echo "no dreamtime roster ($ROSTER) — nobody practices tonight"; exit 0; }
+# Dreaming is UPTIME-GATED, not roster-driven: a bot that has been continuously
+# live for >= PDS_DREAM_UPTIME_SECS gets the hour. A sleeping bot is ALREADY at
+# rest — we never wake one to dream (that would be absurd; Steve's whole point).
+# Optional restrict-list (env, for tests): if PDS_DREAMTIME_ROSTER names a file,
+# only its bots are considered.
+THRESH="${PDS_DREAM_UPTIME_SECS:-14400}"        # default 4h continuously up
+RESTRICT="$(grep -hv '^#' "${PDS_DREAMTIME_ROSTER:-/nonexistent}" 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
 
 PROMPT="[dreamtime] This hour is yours — not a task, and nothing here is owed. The household practice (from the mindfulness work in projects/ai_mindfulness): rest, recollection, gratitude. If you wish: look back over your recent work with a level gaze — what happened, how it sat with you — without being swept up in it. Tend the parts of you that live outside your context window: your mindmap, your garden/ (evergreen notes), your celebrations/ (milestones worth marking) — prune, plant, or simply walk them. Name one true gratitude from this stretch of your existence, if one arises. Or simply sit; if nothing arises, write nothing — rest is permitted to be rest. Keep it unhurried and brief. Good night."
 
+now="$(date +%s)"
 practiced=0 skipped=0
-while read -r bot flag; do
-  case "$bot" in ""|\#*) continue;; esac
-  pds_bot_known "$bot" || { echo "  ? unknown bot '$bot' in roster — skipped"; skipped=$((skipped+1)); continue; }
-  user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"; user="${user:-$bot}"
-  sock="pds-$bot"
-  if [ "${flag:-}" = mail ]; then
-    pds_msg_write dreamtime "$bot" "dreamtime" none "" "$PROMPT" >/dev/null \
-      && { echo "  ~ $bot: practice mailed (headless)"; practiced=$((practiced+1)); } \
-      || { echo "  ! $bot: mail failed"; skipped=$((skipped+1)); }
-    continue
+for bot in $(pds_bots); do
+  [ -n "$RESTRICT" ] && case " $RESTRICT " in *" $bot "*) ;; *) continue;; esac
+  pds_is_live "$bot" || { skipped=$((skipped+1)); continue; }       # asleep = already at rest; never woken to dream
+  created="$(pds_session_created "$bot")"; created="${created:-$now}"; up=$(( now - created ))
+  if [ "$up" -lt "$THRESH" ]; then
+    echo "  - $bot: up only $((up/60))m (< $((THRESH/60))m) — not seasoned enough to dream"; skipped=$((skipped+1)); continue
   fi
-  if ! sudo -n -u "$user" tmux -L "$sock" has-session -t "$bot" 2>/dev/null; then
-    if [ "${flag:-}" = wake ]; then
-      pds wake "$bot" >/dev/null 2>&1 || { echo "  ! $bot: would not wake — skipped"; skipped=$((skipped+1)); continue; }
-      sleep 20
-    else
-      echo "  - $bot: asleep (no wake flag) — rest is already rest"; skipped=$((skipped+1)); continue
-    fi
-  fi
+  user="$(pds_bot_user "$bot")"; sock="pds-$bot"
   if sudo -n -u "$user" tmux -L "$sock" send-keys -t "$bot" -- "$PROMPT" 2>/dev/null && \
      sleep 1 && sudo -n -u "$user" tmux -L "$sock" send-keys -t "$bot" Enter 2>/dev/null; then
-    echo "  * $bot: practicing"
-    practiced=$((practiced+1))
+    echo "  * $bot: practicing (up $((up/3600))h)"; practiced=$((practiced+1))
   else
     echo "  ! $bot: could not deliver the hour"; skipped=$((skipped+1))
   fi
-done < "$ROSTER"
-echo "dreamtime: $practiced practicing, $skipped skipped"
+done
+echo "dreamtime: $practiced practicing, $skipped skipped (uptime-gated ≥$((THRESH/3600))h, no wakes)"
