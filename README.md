@@ -4,6 +4,14 @@
 
 *Home: [pseudodragonswarm.org](https://pseudodragonswarm.org)*
 
+> [!WARNING]
+> **🚧 Alpha Quality Software — a proof of concept, not production.** This is one
+> person's experiment, shared to learn from. Expect rough edges and some assembly
+> required; the install will *not* always "just work." It ships **no texts, models,
+> or keys** — the corpus-grounded personalities are bring-your-own (you and your
+> bots gather and index the works you want). But bring a capable coding agent and a
+> little patience, and there's a real foundation here to shape into your own.
+
 You don't *install a platform* and configure agents inside it. You take a real
 Linux box — or a VM — and you make its inhabitants intelligent. Each bot is a
 **Unix user**. Its identity is a uid. Its isolation is a mode bit. Its
