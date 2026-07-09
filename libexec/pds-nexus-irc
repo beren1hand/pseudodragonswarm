@@ -58,6 +58,17 @@ forge = SourceFileLoader("pds_forge", os.path.join(HERE, "pds-forge")).load_modu
 anvil = SourceFileLoader("pds_anvil", os.path.join(HERE, "pds-anvil")).load_module()
 convo = anvil.convo
 
+def _conf_list(key, conf="/etc/pseudodragonswarm/pds.conf"):
+    """Comma list from pds.conf (KEY=a,b); [] if unset — fail-closed."""
+    try:
+        with open(conf) as f:
+            for line in f:
+                if line.startswith(key + "="):
+                    return [x.strip().lower() for x in line.split("=", 1)[1].split(",") if x.strip()]
+    except OSError:
+        pass
+    return []
+
 HOST = os.environ.get("PDS_IRC_HOST", "127.0.0.1")
 PORT = int(os.environ.get("PDS_IRC_PORT", "6667"))
 CHAN = os.environ.get("PDS_NEXUS_IRC_CHANNEL", "#anvil")
@@ -70,11 +81,12 @@ MEMBERS = [x.strip() for x in os.environ.get("PDS_NEXUS_IRC_MEMBERS", "").split(
 # itself has no IRC-level auth (anyone on localhost can JOIN). So the bridge gates dispatch to a
 # named allowlist of operator nicks (fail-CLOSED): a non-listed nick can sit in the room but its
 # '@bot' lines (and mode switches) are refused. Override via PDS_NEXUS_IRC_AUTHORIZED (comma
-# list); '*' = anyone (the old fail-open behavior, an explicit opt-in). Default = the human's nicks.
+# list); '*' = anyone (the old fail-open behavior, an explicit opt-in). Default = AUTHORIZED= in
+# pds.conf (set at install), else fail-closed to the empty list: nobody dispatches until named.
 _auth_env = os.environ.get("PDS_NEXUS_IRC_AUTHORIZED", "").strip()
 AUTHORIZED = (["*"] if _auth_env == "*"
               else [x.strip().lower() for x in _auth_env.split(",") if x.strip()]
-              or ["steve", "beren1hand"])
+              or _conf_list("AUTHORIZED"))
 # Where the roster is PERSISTED so an in-channel !seat/!unseat survives a restart — the systemd
 # unit reads this same file as its EnvironmentFile, so what you set in the room is what comes back.
 ROSTER_ENV = os.environ.get("PDS_NEXUS_IRC_ENV", "/etc/pseudodragonswarm/nexus-irc.env")

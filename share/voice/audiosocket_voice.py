@@ -25,7 +25,7 @@ speakers) and the routing is pinned to one bot.
 AudioSocket frame = [1B type][2B length BE][payload]:
   0x00 terminate . 0x01 uuid(16B) . 0x03 error . 0x10 audio (8kHz slin 16-bit mono, 20ms)
 
-Runs as beren1hand from the jane_voice_bridge venv; listens on 127.0.0.1:9092.
+Runs as the human's own user from the voice venv; listens on 127.0.0.1:9092.
 Lives beside voice_sidecar.py so it imports the CURRENT (nexus-wired) sidecar.
 """
 import asyncio

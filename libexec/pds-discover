@@ -140,7 +140,7 @@ def build(args):
         if rl:
             lines.append(f"reading_list = {toml_str(rl)}")
         lines.append(f"freedom = {toml_str(freedom)}")
-        lines.append(f"user = {toml_str(name if user_exists(name) else '(shared/beren1hand)')}")
+        lines.append(f"user = {toml_str(name if user_exists(name) else '(shared)')}")
         lines.append(f"running = {'true' if running(name) else 'false'}")
         if category:
             lines.append(f"category = {toml_str(category)}   # source band (for reference)")

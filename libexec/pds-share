@@ -14,7 +14,11 @@
 # Also ensures ~<human>/drop -> the drop root, so the human SFTPs to one tidy place.
 set -euo pipefail
 
-HUMAN="${PDS_HUMAN:-beren1hand}"
+# The human to grant: PDS_HUMAN, else HUMAN= in pds.conf, else the invoking (sudo) user.
+PDS_CONF="${PDS_CONF:-/etc/pseudodragonswarm/pds.conf}"
+HUMAN="${PDS_HUMAN:-$(sed -n 's/^HUMAN=//p' "$PDS_CONF" 2>/dev/null | tail -1)}"
+HUMAN="${HUMAN:-${SUDO_USER:-}}"
+[ -n "$HUMAN" ] || { echo "pds share: set PDS_HUMAN or HUMAN= in $PDS_CONF (the human account to grant)" >&2; exit 1; }
 DROPROOT="${PDS_DROP_ROOT:-/var/lib/pseudodragonswarm/drop}"
 BOTS_TSV="${PDS_BOTS_TSV:-/var/lib/pseudodragonswarm/state/bots.tsv}"
 

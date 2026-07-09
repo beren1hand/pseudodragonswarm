@@ -6,8 +6,9 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-# Steve's own user: broadest read of the group-readable thread logs, and it's his reader.
-User=beren1hand
+# Run as the human's own user (broadest read of the group-readable thread logs — it is
+# their reader). Set at install:  systemctl edit pds-nexus-web  ->  [Service] User=<you>
+User=root
 Group=pseudodragonswarm
 Environment=PDS_NEXUS_WEB_HOST=127.0.0.1
 Environment=PDS_NEXUS_WEB_PORT=8790

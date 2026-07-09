@@ -554,7 +554,7 @@ cmd_say(){
 # The v2 terminal launcher: attach to a remote-control bot's tmux session so you
 # can talk to it at the keyboard (local or mosh). Each bot runs as its own user on
 # socket `pds-<bot>`, session `<bot>` (pds-remote-run). You need a sudo grant to
-# reach the bot's user: `beren1hand ALL=(<bot>) NOPASSWD: /usr/bin/tmux`.
+# reach the bot's user: `<human> ALL=(<bot>) NOPASSWD: /usr/bin/tmux`.
 # Create a human CLI shortcut so `<name>` opens the bot in one word (it just execs
 # `pds attach <name>`, which is type-aware: interactive -> live session, headless ->
 # how-to-reach). Lives in the INVOKING human's ~/bin (SUDO_USER); no-op without a human

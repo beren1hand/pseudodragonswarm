@@ -63,7 +63,7 @@ def colorize(name):
 
 def prompt_label(name):
     """The human's input prompt, styled '<name>: ' in the SHELL prompt's username color
-    (bold cyan, \\e[1;36m — matching beren1hand's \\u) so it reads like their terminal,
+    (bold cyan, \\e[1;36m — matching the human's \\u) so it reads like their terminal,
     not the bot hash-palette. readline-safe: \001/\002 wrap the escapes so readline
     measures the prompt width correctly."""
     if not _USE_COLOR:
@@ -71,7 +71,7 @@ def prompt_label(name):
     return "\001\033[1;36m\002%s\001\033[0m\002: " % name
 
 
-# Prompt AS the invoking system user (e.g. "beren1hand: "), matching the bot lines.
+# Prompt AS the invoking system user, matching the bot lines.
 # SUDO_USER is the human behind the self-elevation; fall back for odd launches/tests.
 _INVOKER = os.environ.get("SUDO_USER") or os.environ.get("USER") or "you"
 ANVIL_PROMPT = prompt_label(_INVOKER)

@@ -121,7 +121,7 @@ def check_corpus(bots):
 def check_bot(name, b, root, group):
     print(f"{D}bot {name}{Z}  ({b.get('role','?')} · {b.get('mind','?')})")
     user = b.get("user", name)
-    shared = user.startswith("(") or "beren1hand" in user
+    shared = user.startswith("(")
     declared_user = name if shared else user
     if not shared:
         ok = _user_exists(user)
