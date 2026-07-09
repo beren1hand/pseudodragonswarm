@@ -36,6 +36,19 @@ for f in "$LEDGER"/*.task; do
     service)
       echo "$unit" >> "$mentioned"
       systemctl is-active --quiet "$unit" 2>/dev/null || bad+=("$unit down ($title)");;
+    session)
+      # A reapable interactive bot session (pds-remote@<bot>): being ASLEEP is healthy, not
+      # dead — state persists and `pds wake` resumes it (the uptime doctrine). The reaper
+      # sleeps idle non-roster sessions BY DESIGN (is-active flips inactive), so is-active is
+      # the wrong signal here. DOWN only if the unit actually FAILED, or the bot is HELD after
+      # a failed resume (wake-failed marker). Otherwise OK — running or cleanly at rest.
+      echo "$unit" >> "$mentioned"
+      bot="${unit#pds-remote@}"; bot="${bot%.service}"
+      if systemctl is-failed --quiet "$unit" 2>/dev/null; then
+        bad+=("$unit failed ($title)")
+      elif [ -f "$SWARM_ROOT/state/wake-failed/$bot" ]; then
+        bad+=("$unit HELD after failed resume — see: pds logs $bot ($title)")
+      fi;;
     cron)
       fr="$(awk -F': ' '$1=="freshness"{print $2; exit}' "$f")"
       mh="$(awk -F': ' '$1=="max_age_hours"{print $2; exit}' "$f")"; mh="${mh:-36}"

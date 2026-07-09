@@ -35,7 +35,7 @@ for f in "$LEDGER"/*.task; do
   # systemd unit, so LoadState is meaningless for it. Record it as mentioned (so it's
   # never re-ADDed) but keep it out of orphan detection.
   kind="$(awk -F': ' '$1=="kind"{print $2; exit}' "$f")"
-  case "$kind" in timer|service) rowfile["$u"]="$f";; esac
+  case "$kind" in timer|service|session) rowfile["$u"]="$f";; esac
 done
 
 # live pds-* units (skip templates '@.')
@@ -57,8 +57,14 @@ for u in "${!rowfile[@]}"; do
 done
 
 propose_row(){                     # unit -> a ready .task body (best-effort from the unit itself)
-  local u="$1" kind svc desc owner
-  case "$u" in *.timer) kind=timer; svc="${u%.timer}.service";; *) kind=service; svc="$u";; esac
+  local u="$1" kind svc desc owner b
+  case "$u" in
+    *.timer) kind=timer; svc="${u%.timer}.service";;
+    pds-remote@*)   # a reapable interactive bot session: asleep != down, so kind:session
+      svc="$u"; b="${u#pds-remote@}"; b="${b%.service}"
+      if pds_is_always_up "$b"; then kind=service; else kind=session; fi;;
+    *) kind=service; svc="$u";;
+  esac
   desc="$(systemctl show -p Description --value "$u" 2>/dev/null)"; desc="${desc:-$u}"
   owner="$(systemctl show -p User --value "$svc" 2>/dev/null)"; owner="${owner:-root}"
   printf 'title: %s\nhost: %s\nkind: %s\nunit: %s\nowner: %s\n' "$desc" "$HOSTN" "$kind" "$u" "$owner"
