@@ -14,7 +14,7 @@ import tempfile
 from importlib.machinery import SourceFileLoader
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LIBEXEC = os.path.join(os.path.dirname(HERE), "libexec")
+LIBEXEC = os.path.join(os.path.dirname(HERE), "libexec")  # plugins/household/libexec
 
 
 def _load(name, fname):

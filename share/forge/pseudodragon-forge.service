@@ -1,6 +1,6 @@
 [Unit]
 Description=pseudodragon forge — bot-to-bot IRC conversation orchestrator
-Documentation=https://git.pseudodragonlair/beren1hand/pseudodragon-oss
+Documentation=https://pseudodragonswarm.org
 After=network.target ngircd.service
 Wants=ngircd.service
 
