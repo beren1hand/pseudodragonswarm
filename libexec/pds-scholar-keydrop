@@ -13,8 +13,7 @@ KEYFILE="$DROPDIR/$BOT.key"
 # The swarm's op service token lives per-artificer at ~/.config/op/token (see pds-remote-run).
 # Use a sysadmin's token to resolve the secret on the bot's behalf — the bot never sees it.
 TOK=""
-for t in /var/lib/pseudodragonswarm/brains/sysadmins/hephaestus_artificer/.config/op/token \
-         /var/lib/pseudodragonswarm/brains/sysadmins/arges_artificer/.config/op/token; do
+for t in /var/lib/pseudodragonswarm/brains/sysadmins/*/.config/op/token; do
     [ -r "$t" ] && { TOK="$t"; break; }
 done
 [ -n "$TOK" ] || { echo "keydrop: no op token available; $BOT runs OpenAlex-only" >&2; exit 0; }

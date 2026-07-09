@@ -12,7 +12,13 @@
 # it is the ONE credential we accept on disk, mode 0600, per the swarm's secrets policy.
 set -euo pipefail
 
-TOKEN_FILE="${OP_TOKEN_FILE:-/home/hephaestus/.config/op/token}"
+TOKEN_FILE="${OP_TOKEN_FILE:-}"
+if [ -z "$TOKEN_FILE" ]; then
+    # No explicit token file: use the first readable sysadmin service-account token.
+    for t in /var/lib/pseudodragonswarm/brains/sysadmins/*/.config/op/token /home/*/.config/op/token; do
+        [ -r "$t" ] && { TOKEN_FILE="$t"; break; }
+    done
+fi
 if [ -z "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]; then
     if [ -r "$TOKEN_FILE" ]; then
         OP_SERVICE_ACCOUNT_TOKEN="$(cat "$TOKEN_FILE")"

@@ -22,13 +22,19 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-MCP_DIR = os.environ.get("GMAIL_MCP_DIR", "/home/beren1hand/.gmail-mcp")
+MCP_DIR = os.environ.get("GMAIL_MCP_DIR", os.path.expanduser("~/.gmail-mcp"))
 # Prefer the WEB OAuth client (one-click dashboard flow: redirects to /gmail/callback). Fall back to
 # the desktop client (loopback: http://localhost, copy the code by hand). The refresh token is tied
 # to the client that issued it, so the refresh test below MUST use the same one.
 _WEB = os.path.join(MCP_DIR, "web-oauth.keys.json")
 KEYS = _WEB if os.path.exists(_WEB) else os.path.join(MCP_DIR, "gcp-oauth.keys.json")
-REDIRECT = "https://dash.pseudodragon.net/gmail/callback" if KEYS == _WEB else "http://localhost"
+if KEYS == _WEB:
+    REDIRECT = os.environ.get("PDS_GMAIL_REDIRECT_URI", "")
+    if not REDIRECT:
+        sys.exit("pds-check-gmail-auth: web OAuth client found; set PDS_GMAIL_REDIRECT_URI "
+                 "(your dashboard's /gmail/callback URL)")
+else:
+    REDIRECT = "http://localhost"
 CREDS = os.path.join(MCP_DIR, "credentials.json")
 SCOPES = "https://www.googleapis.com/auth/gmail.settings.basic https://www.googleapis.com/auth/gmail.modify"
 

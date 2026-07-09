@@ -22,9 +22,9 @@ case "$bot" in *-*) echo "pds-telegram-token: bot names use '_' not '-'" >&2; ex
 PDS_CONF="${PDS_CONF:-/etc/pseudodragonswarm/pds.conf}"
 conf(){ sed -n "s/^$1=//p" "$PDS_CONF" 2>/dev/null | tail -1; }
 
-# Defaults describe THIS swarm's router-vault layout; override in pds.conf if it moves.
+# op:// ref of the Router service-account token ("Service Account Auth Token: Router").
+# Site-specific vault layout: set TELEGRAM_ROUTER_TOKEN_REF in pds.conf; no baked-in default.
 ROUTER_TOKEN_REF="$(conf TELEGRAM_ROUTER_TOKEN_REF)"
-ROUTER_TOKEN_REF="${ROUTER_TOKEN_REF:-op://Sysadmins/6wc5qhe5qhgfqeslk5jgesps5q/credential}"  # "Service Account Auth Token: Router" (id avoids the ':' in its name)
 VAULT="$(conf TELEGRAM_OP_VAULT)";  VAULT="${VAULT:-router}"
 FIELD="$(conf TELEGRAM_OP_FIELD)";  FIELD="${FIELD:-password}"
 
@@ -38,7 +38,8 @@ if [ -z "$router_token" ]; then
     done
   fi
   [ -n "$sa_token" ] || { echo "pds-telegram-token: no op token available" >&2; exit 1; }
-  router_token="$(OP_SERVICE_ACCOUNT_TOKEN="$sa_token" op read "$ROUTER_TOKEN_REF" 2>/dev/null)" || true
+  [ -n "$ROUTER_TOKEN_REF" ] || { echo "pds-telegram-token: set TELEGRAM_ROUTER_TOKEN_REF in $PDS_CONF" >&2; exit 1; }
+    router_token="$(OP_SERVICE_ACCOUNT_TOKEN="$sa_token" op read "$ROUTER_TOKEN_REF" 2>/dev/null)" || true
 fi
 [ -n "$router_token" ] || { echo "pds-telegram-token: could not resolve the Router token" >&2; exit 1; }
 

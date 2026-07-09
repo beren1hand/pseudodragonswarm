@@ -30,7 +30,8 @@ from concurrent.futures import ThreadPoolExecutor
 SWARM = "/var/lib/pseudodragonswarm"
 STATE = os.path.join(SWARM, "state", "auth-broker")
 REG = os.path.join(SWARM, "state", "bots.tsv")
-INGEST_ENV = "/home/beren1hand/.config/pds-dash/ingest.env"
+INGEST_ENV = os.environ.get("PDS_DASH_INGEST_ENV",
+             os.path.expanduser("~/.config/pds-dash/ingest.env"))
 STALE_S = 15 * 60
 
 

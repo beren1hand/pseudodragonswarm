@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""voice_sidecar — the beren1hand audio front-end for the voice channel.
+"""voice_sidecar — the human's audio front-end for the voice channel.
 
 Owns all audio (mic, wake word, cues, STT, TTS) and hands the routing
 decision to the pseudodragon-router over a local unix socket. The router
@@ -14,7 +14,7 @@ Flow:
           → [calm waiting cue every few seconds while the bot works]
             → TTS in the bot's voice (openedai-speech :8000) → speakers
 
-Runs as beren1hand (owns the PipeWire/audio session). The router runs as
+Runs as the human's own user (owns the PipeWire/audio session). The router runs as
 topham; the socket is group-pseudodragon so this can reach it.
 
     python voice_sidecar.py            # wake-loop (say "okay nabu …")
@@ -48,11 +48,11 @@ MIC = os.environ.get(
     "PD_MIC",
     "alsa_input.usb-C-Media_Electronics_Inc._USB_PnP_Sound_Device-00.analog-mono",
 )
-PD_CUE = "/home/beren1hand/bin/pds-cue"
+PD_CUE = os.environ.get("PD_CUE", "pds-cue")  # resolved on PATH unless overridden
 RECORD_SECONDS = float(os.environ.get("PD_RECORD_SECONDS", "4"))
 VOICE_SOCKET = os.environ.get(
     "PD_VOICE_SOCKET",
-    "/home/beren1hand/pseudodragon_swarm/30 Utilities/router/state/voice.sock",
+    "/run/pseudodragonswarm/voice.sock",
 )
 DEFAULT_VOICE = "nova"          # for router-level messages (no bot matched, etc.)
 WAIT_CUE_FIRST = 2.5            # delay before the first waiting cue

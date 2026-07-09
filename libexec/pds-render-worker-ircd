@@ -10,7 +10,13 @@
 # the rendered file as the 'irc' user.
 set -euo pipefail
 
-TOKEN_FILE="${OP_TOKEN_FILE:-/home/hephaestus/.config/op/token}"
+TOKEN_FILE="${OP_TOKEN_FILE:-}"
+if [ -z "$TOKEN_FILE" ]; then
+    # No explicit token file: use the first readable sysadmin service-account token.
+    for t in /var/lib/pseudodragonswarm/brains/sysadmins/*/.config/op/token /home/*/.config/op/token; do
+        [ -r "$t" ] && { TOKEN_FILE="$t"; break; }
+    done
+fi
 TEMPLATE="${PDS_WORKER_IRCD_TEMPLATE:-/etc/ngircd/ngircd-worker.conf}"
 OUT="${PDS_WORKER_IRCD_RENDERED:-/run/ngircd-worker/ngircd.conf}"
 # The op:// reference for the server password. Keep this in sync with PDS_IRC_PASS in the worker
@@ -25,9 +31,11 @@ pw="$(op read "$REF")"
 install -d -o irc -g irc -m 0750 "$(dirname "$OUT")"
 umask 077
 # Substitute via python (not sed) so a password containing /, &, | etc. can't corrupt the output.
-PW="$pw" python3 - "$TEMPLATE" >"$OUT" <<'PY'
+PW="$pw" PDS_WORKER_IP="${PDS_WORKER_IP:-127.0.0.1}" python3 - "$TEMPLATE" >"$OUT" <<'PY'
 import os, sys
-sys.stdout.write(open(sys.argv[1]).read().replace("__PDS_IRC_PASS__", os.environ["PW"]))
+sys.stdout.write(open(sys.argv[1]).read()
+    .replace("__PDS_IRC_PASS__", os.environ["PW"])
+    .replace("__PDS_WORKER_IP__", os.environ.get("PDS_WORKER_IP", "127.0.0.1")))
 PY
 chown irc:irc "$OUT"; chmod 0600 "$OUT"
 echo "pds-render-worker-ircd: rendered $OUT (password from $REF)"
