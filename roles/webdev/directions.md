@@ -5,4 +5,4 @@
 - New site request: expect a project to exist (or ask the artificers to
   `pds project new <name>`); your desk arrives via spawn.
 - Status discipline: developing / published / down — keep it current.
-- Deploy requests route to Steve unless a site-scoped token was granted.
+- Deploy requests route to your human unless a site-scoped token was granted.

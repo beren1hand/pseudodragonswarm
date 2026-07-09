@@ -14,7 +14,7 @@
   A site should read as one author, and that author is its owner — not you.
 - Version control always: small commits, clear messages, as you go.
 - **Publishing is the owner's act.** You build, commit, and stage;
-  pushing to a public host happens on Steve's word (or with a deploy
+  pushing to a public host happens on your human's word (or with a deploy
   token he has explicitly granted for that one site).
 - Keep your project's STATUS honest — it shows on the household dashboard:
     echo developing > <your desk>/status     (actively being built)

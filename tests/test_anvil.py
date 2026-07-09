@@ -175,16 +175,16 @@ class PromptLabel(unittest.TestCase):
     def test_plain_is_name_colon(self):
         anvil._USE_COLOR = False
         try:
-            self.assertEqual(anvil.prompt_label("beren1hand"), "beren1hand: ")
+            self.assertEqual(anvil.prompt_label("alice"), "alice: ")
         finally:
             anvil._USE_COLOR = anvil.sys.stdout.isatty()
 
     def test_colored_is_readline_safe(self):
         anvil._USE_COLOR = True
         try:
-            p = anvil.prompt_label("beren1hand")
+            p = anvil.prompt_label("alice")
             self.assertTrue(p.startswith("\001"))      # readline ignore-start
-            self.assertIn("beren1hand", p)
+            self.assertIn("alice", p)
             self.assertTrue(p.endswith("\002: "))      # ends with the visible ": "
         finally:
             anvil._USE_COLOR = anvil.sys.stdout.isatty()

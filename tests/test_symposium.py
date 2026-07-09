@@ -17,6 +17,7 @@ from importlib.machinery import SourceFileLoader
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sym = SourceFileLoader("pds_symposium", os.path.join(ROOT, "libexec", "pds-symposium")).load_module()
+sym.AUTHORIZED = ["steve"]  # pin: the bridge fails closed; tests must not depend on host config
 anvil = sym.anvil
 forge = sym.forge
 
@@ -60,10 +61,10 @@ def test_thread_name_and_irc_safe():
 def test_floor_gate_is_token_cost_not_power():
     s = sym.Symposium(["sangha", "chalmers"], "#symposium")
     old = sym.AUTHORIZED
-    sym.AUTHORIZED = ["steve", "beren1hand"]
+    sym.AUTHORIZED = ["steve", "alice"]
     try:
         check("an allow-listed human may take the floor", s.may_speak("steve") is True)
-        check("case-insensitive", s.may_speak("Beren1hand") is True)
+        check("case-insensitive", s.may_speak("Alice") is True)
         check("a random nick may NOT (fail-closed)", s.may_speak("rando") is False)
         check("a voice never triggers a round", s.may_speak("sangha") is False)
         sym.AUTHORIZED = ["*"]

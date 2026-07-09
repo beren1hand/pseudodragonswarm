@@ -18,6 +18,7 @@ from importlib.machinery import SourceFileLoader
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 anvil = SourceFileLoader("pds_anvil", os.path.join(ROOT, "libexec", "pds-anvil")).load_module()
 nx = SourceFileLoader("pds_nexus_irc", os.path.join(ROOT, "libexec", "pds-nexus-irc")).load_module()
+nx.AUTHORIZED = ["steve"]   # pin: the bridge fails closed; tests must not depend on host config
 
 _FAILS = []
 
@@ -165,10 +166,10 @@ def test_worker_handles_dead_session_gracefully():
 def test_dispatcher_allowlist():
     b = nx.Bridge(["arges", "brontes", "steropes"], "#anvil")
     old = nx.AUTHORIZED
-    nx.AUTHORIZED = ["steve", "beren1hand"]
+    nx.AUTHORIZED = ["steve", "alice"]
     try:
         check("allow-listed human can dispatch", b.is_dispatcher("steve") is True)
-        check("allow-listed (case-insensitive)", b.is_dispatcher("Beren1hand") is True)
+        check("allow-listed (case-insensitive)", b.is_dispatcher("Alice") is True)
         check("a random nick CANNOT dispatch (fail-closed)", b.is_dispatcher("mallory") is False)
         check("a seat still cannot dispatch", b.is_dispatcher("brontes") is False)
         nx.AUTHORIZED = ["*"]
