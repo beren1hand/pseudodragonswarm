@@ -75,15 +75,41 @@ def resolve(name, reg):
     return []
 
 
+# Corpus-layer enforcement of the Vajrayāna restriction. A chunk ingested with a
+# truthy `restricted` metadata flag has its practice body WITHHELD at the gateway:
+# the caller (any bot via the daemon, or the CLI) gets only a metadata card —
+# title, topics, source, and a notice — never the mantras/visualisations/
+# instructions. Retrieval/ranking still uses the real text, so a restricted text
+# can still be FOUND and described ("what is this like?"); its content just never
+# leaves this process. Enforced here in fuse() so EVERY query path is covered,
+# independent of any bot's persona. (Requested by Steve 2026-07-09.)
+_RESTRICTED_TRUE = (True, 1, "true", "True", "1", "yes", "YES", "y", "Y")
+
+
+def redact_restricted(h):
+    md = h.get("metadata") or {}
+    if md.get("restricted") in _RESTRICTED_TRUE:
+        card = ("[RESTRICTED — withheld at the corpus layer]\n"
+                "Title: %s\nTopics: %s\nSource: %s\n"
+                "This is a restricted Vajrayāna practice, sealed until conferred by a "
+                "qualified lineage-holder. Its nature and context are the metadata above; "
+                "the practice itself (mantras, visualisations, instructions) is withheld "
+                "and is not retrievable here. Consult a qualified teacher."
+                % (md.get("title", "(untitled)"), md.get("topics", ""), md.get("source", "")))
+        h = {**h, "document": card, "redacted": True}
+    return h
+
+
 def fuse(per_leaf_hits, top_k):
     """per_leaf_hits: list of (leaf, [ {distance, document, metadata} ]). Merge by
-    distance (comparable across same-model corpora) and take the global top_k."""
+    distance (comparable across same-model corpora) and take the global top_k.
+    Restricted chunks are redacted to a metadata-only card before return."""
     merged = []
     for leaf, hits in per_leaf_hits:
         for h in hits:
             merged.append({**h, "corpus": leaf})
     merged.sort(key=lambda h: h["distance"])
-    return merged[:top_k]
+    return [redact_restricted(h) for h in merged[:top_k]]
 
 
 def ollama_embed(text, _attempts=4):
