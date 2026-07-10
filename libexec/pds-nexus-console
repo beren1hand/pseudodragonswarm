@@ -4,9 +4,12 @@
 A read+drive front-end for one worker room (e.g. #idea_situation: swanson + autoneblo). It is the
 web equivalent of the FIREY anvil, minus the terminal: it serves the room's canonical transcript
 (clean, markdown-rendered, auto-following) AND lets the operator dispatch a task into the seated
-bots' live desk sessions from the browser. Same engine as pds-nexus-irc — it reuses pds-anvil's
-firey brain (dispatch = inject-into-live-session + capture; the persistent thread store) — but the
-transport is HTTP instead of IRC, so there is no bus, no client, no chunking.
+bots from the browser. It reuses pds-anvil's persistent thread store + firey routing, but the
+transport is HTTP (no bus, no client, no chunking) and each seat's turn is delivered by
+`claude --continue --print` run as the seat's unix user IN ITS PROJECT DESK. That RESUMES the desk's
+continuous session — the mind that holds the deliberation, so "remember the other day?" still lands
+— and appends the turn to it, while sidestepping the remote-control resume crash that kills a
+cleanly-ended detached session (the known resume-marker bug). stdout is the reply.
 
 Why this is safe to run as a standing root daemon, unlike the sysadmin anvil: this is a WORKER
 room. The seats are corpus-facing research bots capped by their OWN settings.json (research tools +
@@ -31,6 +34,7 @@ Env: PDS_CONSOLE_THREAD (default idea_situation), PDS_CONSOLE_PROJECT (default =
 """
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -53,6 +57,7 @@ MEMBERS = [m.strip() for m in os.environ.get("PDS_CONSOLE_MEMBERS", "swanson,aut
 BIND = [h.strip() for h in os.environ.get("PDS_CONSOLE_BIND", "127.0.0.1").split(",") if h.strip()]
 PORT = int(os.environ.get("PDS_CONSOLE_PORT", "8791"))
 TURN_TIMEOUT = int(os.environ.get("PDS_CONSOLE_TIMEOUT", str(anvil.FIREY_TIMEOUT)))
+CLAUDE_BIN = os.environ.get("PDS_CONSOLE_CLAUDE", "/usr/local/bin/claude")
 WEB_ROOT = os.path.join(os.path.dirname(HERE), "share", "web")
 
 _STATIC = {
@@ -60,9 +65,6 @@ _STATIC = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/marked.min.js": ("marked.min.js", "application/javascript; charset=utf-8"),
 }
-_LIVE_TTL = 4.0   # seconds to cache a per-seat live probe (each is a sudo tmux call)
-
-
 def route(text, members):
     """Pure: resolve an operator line into (targets, task). Empty text -> ([], ''). A task with NO
     @mention routes to the WHOLE room — the console default (the terminal firey reminds you instead,
@@ -75,6 +77,23 @@ def route(text, members):
     if task and not targets:
         targets = list(members)
     return targets, task
+
+
+def brain_of(bot):
+    """The bot's brain dir (its HOME for claude — keys BOTH the resumable session and the login
+    creds), from bots.tsv col5; fall back to brains/<bot>. We set HOME explicitly rather than trust
+    sudo's default passwd home, which can drift after a cross-machine move (`pds bot move` doesn't
+    always `usermod -d`), pointing at an archived path with no creds — the autoneblo case."""
+    reg = os.path.join(anvil.SWARM_ROOT, "state", "bots.tsv")
+    try:
+        for ln in open(reg):
+            p = ln.rstrip("\n").split("\t")
+            if p and p[0] == bot and len(p) > 4 and p[4].strip():
+                h = p[4].strip()
+                return h if h.startswith("/") else os.path.join(anvil.SWARM_ROOT, h)
+    except OSError:
+        pass
+    return os.path.join(anvil.SWARM_ROOT, "brains", bot)
 
 
 def display_name(bot):
@@ -109,16 +128,41 @@ class Room:
         self.pending = {b: False for b in MEMBERS}
         self.busy = {b: False for b in MEMBERS}
         self.display = {b: display_name(b) for b in MEMBERS}
-        self._live = {b: (False, 0.0) for b in MEMBERS}   # (value, checked_at) cache
         self.stop = threading.Event()
         anvil.thread_append(THREAD, "== console opened — seats: %s ==" % ", ".join(MEMBERS))
         for b in MEMBERS:
             threading.Thread(target=self.worker, args=(b,), daemon=True).start()
 
-    def target(self, bot):
-        """Worker-tier dispatch goes to the project DESK instance <bot>@<project> (the mind that
-        holds this deliberation), not the bot's base session."""
-        return (bot + "@" + PROJECT) if PROJECT else bot
+    def _desk(self, bot):
+        """The seat's project desk — its cwd, which keys its continuous session and holds its
+        .mcp.json (research tools). <project_tree>/.bots/<bot>."""
+        return os.path.join(anvil.SWARM_ROOT, "projects", PROJECT or THREAD, ".bots", bot)
+
+    def _run_print(self, bot, prompt):
+        """Deliver one turn: `claude --continue --print` as the seat's unix user, in its desk. The
+        prompt is passed positionally ($2) so thread text can't break out of the shell; stdout is
+        the reply. The seat's OWN settings.json is the leash (research + notes, no shell) — this
+        adds no power. --continue resumes the desk's growing session (continuity); --strict-mcp-config
+        + the desk .mcp.json wires its tools."""
+        desk = self._desk(bot)
+        brain = brain_of(bot)
+        argv = ["sudo", "-n", "-u", bot,
+                "env", "HOME=" + brain, "CLAUDE_CONFIG_DIR=" + os.path.join(brain, ".claude"),
+                "bash", "-c",
+                'cd "$1" && exec %s --continue --print --strict-mcp-config '
+                '--mcp-config .mcp.json --permission-mode acceptEdits "$2"' % CLAUDE_BIN,
+                "_", desk, prompt]
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=TURN_TIMEOUT)
+            out = (r.stdout or "").strip()
+            if out:
+                return out
+            tail = (r.stderr or "").strip().splitlines()
+            return "(%s returned nothing%s)" % (self.display[bot], (" — " + tail[-1]) if tail else "")
+        except subprocess.TimeoutExpired:
+            return "(%s is still working after %ds — its turn was cut off; try again)" % (self.display[bot], TURN_TIMEOUT)
+        except Exception as e:
+            return "(console: %s failed: %s)" % (bot, e)
 
     def _prompt(self, bot, delta):
         """Thin worker-turn prompt (the nexus stays thin — the seat knows its role from its persona
@@ -144,7 +188,7 @@ class Room:
                 continue
             self.busy[bot] = True
             try:
-                reply = anvil.dispatch(self.target(bot), self._prompt(bot, delta), timeout=TURN_TIMEOUT)
+                reply = self._run_print(bot, self._prompt(bot, delta))
                 content, _nxt, _done = convo.parse_turn(reply, MEMBERS)
             except Exception as e:               # never let one turn kill the worker
                 content = "(console: %s failed: %s)" % (bot, e)
@@ -168,25 +212,16 @@ class Room:
                 self.pending[t] = True
         return targets, None
 
-    def _is_live(self, bot):
-        val, at = self._live.get(bot, (False, 0.0))
-        if time.time() - at < _LIVE_TTL:
-            return val
-        try:
-            val = anvil.live(self.target(bot))
-        except Exception:
-            val = False
-        self._live[bot] = (val, time.time())
-        return val
-
     def state(self):
         with self.lock:
             busy = dict(self.busy)
             tagged = dict(self.pending)
+        # No persistent session to probe: a seat is "ready" if its desk is set up (it resumes on
+        # demand via --print). 'busy' = mid-turn; 'tagged' = queued.
         return {
             "thread": THREAD, "channel": CHANNEL,
             "members": [{"name": b, "display": self.display[b],
-                         "live": self._is_live(b), "busy": busy.get(b, False),
+                         "live": os.path.isdir(self._desk(b)), "busy": busy.get(b, False),
                          "tagged": tagged.get(b, False)} for b in MEMBERS],
         }
 
