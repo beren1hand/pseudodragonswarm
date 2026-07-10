@@ -1,0 +1,27 @@
+[Unit]
+Description=pseudodragon nexus — WEB console for #idea_situation (swanson + autoneblo: read + drive, tailnet-only)
+Documentation=man:pds-nexus-console
+# The desk sessions live on this host; bind the tailnet interface only, so tailscaled must be up.
+After=network-online.target tailscaled.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Root for the inject slice (sudo -u <bot> tmux), like the rest of the Nexus family. Confers NO
+# power on the seats: this is a WORKER room — swanson/autoneblo are capped by their OWN
+# settings.json (research tools + markdown notes, no shell/code), so dispatch can't elevate them.
+# The real containment is the network bind: PDS_CONSOLE_BIND is loopback + the tailnet IP only,
+# NEVER 0.0.0.0 — reachability == tailnet membership. Bind fails closed (systemd retries) if the
+# tailnet IP isn't up yet at boot.
+User=root
+Group=pseudodragonswarm
+# Room roster / project / bind list / port live in the env file (host-specific: it carries the
+# tailnet IP, which differs per machine).
+EnvironmentFile=-/etc/pseudodragonswarm/nexus-console-idea_situation.env
+ExecStart=/opt/pseudodragonswarm/libexec/pds-nexus-console
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

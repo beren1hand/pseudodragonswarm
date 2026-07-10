@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""pds-nexus-console <thread> — a web console for a WORKER deliberation room.
+
+A read+drive front-end for one worker room (e.g. #idea_situation: swanson + autoneblo). It is the
+web equivalent of the FIREY anvil, minus the terminal: it serves the room's canonical transcript
+(clean, markdown-rendered, auto-following) AND lets the operator dispatch a task into the seated
+bots' live desk sessions from the browser. Same engine as pds-nexus-irc — it reuses pds-anvil's
+firey brain (dispatch = inject-into-live-session + capture; the persistent thread store) — but the
+transport is HTTP instead of IRC, so there is no bus, no client, no chunking.
+
+Why this is safe to run as a standing root daemon, unlike the sysadmin anvil: this is a WORKER
+room. The seats are corpus-facing research bots capped by their OWN settings.json (research tools +
+markdown notes, NO shell/code). Dispatch cannot elevate a bot past its session's allow-list, so the
+root the daemon needs (to `sudo -u <bot> tmux` the inject slice) confers no power on the seats. The
+network boundary is the second wall: bind ONLY to loopback + the tailnet (never 0.0.0.0), so
+reachability == tailnet membership. It NEVER writes anything but the thread log it is already the
+author of.
+
+Routes:
+  GET  /                       the console shell
+  GET  /console.js /style.css /marked.min.js   static assets (share/web/)
+  GET  /api/messages?since=N   {total, messages:[{i,kind,speaker,text}]}  (this room's thread)
+  GET  /api/state              {thread, channel, members:[{name,display,live,busy,tagged}]}
+  POST /api/dispatch  {text}   fire a firey turn into the tagged seats; returns {ok, targets, task}
+
+Env: PDS_CONSOLE_THREAD (default idea_situation), PDS_CONSOLE_PROJECT (default =thread; the desk
+     instance <bot>@<project> to dispatch into), PDS_CONSOLE_MEMBERS (default swanson,autoneblo),
+     PDS_CONSOLE_CHANNEL (default #<thread>; the label the seats see), PDS_CONSOLE_BIND (comma list,
+     default 127.0.0.1), PDS_CONSOLE_PORT (default 8791), PDS_CONSOLE_TIMEOUT (per-turn seconds).
+     Runs as root. stdlib only + pds-anvil / pds-nexus-web (imported as modules).
+"""
+import json
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingMixIn, TCPServer
+from urllib.parse import urlparse, parse_qs
+from importlib.machinery import SourceFileLoader
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+# Reuse the firey brain (dispatch + thread store) and the read-only reader — the same
+# SourceFileLoader trick pds-nexus-irc uses for the hyphenated libexec filenames.
+anvil = SourceFileLoader("pds_anvil", os.path.join(HERE, "pds-anvil")).load_module()
+web = SourceFileLoader("pds_nexus_web", os.path.join(HERE, "pds-nexus-web")).load_module()
+convo = anvil.convo
+
+THREAD = os.environ.get("PDS_CONSOLE_THREAD", "idea_situation").strip()
+CHANNEL = os.environ.get("PDS_CONSOLE_CHANNEL", "#" + THREAD).strip()
+PROJECT = os.environ.get("PDS_CONSOLE_PROJECT", THREAD).strip()
+MEMBERS = [m.strip() for m in os.environ.get("PDS_CONSOLE_MEMBERS", "swanson,autoneblo").split(",") if m.strip()]
+BIND = [h.strip() for h in os.environ.get("PDS_CONSOLE_BIND", "127.0.0.1").split(",") if h.strip()]
+PORT = int(os.environ.get("PDS_CONSOLE_PORT", "8791"))
+TURN_TIMEOUT = int(os.environ.get("PDS_CONSOLE_TIMEOUT", str(anvil.FIREY_TIMEOUT)))
+WEB_ROOT = os.path.join(os.path.dirname(HERE), "share", "web")
+
+_STATIC = {
+    "/console.js": ("console.js", "application/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/marked.min.js": ("marked.min.js", "application/javascript; charset=utf-8"),
+}
+_LIVE_TTL = 4.0   # seconds to cache a per-seat live probe (each is a sudo tmux call)
+
+
+def route(text, members):
+    """Pure: resolve an operator line into (targets, task). Empty text -> ([], ''). A task with NO
+    @mention routes to the WHOLE room — the console default (the terminal firey reminds you instead,
+    but a 2-seat web room wants 'say it to everyone' to just work). Kept pure so it's unit-testable
+    without a live Room / any sudo."""
+    text = (text or "").strip()
+    if not text:
+        return [], ""
+    targets, task = anvil.firey_route(text, members)
+    if task and not targets:
+        targets = list(members)
+    return targets, task
+
+
+def display_name(bot):
+    """A pretty label for a seat. Prefer state/personas.tsv's display col; else Capitalize."""
+    reg = os.path.join(anvil.SWARM_ROOT, "state", "personas.tsv")
+    try:
+        for ln in open(reg):
+            if ln.startswith("#"):
+                continue
+            p = ln.rstrip("\n").split("\t")
+            if p and p[0].strip() == bot and len(p) > 4 and p[4].strip():
+                return p[4].strip()
+    except OSError:
+        pass
+    return bot[:1].upper() + bot[1:]
+
+
+class Room:
+    """The live deliberation room: one persistent thread, one worker thread per seat.
+
+    Mirrors pds-anvil.run_firey without the TTY. A seat is served the WHOLE unread thread when it is
+    tagged AND free; it answers, its reply is appended to the canonical log; the browser sees it on
+    the next poll. Bots run PARALLEL across seats, SERIAL within (a busy seat's new tags collapse
+    into one catch-up serve). The operator is the sole dispatcher — seats never task each other."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        persisted, reads = anvil.thread_load(THREAD)
+        self.transcript = list(persisted)
+        # a returning seat resumes its read-pointer; a seat new to the thread joins from now.
+        self.seen = {b: reads.get(b, len(self.transcript)) for b in MEMBERS}
+        self.pending = {b: False for b in MEMBERS}
+        self.busy = {b: False for b in MEMBERS}
+        self.display = {b: display_name(b) for b in MEMBERS}
+        self._live = {b: (False, 0.0) for b in MEMBERS}   # (value, checked_at) cache
+        self.stop = threading.Event()
+        anvil.thread_append(THREAD, "== console opened — seats: %s ==" % ", ".join(MEMBERS))
+        for b in MEMBERS:
+            threading.Thread(target=self.worker, args=(b,), daemon=True).start()
+
+    def target(self, bot):
+        """Worker-tier dispatch goes to the project DESK instance <bot>@<project> (the mind that
+        holds this deliberation), not the bot's base session."""
+        return (bot + "@" + PROJECT) if PROJECT else bot
+
+    def _prompt(self, bot, delta):
+        """Thin worker-turn prompt (the nexus stays thin — the seat knows its role from its persona
+        and its own resumed thread; its settings.json is the real leash). Just: whose turn, what's
+        new, and the {OVER} terminator the desk must parse."""
+        body = "\n".join(delta) if delta else "(Steve addressed you; go ahead.)"
+        return ("[%s — your turn in %s (a parallel work room; Steve dispatches). New since you last "
+                "spoke:]\n%s\n[do your part with your tools + notes, then end with {OVER} "
+                "({OVER_AND_OUT} when fully done).]" % (bot, CHANNEL, body))
+
+    def worker(self, bot):
+        while not self.stop.is_set():
+            with self.lock:
+                go = self.pending.get(bot, False)
+                if go:
+                    self.pending[bot] = False
+                    delta, self.seen[bot] = anvil.catchup(self.transcript, self.seen.get(bot, 0), bot)
+                    anvil.thread_save_reads(THREAD, self.seen)
+            if not go:
+                time.sleep(0.3)
+                continue
+            if not delta:                        # nothing new since it last spoke -> skip
+                continue
+            self.busy[bot] = True
+            try:
+                reply = anvil.dispatch(self.target(bot), self._prompt(bot, delta), timeout=TURN_TIMEOUT)
+                content, _nxt, _done = convo.parse_turn(reply, MEMBERS)
+            except Exception as e:               # never let one turn kill the worker
+                content = "(console: %s failed: %s)" % (bot, e)
+            with self.lock:
+                line = bot + ": " + content
+                self.transcript.append(line)
+                anvil.thread_append(THREAD, line)
+            self.busy[bot] = False
+
+    def dispatch(self, text):
+        """Operator turn. Route the line (explicit @mentions, or the whole room if none), append it
+        to the log, tag the targets. Returns (targets, error)."""
+        targets, task = route(text, MEMBERS)
+        if not task:
+            return None, "no task"
+        line = "Steve -> %s: %s" % (", ".join("@" + t for t in targets), task)
+        with self.lock:
+            self.transcript.append(line)
+            anvil.thread_append(THREAD, line)
+            for t in targets:
+                self.pending[t] = True
+        return targets, None
+
+    def _is_live(self, bot):
+        val, at = self._live.get(bot, (False, 0.0))
+        if time.time() - at < _LIVE_TTL:
+            return val
+        try:
+            val = anvil.live(self.target(bot))
+        except Exception:
+            val = False
+        self._live[bot] = (val, time.time())
+        return val
+
+    def state(self):
+        with self.lock:
+            busy = dict(self.busy)
+            tagged = dict(self.pending)
+        return {
+            "thread": THREAD, "channel": CHANNEL,
+            "members": [{"name": b, "display": self.display[b],
+                         "live": self._is_live(b), "busy": busy.get(b, False),
+                         "tagged": tagged.get(b, False)} for b in MEMBERS],
+        }
+
+
+ROOM = None   # set in main()
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "pds-nexus-console"
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, obj, code=200):
+        self._send(code, json.dumps(obj), "application/json; charset=utf-8")
+
+    def _static(self, fname, ctype):
+        path = os.path.join(WEB_ROOT, fname)
+        if os.path.realpath(path).startswith(os.path.realpath(WEB_ROOT)) and os.path.isfile(path):
+            with open(path, "rb") as f:
+                self._send(200, f.read(), ctype)
+        else:
+            self._send(404, "not found", "text/plain")
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        p = u.path
+        try:
+            if p == "/":
+                self._static("console.html", "text/html; charset=utf-8")
+            elif p in _STATIC:
+                self._static(*_STATIC[p])
+            elif p == "/api/messages":
+                q = parse_qs(u.query)
+                since = (q.get("since") or ["0"])[0]
+                since = int(since) if since.isdigit() else 0
+                self._json(web.read_messages(THREAD, since))
+            elif p == "/api/state":
+                self._json(ROOM.state())
+            else:
+                self._send(404, "not found", "text/plain")
+        except BrokenPipeError:
+            pass
+        except Exception as e:
+            self._send(500, "error: %s" % e, "text/plain")
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        if u.path != "/api/dispatch":
+            self._send(404, "not found", "text/plain")
+            return
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(n) if n else b""
+            data = json.loads(body or b"{}")
+            targets, err = ROOM.dispatch(data.get("text", ""))
+            if err:
+                self._json({"ok": False, "error": err}, code=400)
+            else:
+                self._json({"ok": True, "targets": targets})
+        except BrokenPipeError:
+            pass
+        except Exception as e:
+            self._json({"ok": False, "error": str(e)}, code=500)
+
+
+class Server(ThreadingMixIn, TCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def main():
+    global ROOM
+    if len(sys.argv) > 1 and sys.argv[1] not in ("--", ""):
+        # positional thread override, so `pds-nexus-console idea_situation` reads naturally
+        globals()["THREAD"] = sys.argv[1].strip()
+    os.umask(0o002)   # thread-log lines stay group-writable (the comms convention)
+    ROOM = Room()
+    servers = []
+    for host in BIND:
+        try:
+            srv = Server((host, PORT), Handler)
+        except OSError as e:
+            # A tailnet bind can lose the race with tailscaled at boot; fail the whole service so
+            # systemd (Restart=always, After=tailscaled) retries — never silently drop a listener.
+            sys.stderr.write("pds-nexus-console: cannot bind %s:%d — %s\n" % (host, PORT, e))
+            sys.exit(1)
+        servers.append(srv)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+    print("pds-nexus-console: %s on %s  (seats: %s -> %s)" % (
+        THREAD, ", ".join("%s:%d" % (h, PORT) for h in BIND), ", ".join(MEMBERS),
+        PROJECT or "base"), flush=True)
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
