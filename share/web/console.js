@@ -1,13 +1,14 @@
 "use strict";
 // pds-nexus-console — read + drive one worker deliberation room. Polls the canonical thread log and
-// renders it (shared with the reader), shows seat status, lists the project's documents as links,
-// and dispatches an ORDERED round-robin (drag the lineup, pick the lap count) into the seats.
+// renders it (shared with the reader), shows seat status, lists the project's documents in a
+// collapsible right sidebar, and dispatches an ORDERED round-robin (drag the lineup, tick who's in,
+// pick the lap count) into the seats.
 
 const $ = (s) => document.querySelector(s);
 const logEl = $("#log"), followEl = $("#follow"), statusEl = $("#status");
 const seatsEl = $("#seats"), pillsEl = $("#pills"), toastEl = $("#toast");
 const taskEl = $("#task"), sendEl = $("#send"), roundsEl = $("#rounds"), roundWord = $("#roundword");
-const docsBtn = $("#docsBtn"), docsPanel = $("#docsPanel"), docsCount = $("#docsCount");
+const docsSidebar = $("#docsSidebar"), docsTab = $("#docsTab"), docsList = $("#docsList"), docsCount = $("#docsCount");
 
 marked.setOptions({ breaks: true, gfm: true, headerIds: false, mangle: false });
 
@@ -83,19 +84,25 @@ function renderSeats() {
   }
 }
 
-// ---- the round-robin lineup: drag to reorder, click to sit out ----
-let dragFrom = null, didDrag = false;
+// ---- the round-robin lineup: number + checkbox + name; drag to reorder ----
+let dragFrom = null;
 function renderPills() {
   pillsEl.innerHTML = "";
+  const on = lineup.filter((x) => x.on);
   lineup.forEach((p, i) => {
     const el = document.createElement("span");
-    el.className = "pill" + (p.on ? "" : " off");
+    el.className = "pill" + (p.on ? " on" : " off");
     el.draggable = true;
-    const on = lineup.filter((x) => x.on);
     const ord = p.on ? (on.indexOf(p) + 1) : "";
-    el.innerHTML = `<span class="grip">⠿</span>${escapeHtml(p.display)}` + (p.on && on.length > 1 ? ` <span class="ord">${ord}</span>` : "");
-    el.addEventListener("click", () => { if (didDrag) { didDrag = false; return; } p.on = !p.on; renderPills(); });
-    el.addEventListener("dragstart", (e) => { dragFrom = i; didDrag = true; el.classList.add("drag"); e.dataTransfer.effectAllowed = "move"; });
+    const cb = document.createElement("input");
+    cb.type = "checkbox"; cb.className = "tog"; cb.checked = p.on; cb.title = "include in the round";
+    cb.addEventListener("click", (e) => e.stopPropagation());
+    cb.addEventListener("change", () => { p.on = cb.checked; renderPills(); });
+    const grip = document.createElement("span"); grip.className = "grip"; grip.textContent = "⠿";
+    const num = document.createElement("span"); num.className = "ord"; num.textContent = ord;
+    const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = p.display;
+    el.append(grip, num, cb, nm);              // number sits with the drag handle, in FRONT of the name
+    el.addEventListener("dragstart", (e) => { dragFrom = i; el.classList.add("drag"); e.dataTransfer.effectAllowed = "move"; });
     el.addEventListener("dragend", () => el.classList.remove("drag"));
     el.addEventListener("dragover", (e) => e.preventDefault());
     el.addEventListener("drop", (e) => {
@@ -124,33 +131,36 @@ async function pollState() {
   } catch (e) { /* keep last-known */ }
 }
 
-// ---- documents ----
-function fmtAge(ts) {
+// ---- documents sidebar ----
+docsTab.addEventListener("click", () => docsSidebar.classList.toggle("collapsed"));
+function recency(ts) {
   const s = Math.max(0, Math.floor(Date.now() / 1000 - ts));
-  if (s < 90) return "just now";
-  if (s < 3600) return Math.floor(s / 60) + "m ago";
-  if (s < 86400) return Math.floor(s / 3600) + "h ago";
-  return Math.floor(s / 86400) + "d ago";
+  const abs = new Date(ts * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  if (s < 3600)   return { c: "#9ece6a", age: s < 90 ? "just now" : Math.floor(s / 60) + "m ago", abs };   // green  <1h
+  if (s < 86400)  return { c: "#e0af68", age: Math.floor(s / 3600) + "h ago", abs };                       // amber  <1d
+  if (s < 604800) return { c: "#7aa2f7", age: Math.floor(s / 86400) + "d ago", abs };                      // blue   <1wk
+  return { c: "#8a91a0", age: Math.floor(s / 86400) + "d ago", abs };                                       // grey   older
 }
 async function pollDocs() {
   try {
-    const docs = await (await fetch("/api/docs", { cache: "no-store" })).json();
-    docsCount.textContent = `docs (${docs.length})`;
-    docsPanel.innerHTML = "";
-    if (!docs.length) { docsPanel.innerHTML = '<div class="empty">no documents yet</div>'; return; }
+    const docs = await (await fetch("/api/docs", { cache: "no-store" })).json();  // server sorts newest-first
+    docsCount.textContent = docs.length + " · newest first";
+    docsList.innerHTML = "";
+    if (!docs.length) { docsList.innerHTML = '<div class="docsempty">no documents yet</div>'; return; }
     for (const d of docs) {
+      const r = recency(d.mtime);
       const a = document.createElement("a");
-      a.className = "doc"; a.href = "/doc?path=" + encodeURIComponent(d.path); a.target = "_blank"; a.rel = "noopener";
-      a.innerHTML = `<span class="nm">${escapeHtml(d.name)}</span>` +
-        `<span class="meta"> — ${escapeHtml(d.dir)}/ · ${(d.size/1024).toFixed(1)}kb · ${fmtAge(d.mtime)}</span>`;
-      docsPanel.appendChild(a);
+      a.className = "docitem"; a.href = "/doc?path=" + encodeURIComponent(d.path);
+      a.target = "_blank"; a.rel = "noopener"; a.style.borderLeftColor = r.c;
+      a.innerHTML =
+        `<div class="nm">${escapeHtml(d.name)}</div>` +
+        `<div class="meta"><span class="age" style="color:${r.c}">${r.age}</span>` +
+        `<span class="where">${escapeHtml(r.abs)}</span>` +
+        `<span class="sz">${escapeHtml(d.dir)}/ · ${(d.size / 1024).toFixed(1)}kb</span></div>`;
+      docsList.appendChild(a);
     }
   } catch (e) { /* leave last-known */ }
 }
-docsBtn.addEventListener("click", () => docsPanel.classList.toggle("open"));
-document.addEventListener("click", (e) => {
-  if (!docsPanel.contains(e.target) && e.target !== docsBtn && !docsBtn.contains(e.target)) docsPanel.classList.remove("open");
-});
 
 // ---- rounds dropdown ----
 for (let n = 1; n <= 6; n++) {
@@ -164,7 +174,7 @@ async function send() {
   const task = taskEl.value.trim();
   if (!task || sending || running) return;
   const order = lineup.filter((p) => p.on).map((p) => p.name);
-  if (!order.length) { toastEl.textContent = "pick at least one seat"; return; }
+  if (!order.length) { toastEl.textContent = "tick at least one seat"; return; }
   const rounds = parseInt(roundsEl.value, 10) || 1;
   sending = true; sendEl.disabled = true; toastEl.textContent = "";
   try {
