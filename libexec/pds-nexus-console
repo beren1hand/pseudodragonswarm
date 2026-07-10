@@ -243,13 +243,15 @@ class Room:
                 "with your tools + notes, build on what the others said, then end with {OVER} to yield "
                 "({OVER_AND_OUT} to bow out of the remaining rounds).]" % (bot, where, body))
 
-    def _turn(self, bot, rnd, total):
+    def _turn(self, bot, rnd, total, turn_i, turn_n):
         """Run one seat's turn: serve its unread delta, deliver it, append the reply. Returns `done`
-        (the seat emitted {OVER_AND_OUT} — it leaves the remaining rounds)."""
+        (the seat emitted {OVER_AND_OUT} — it leaves the remaining rounds). rnd/total = round; turn_i/
+        turn_n = this seat's position in the round (for the status bar)."""
         with self.lock:
             delta, self.seen[bot] = anvil.catchup(self.transcript, self.seen.get(bot, 0), bot)
             anvil.thread_save_reads(THREAD, self.seen)
-            self.active = {"bot": bot, "started": time.time()}
+            self.active = {"bot": bot, "started": time.time(),
+                           "round": rnd, "rounds": total, "turn": turn_i, "turns": turn_n}
         self.busy[bot] = True
         try:
             reply = self._run_print(bot, self._prompt(bot, delta, rnd, total))
@@ -271,10 +273,11 @@ class Room:
         try:
             active = list(lineup)
             for r in range(1, rounds + 1):
-                for bot in list(active):
+                seats = list(active)                 # this round's line-up, fixed as it runs
+                for i, bot in enumerate(seats, 1):
                     if self.stop.is_set():
                         return
-                    if self._turn(bot, r, rounds) and bot in active:
+                    if self._turn(bot, r, rounds, i, len(seats)) and bot in active:
                         active.remove(bot)
                 if not active:
                     break
@@ -318,7 +321,9 @@ class Room:
             hb = self._heartbeat_age(b)
             act = {"bot": b, "display": self.display.get(b, b),
                    "elapsed": int(max(0, time.time() - active["started"])),
-                   "heartbeat": (int(hb) if hb is not None else None)}
+                   "heartbeat": (int(hb) if hb is not None else None),
+                   "round": active.get("round"), "rounds": active.get("rounds"),
+                   "turn": active.get("turn"), "turns": active.get("turns")}
         return {
             "thread": THREAD, "channel": CHANNEL, "running": running, "active": act,
             "members": [{"name": b, "display": self.display[b],

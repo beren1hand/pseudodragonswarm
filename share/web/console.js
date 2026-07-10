@@ -97,7 +97,10 @@ async function pollMessages() {
       nextIndex = data.total;
       if (follow) logEl.scrollTop = logEl.scrollHeight;
     }
-    statusEl.textContent = (running ? "● Round running · " : "") + `${data.total} messages`;
+    let head = "";
+    if (running && active && active.rounds) head = `● Round ${active.round}/${active.rounds} · Turn ${active.turn}/${active.turns} · `;
+    else if (running) head = "● Round running · ";
+    statusEl.textContent = head + `${data.total} messages`;
     statusEl.style.color = running ? "#e0af68" : "";
   } catch (e) {
     statusEl.textContent = "Disconnected — retrying"; statusEl.style.color = "#f7768e";
@@ -174,6 +177,7 @@ function syncActive(a) {
   if (!a || !a.bot) { active = null; return; }
   active = {
     display: a.display || a.bot,
+    round: a.round, rounds: a.rounds, turn: a.turn, turns: a.turns,
     elapsedBase: Date.now() - (a.elapsed || 0) * 1000,
     hbBase: (a.heartbeat == null) ? null : Date.now() - a.heartbeat * 1000,
   };
