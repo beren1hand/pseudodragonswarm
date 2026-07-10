@@ -42,8 +42,8 @@ function copyText(text) {
   });
 }
 function flashCopied(btn) {
-  btn.textContent = "copied ✓"; btn.classList.add("done");
-  setTimeout(() => { btn.textContent = "copy"; btn.classList.remove("done"); }, 1300);
+  btn.textContent = "Copied ✓"; btn.classList.add("done");
+  setTimeout(() => { btn.textContent = "Copy"; btn.classList.remove("done"); }, 1300);
 }
 function renderMarkdown(text) {
   const rebuilt = text.replace(/ {2,}/g, "\n");            // the log flattens newlines to space-runs
@@ -72,11 +72,11 @@ function renderMsg(m) {
   linkifyDocs(body);
   const tools = document.createElement("div"); tools.className = "msgtools";
   const copyBtn = document.createElement("button"); copyBtn.type = "button"; copyBtn.className = "copybtn";
-  copyBtn.textContent = "copy"; copyBtn.title = "copy this message to the clipboard";
+  copyBtn.textContent = "Copy"; copyBtn.title = "Copy this message to the clipboard";
   const raw = m.text.replace(/ {2,}/g, "\n");        // the un-flattened markdown the bot wrote
   copyBtn.addEventListener("click", () => {
     copyText(raw).then(() => flashCopied(copyBtn))
-      .catch(() => { copyBtn.textContent = "copy failed"; setTimeout(() => (copyBtn.textContent = "copy"), 1500); });
+      .catch(() => { copyBtn.textContent = "Copy failed"; setTimeout(() => (copyBtn.textContent = "Copy"), 1500); });
   });
   tools.appendChild(copyBtn);
   wrap.append(who, body, tools); return wrap;
@@ -97,10 +97,10 @@ async function pollMessages() {
       nextIndex = data.total;
       if (follow) logEl.scrollTop = logEl.scrollHeight;
     }
-    statusEl.textContent = (running ? "● round running · " : "") + `${data.total} messages`;
+    statusEl.textContent = (running ? "● Round running · " : "") + `${data.total} messages`;
     statusEl.style.color = running ? "#e0af68" : "";
   } catch (e) {
-    statusEl.textContent = "disconnected — retrying"; statusEl.style.color = "#f7768e";
+    statusEl.textContent = "Disconnected — retrying"; statusEl.style.color = "#f7768e";
   } finally {
     polling = false;
   }
@@ -112,7 +112,7 @@ function renderSeats() {
   for (const m of members) {
     const s = document.createElement("span");
     s.className = "seat" + (m.live ? " live" : "") + (m.busy ? " busy" : "");
-    s.title = m.busy ? "taking its turn…" : m.live ? "ready" : "asleep (resumes on dispatch)";
+    s.title = m.busy ? "Taking its turn…" : m.live ? "Ready" : "Asleep (resumes on dispatch)";
     const dot = document.createElement("span"); dot.className = "dot";
     s.append(dot, document.createTextNode(m.display + (m.busy ? " · turn" : "")));
     seatsEl.appendChild(s);
@@ -186,7 +186,7 @@ function tickProcessing() {   // called every 1s so the timer counts smoothly be
   if (active.hbBase != null) {
     const s = Math.max(0, Math.floor((Date.now() - active.hbBase) / 1000));
     const c = s < 25 ? "#9ece6a" : s < 75 ? "#e0af68" : "#f7768e";        // fresh · slowing · maybe stuck
-    const word = s < 25 ? "confirmed" : s < 75 ? "quiet" : "no change";
+    const word = s < 25 ? "Confirmed" : s < 75 ? "Quiet" : "No change";
     hb = ` · <span class="hbeat" style="color:${c}">${word} ${s}s ago</span>`;
   }
   procEl.innerHTML = `<span class="dot"></span><b>${escapeHtml(active.display)}</b> — Processing for ${fmtDur(el)}${hb}`;
@@ -199,7 +199,7 @@ function linkifyDocs(body) {
     const t = c.textContent.trim();
     if (MDREF.test(t) && !c.classList.contains("docref")) {
       c.classList.add("docref");
-      c.title = "show in Documents";
+      c.title = "Show in Documents";
       c.addEventListener("click", (e) => { e.preventDefault(); openDocRef(t); });
     }
   });
@@ -235,7 +235,7 @@ async function pollDocs() {
     const docs = await (await fetch("/api/docs", { cache: "no-store" })).json();  // server sorts newest-first
     docsCount.textContent = docs.length + " · newest first";
     docsList.innerHTML = "";
-    if (!docs.length) { docsList.innerHTML = '<div class="docsempty">no documents yet</div>'; return; }
+    if (!docs.length) { docsList.innerHTML = '<div class="docsempty">No documents yet</div>'; return; }
     for (const d of docs) {
       const r = recency(d.mtime);
       const a = document.createElement("a");
@@ -263,7 +263,7 @@ async function send() {
   const task = taskEl.value.trim();
   if (!task || sending || running) return;
   const order = lineup.filter((p) => p.on).map((p) => p.name);
-  if (!order.length) { toastEl.textContent = "tick at least one seat"; return; }
+  if (!order.length) { toastEl.textContent = "Tick at least one seat"; return; }
   const rounds = parseInt(roundsEl.value, 10) || 1;
   sending = true; sendEl.disabled = true; toastEl.textContent = "";
   try {
@@ -278,10 +278,10 @@ async function send() {
       setTimeout(() => (toastEl.textContent = ""), 5000);
       pollMessages(); pollState();
     } else {
-      toastEl.textContent = "not sent: " + (res.error || "error");
+      toastEl.textContent = "Not sent: " + (res.error || "error");
     }
   } catch (e) {
-    toastEl.textContent = "send failed — " + e;
+    toastEl.textContent = "Send failed — " + e;
   } finally {
     sending = false; sendEl.disabled = running; taskEl.focus();
   }

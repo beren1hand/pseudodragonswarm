@@ -40,9 +40,9 @@
 </head>
 <body>
   <div class="docbar">
-    <span class="nm" id="nm">document</span>
+    <span class="nm" id="nm">Document</span>
     <span class="meta" id="meta"></span>
-    <a href="/" title="back to the console">← console</a>
+    <a href="/" title="Back to the console">← Console</a>
   </div>
   <article id="doc"></article>
   <script src="/marked.min.js"></script>
@@ -63,7 +63,7 @@
         const safe = (d.markdown || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         document.getElementById("doc").innerHTML = marked.parse(safe);
       } catch (e) {
-        document.getElementById("doc").innerHTML = '<div class="err">could not load “' + path + '”</div>';
+        document.getElementById("doc").innerHTML = '<div class="err">Could not load “' + path + '”</div>';
       }
     })();
   </script>
