@@ -166,7 +166,7 @@ async function pollDocs() {
 for (let n = 1; n <= 6; n++) {
   const o = document.createElement("option"); o.value = n; o.textContent = n; roundsEl.appendChild(o);
 }
-roundsEl.addEventListener("change", () => { roundWord.textContent = roundsEl.value === "1" ? "round" : "rounds"; });
+roundsEl.addEventListener("change", () => { roundWord.textContent = roundsEl.value === "1" ? "Round" : "Rounds"; });
 
 // ---- dispatch ----
 let sending = false;
