@@ -34,8 +34,10 @@ Env: PDS_CONSOLE_THREAD (default idea_situation), PDS_CONSOLE_PROJECT (default =
      default 127.0.0.1), PDS_CONSOLE_PORT (default 8791), PDS_CONSOLE_TIMEOUT (per-turn seconds).
      Runs as root. stdlib only + pds-anvil / pds-nexus-web (imported as modules).
 """
+import glob
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -182,6 +184,7 @@ class Room:
         self.busy = {b: False for b in MEMBERS}
         self.display = {b: display_name(b) for b in MEMBERS}
         self.running = False
+        self.active = None          # {bot, started} while a seat is mid-turn
         self.stop = threading.Event()
         anvil.thread_append(THREAD, "== console opened — seats: %s ==" % ", ".join(MEMBERS))
 
@@ -189,6 +192,21 @@ class Room:
         """The seat's project desk — its cwd, which keys its continuous session and holds its
         .mcp.json (research tools). <project_tree>/.bots/<bot>."""
         return os.path.join(anvil.SWARM_ROOT, "projects", PROJECT or THREAD, ".bots", bot)
+
+    def _session_dir(self, bot):
+        """Where claude keys this desk's session jsonl: <brain>/.claude/projects/<encoded desk cwd>.
+        The live --print turn APPENDS events to the newest jsonl here as it works (tool calls,
+        thinking), so that file's mtime is a heartbeat — if it stops advancing, the turn is stuck."""
+        return os.path.join(brain_of(bot), ".claude", "projects", re.sub(r"[/._]", "-", self._desk(bot)))
+
+    def _heartbeat_age(self, bot):
+        """Seconds since the seat's session jsonl last changed (None if not found) — the liveness
+        signal so the operator can tell 'working' from 'frozen/errored'."""
+        try:
+            js = glob.glob(os.path.join(self._session_dir(bot), "*.jsonl"))
+            return (time.time() - max(os.path.getmtime(p) for p in js)) if js else None
+        except OSError:
+            return None
 
     def _run_print(self, bot, prompt):
         """Deliver one turn: `claude --continue --print` as the seat's unix user, in its desk. The
@@ -231,6 +249,7 @@ class Room:
         with self.lock:
             delta, self.seen[bot] = anvil.catchup(self.transcript, self.seen.get(bot, 0), bot)
             anvil.thread_save_reads(THREAD, self.seen)
+            self.active = {"bot": bot, "started": time.time()}
         self.busy[bot] = True
         try:
             reply = self._run_print(bot, self._prompt(bot, delta, rnd, total))
@@ -241,6 +260,7 @@ class Room:
             line = bot + ": " + content
             self.transcript.append(line)
             anvil.thread_append(THREAD, line)
+            self.active = None
         self.busy[bot] = False
         return done
 
@@ -289,10 +309,18 @@ class Room:
         with self.lock:
             busy = dict(self.busy)
             running = self.running
-        # No persistent session to probe: a seat is "ready" if its desk is set up (it resumes on
-        # demand via --print). 'busy' = taking its turn; 'running' = a round-robin is in progress.
+            active = dict(self.active) if self.active else None
+        # 'active' = the seat mid-turn, with elapsed seconds + a heartbeat (seconds since its session
+        # jsonl last advanced) so the operator can tell working from stuck. 'busy'/'running' as before.
+        act = None
+        if active:
+            b = active["bot"]
+            hb = self._heartbeat_age(b)
+            act = {"bot": b, "display": self.display.get(b, b),
+                   "elapsed": int(max(0, time.time() - active["started"])),
+                   "heartbeat": (int(hb) if hb is not None else None)}
         return {
-            "thread": THREAD, "channel": CHANNEL, "running": running,
+            "thread": THREAD, "channel": CHANNEL, "running": running, "active": act,
             "members": [{"name": b, "display": self.display[b],
                          "live": os.path.isdir(self._desk(b)), "busy": busy.get(b, False)}
                         for b in MEMBERS],

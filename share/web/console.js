@@ -9,6 +9,7 @@ const logEl = $("#log"), followEl = $("#follow"), statusEl = $("#status");
 const seatsEl = $("#seats"), pillsEl = $("#pills"), toastEl = $("#toast");
 const taskEl = $("#task"), sendEl = $("#send"), roundsEl = $("#rounds"), roundWord = $("#roundword");
 const docsSidebar = $("#docsSidebar"), docsTab = $("#docsTab"), docsList = $("#docsList"), docsCount = $("#docsCount");
+const procEl = $("#processing");
 
 marked.setOptions({ breaks: true, gfm: true, headerIds: false, mangle: false });
 
@@ -49,10 +50,14 @@ function renderMsg(m) {
   who.innerHTML = `${escapeHtml(m.speaker)} <span class="idx">#${m.i}</span>`;
   const body = document.createElement("div"); body.className = "body";
   body.style.setProperty("--who", c); body.innerHTML = renderMarkdown(m.text);
+  linkifyDocs(body);
   wrap.append(who, body); return wrap;
 }
 
+let polling = false;
 async function pollMessages() {
+  if (polling) return;                 // a manual poll (after send) must not race the interval → dupes
+  polling = true;
   try {
     const r = await fetch(`/api/messages?since=${nextIndex}`, { cache: "no-store" });
     const data = await r.json();
@@ -68,6 +73,8 @@ async function pollMessages() {
     statusEl.style.color = running ? "#e0af68" : "";
   } catch (e) {
     statusEl.textContent = "disconnected — retrying"; statusEl.style.color = "#f7768e";
+  } finally {
+    polling = false;
   }
 }
 
@@ -121,6 +128,7 @@ async function pollState() {
     const st = await (await fetch("/api/state", { cache: "no-store" })).json();
     members = st.members || [];
     running = !!st.running;
+    syncActive(st.active);
     if (!lineupInit && members.length) {
       lineup = members.map((m) => ({ name: m.name, display: m.display, on: true }));
       lineupInit = true; renderPills();
@@ -129,6 +137,59 @@ async function pollState() {
     sendEl.disabled = running;
     sendEl.textContent = running ? "Running…" : "Send";
   } catch (e) { /* keep last-known */ }
+}
+
+// ---- live "processing" indicator for the seat mid-turn ----
+let active = null;   // {display, elapsedBase, hbBase} in Date.now() terms; re-synced each state poll
+function fmtDur(s) { const m = Math.floor(s / 60), ss = s % 60; return m + ":" + String(ss).padStart(2, "0"); }
+function syncActive(a) {
+  if (!a || !a.bot) { active = null; return; }
+  active = {
+    display: a.display || a.bot,
+    elapsedBase: Date.now() - (a.elapsed || 0) * 1000,
+    hbBase: (a.heartbeat == null) ? null : Date.now() - a.heartbeat * 1000,
+  };
+}
+function tickProcessing() {   // called every 1s so the timer counts smoothly between state polls
+  if (!active) { procEl.classList.add("hidden"); return; }
+  procEl.classList.remove("hidden");
+  const el = Math.max(0, Math.floor((Date.now() - active.elapsedBase) / 1000));
+  let hb = "";
+  if (active.hbBase != null) {
+    const s = Math.max(0, Math.floor((Date.now() - active.hbBase) / 1000));
+    const c = s < 25 ? "#9ece6a" : s < 75 ? "#e0af68" : "#f7768e";        // fresh · slowing · maybe stuck
+    const word = s < 25 ? "confirmed" : s < 75 ? "quiet" : "no change";
+    hb = ` · <span class="hbeat" style="color:${c}">${word} ${s}s ago</span>`;
+  }
+  procEl.innerHTML = `<span class="dot"></span><b>${escapeHtml(active.display)}</b> — Processing for ${fmtDur(el)}${hb}`;
+}
+
+// ---- inline file references -> reveal in the docs sidebar (don't open the file itself) ----
+const MDREF = /^[\w][\w./-]*\.md$/;
+function linkifyDocs(body) {
+  body.querySelectorAll("code").forEach((c) => {
+    const t = c.textContent.trim();
+    if (MDREF.test(t) && !c.classList.contains("docref")) {
+      c.classList.add("docref");
+      c.title = "show in Documents";
+      c.addEventListener("click", (e) => { e.preventDefault(); openDocRef(t); });
+    }
+  });
+}
+async function openDocRef(ref) {
+  docsSidebar.classList.remove("collapsed");     // reveal the sidebar
+  await pollDocs();                              // refresh so a just-created file is present
+  const base = ref.split("/").pop();
+  let match = null;
+  docsList.querySelectorAll(".docitem").forEach((it) => {
+    const p = it.dataset.path || "";
+    if (p === ref || p.endsWith("/" + ref) || p.split("/").pop() === base) match = it;
+  });
+  if (match) {
+    match.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    match.classList.remove("hl"); void match.offsetWidth; match.classList.add("hl");   // restart the flash
+    setTimeout(() => match.classList.remove("hl"), 1800);
+  }
 }
 
 // ---- documents sidebar ----
@@ -151,7 +212,7 @@ async function pollDocs() {
       const r = recency(d.mtime);
       const a = document.createElement("a");
       a.className = "docitem"; a.href = "/doc?path=" + encodeURIComponent(d.path);
-      a.target = "_blank"; a.rel = "noopener"; a.style.borderLeftColor = r.c;
+      a.target = "_blank"; a.rel = "noopener"; a.style.borderLeftColor = r.c; a.dataset.path = d.path;
       a.innerHTML =
         `<div class="nm">${escapeHtml(d.name)}</div>` +
         `<div class="meta"><span class="age" style="color:${r.c}">${r.age}</span>` +
@@ -206,5 +267,6 @@ taskEl.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey
   setInterval(pollMessages, 1500);
   setInterval(pollState, 2500);
   setInterval(pollDocs, 6000);
+  setInterval(tickProcessing, 1000);   // smooth timer + heartbeat between state polls
   taskEl.focus();
 })();
