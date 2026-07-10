@@ -101,7 +101,7 @@ function renderPills() {
     const num = document.createElement("span"); num.className = "ord"; num.textContent = ord;
     const grip = document.createElement("span"); grip.className = "grip"; grip.textContent = "::";
     const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = p.display;
-    el.append(num, grip, cb, nm);              // [1 :: ☑ name] — number, handle, checkbox, name
+    el.append(num, grip, nm, cb);              // [1 :: name ☑] — number, handle, name, checkbox (far right)
     el.addEventListener("dragstart", (e) => { dragFrom = i; el.classList.add("drag"); e.dataTransfer.effectAllowed = "move"; });
     el.addEventListener("dragend", () => el.classList.remove("drag"));
     el.addEventListener("dragover", (e) => e.preventDefault());
@@ -127,7 +127,7 @@ async function pollState() {
     }
     renderSeats();
     sendEl.disabled = running;
-    sendEl.textContent = running ? "running…" : "send";
+    sendEl.textContent = running ? "Running…" : "Send";
   } catch (e) { /* keep last-known */ }
 }
 
