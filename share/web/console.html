@@ -32,8 +32,11 @@
     /* the round-robin lineup: a physical, drag-orderable row  [⠿ 1 ☑ autoneblo] … × [n] rounds */
     .lineup { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     .lineup .lbl { color: var(--dim); font-size: 12px; }
+    /* flex container so the pills are cross-axis centered, not baseline-aligned — a hidden ordinal
+       on an 'off' pill shifts an inline-flex box's baseline, which nudged it down ~4px. */
+    #pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .pill {
-      font-size: 13px; padding: 0 11px; height: 30px; box-sizing: border-box;
+      font-size: 13px; padding: 0 11px; height: 30px; box-sizing: border-box; vertical-align: middle;
       border-radius: 8px; cursor: grab; user-select: none;
       border: 1px solid var(--line); background: var(--panel-2); color: var(--ink);
       display: inline-flex; align-items: center; gap: 7px;
