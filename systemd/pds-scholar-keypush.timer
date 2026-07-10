@@ -1,0 +1,10 @@
+[Unit]
+Description=re-push peer scholar keys on an interval (a peer's /run tmpfs is cleared on its reboot)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

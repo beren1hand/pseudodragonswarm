@@ -1,0 +1,11 @@
+[Unit]
+Description=pseudodragon — push Semantic Scholar keys to peer scholar bots (op token stays on the Lair)
+Documentation=man:pds-scholar-keypush
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# hephaestus = the SSH identity to the peers + holds the op token (like the registry-sync courier).
+User=hephaestus
+ExecStart=/opt/pseudodragonswarm/libexec/pds-scholar-keypush

@@ -1,0 +1,39 @@
+#!/bin/sh
+# pds-scholar-keypush — (Lair-side) push the Semantic Scholar key from 1Password to the tmpfs
+# keyfile of scholar-using bots on PEER hosts, over SSH. This is the cross-machine sibling of
+# pds-scholar-keydrop: the peer never holds the op vault token — the Lair resolves the secret and
+# ships only the key value over the (encrypted) SSH channel into the peer's RAM. A boot/interval
+# timer re-runs it, so the key survives a PEER reboot (the peer's /run tmpfs is cleared then).
+#
+# Targets: /etc/pseudodragonswarm/scholar-keypush.tsv, one '<ssh-dest><TAB><bot>' per line.
+# Reads a sysadmin op token exactly like pds-scholar-keydrop. NEVER prints the key. Missing
+# token / key / config -> exit 0 (bots simply run OpenAlex-only; the scholar server degrades cleanly).
+set -u
+CONF="${PDS_SCHOLAR_KEYPUSH_CONF:-/etc/pseudodragonswarm/scholar-keypush.tsv}"
+REF="${PDS_SCHOLAR_S2_REF:-op://Sysadmins/Semantic Scholar/credential}"
+
+[ -r "$CONF" ] || { echo "keypush: no config $CONF — nothing to do" >&2; exit 0; }
+
+# op service token (a sysadmin's) — same discovery as pds-scholar-keydrop; the bot never sees it.
+TOK=""
+for t in /var/lib/pseudodragonswarm/brains/sysadmins/*/.config/op/token; do
+    [ -r "$t" ] && { TOK="$t"; break; }
+done
+[ -n "$TOK" ] || { echo "keypush: no op token available; nothing pushed" >&2; exit 0; }
+
+val="$(OP_SERVICE_ACCOUNT_TOKEN="$(cat "$TOK")" op read "$REF" 2>/dev/null)" || true
+[ -n "${val:-}" ] || { echo "keypush: could not resolve $REF" >&2; exit 0; }
+
+TAB="$(printf '\t')"
+rc=0
+while IFS="$TAB" read -r dest bot _rest; do
+    case "$dest" in ''|'#'*) continue;; esac          # skip blanks + comments
+    [ -n "${bot:-}" ] || continue
+    # key value piped via stdin (never in argv/ps); dropped RAM-only, 0400, bot-owned — like keydrop.
+    if printf '%s' "$val" | ssh -o ConnectTimeout=12 -o BatchMode=yes "$dest" \
+        "sudo mkdir -p /run/pseudodragonswarm/scholar && sudo chmod 0711 /run/pseudodragonswarm/scholar && sudo tee /run/pseudodragonswarm/scholar/$bot.key >/dev/null && sudo chown $bot /run/pseudodragonswarm/scholar/$bot.key && sudo chmod 0400 /run/pseudodragonswarm/scholar/$bot.key"
+    then echo "keypush: $bot@$dest ok"
+    else echo "keypush: $bot@$dest FAILED" >&2; rc=1
+    fi
+done < "$CONF"
+exit "$rc"
