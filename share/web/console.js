@@ -26,6 +26,25 @@ function colourFor(name) {
   return PALETTE[h % PALETTE.length];
 }
 function escapeHtml(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+
+// Copy to clipboard. navigator.clipboard needs a secure context (https/localhost); the console is
+// plain http on the tailnet, so fall back to a hidden-textarea execCommand on the click gesture.
+function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  return new Promise((resolve, reject) => {
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.setAttribute("readonly", "");
+    ta.style.position = "fixed"; ta.style.top = "-1000px"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    ok ? resolve() : reject(new Error("copy blocked"));
+  });
+}
+function flashCopied(btn) {
+  btn.textContent = "copied ✓"; btn.classList.add("done");
+  setTimeout(() => { btn.textContent = "copy"; btn.classList.remove("done"); }, 1300);
+}
 function renderMarkdown(text) {
   const rebuilt = text.replace(/ {2,}/g, "\n");            // the log flattens newlines to space-runs
   return marked.parse(rebuilt.replace(/</g, "&lt;").replace(/>/g, "&gt;"));
@@ -51,7 +70,16 @@ function renderMsg(m) {
   const body = document.createElement("div"); body.className = "body";
   body.style.setProperty("--who", c); body.innerHTML = renderMarkdown(m.text);
   linkifyDocs(body);
-  wrap.append(who, body); return wrap;
+  const tools = document.createElement("div"); tools.className = "msgtools";
+  const copyBtn = document.createElement("button"); copyBtn.type = "button"; copyBtn.className = "copybtn";
+  copyBtn.textContent = "copy"; copyBtn.title = "copy this message to the clipboard";
+  const raw = m.text.replace(/ {2,}/g, "\n");        // the un-flattened markdown the bot wrote
+  copyBtn.addEventListener("click", () => {
+    copyText(raw).then(() => flashCopied(copyBtn))
+      .catch(() => { copyBtn.textContent = "copy failed"; setTimeout(() => (copyBtn.textContent = "copy"), 1500); });
+  });
+  tools.appendChild(copyBtn);
+  wrap.append(who, body, tools); return wrap;
 }
 
 let polling = false;

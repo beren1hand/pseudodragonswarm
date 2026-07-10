@@ -91,6 +91,15 @@
     .docitem.hl { animation: dochl 1.7s ease; }
     @keyframes dochl { 0%,100% { background: var(--panel-2); } 18% { background: rgba(122,162,247,.38); } }
 
+    /* per-message copy button, tucked at the bottom-right of each cell */
+    .msgtools { display: flex; justify-content: flex-end; margin-top: 5px; }
+    .copybtn {
+      background: none; border: 1px solid var(--line); color: var(--dim);
+      font-size: 11px; padding: 2px 9px; border-radius: 6px; cursor: pointer; line-height: 1.4;
+    }
+    .copybtn:hover { color: var(--ink); border-color: var(--accent); }
+    .copybtn.done { color: #9ece6a; border-color: #9ece6a; }
+
     /* documents — a collapsible right sidebar with a pull-tab */
     #docsSidebar {
       position: fixed; top: 0; right: 0; height: 100vh; width: 320px; max-width: 86vw; z-index: 30;
