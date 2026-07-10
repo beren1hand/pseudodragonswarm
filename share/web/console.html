@@ -41,7 +41,7 @@
     .pill.off { color: var(--dim); }
     .pill.off .nm { text-decoration: line-through; text-decoration-color: var(--line); }
     .pill.drag { opacity: .4; }
-    .pill .grip { opacity: .5; cursor: grab; font-size: 12px; letter-spacing: -2px; }
+    .pill .grip { opacity: .4; cursor: grab; font-weight: 700; color: var(--dim); letter-spacing: 1px; }
     .pill .ord {
       font-variant-numeric: tabular-nums; font-weight: 700; font-size: 12px;
       min-width: 1.1ch; text-align: center; color: var(--accent);
@@ -50,8 +50,13 @@
     .pill input.tog { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; }
     .pill .nm { font-weight: 600; }
     .pill.off .nm { font-weight: 400; }
-    .rounds { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; font-size: 12px; color: var(--dim); }
-    .rounds select { background: var(--panel-2); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; font-size: 12px; }
+    /* the rounds control is always active — give it a bright blue box so it reads as live */
+    .rounds {
+      display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; font-size: 12px;
+      color: var(--accent); font-weight: 600; padding: 3px 10px;
+      border: 1px solid var(--accent); border-radius: 8px; background: rgba(122,162,247,.12);
+    }
+    .rounds select { background: var(--panel-2); color: var(--ink); border: 1px solid var(--accent); border-radius: 7px; padding: 3px 8px; font-size: 12px; font-weight: 600; }
     #toast { color: var(--tag); font-size: 12px; margin-left: auto; }
 
     .input-row { display: flex; gap: 10px; align-items: flex-end; }

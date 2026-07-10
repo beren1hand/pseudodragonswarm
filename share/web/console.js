@@ -98,10 +98,10 @@ function renderPills() {
     cb.type = "checkbox"; cb.className = "tog"; cb.checked = p.on; cb.title = "include in the round";
     cb.addEventListener("click", (e) => e.stopPropagation());
     cb.addEventListener("change", () => { p.on = cb.checked; renderPills(); });
-    const grip = document.createElement("span"); grip.className = "grip"; grip.textContent = "⠿";
     const num = document.createElement("span"); num.className = "ord"; num.textContent = ord;
+    const grip = document.createElement("span"); grip.className = "grip"; grip.textContent = "::";
     const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = p.display;
-    el.append(grip, num, cb, nm);              // number sits with the drag handle, in FRONT of the name
+    el.append(num, grip, cb, nm);              // [1 :: ☑ name] — number, handle, checkbox, name
     el.addEventListener("dragstart", (e) => { dragFrom = i; el.classList.add("drag"); e.dataTransfer.effectAllowed = "move"; });
     el.addEventListener("dragend", () => el.classList.remove("drag"));
     el.addEventListener("dragover", (e) => e.preventDefault());
