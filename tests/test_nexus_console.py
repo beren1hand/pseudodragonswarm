@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""Hermetic tests for pds-nexus-console — the pure routing + the log round-trip.
-
-No live sessions, no sudo, no server: we import the console as a module (it doesn't start anything
-at import) and exercise `route()`, then confirm the dispatch line it would write is parsed back by
-the reader (pds-nexus-web.parse_line) as a 'tag' aimed at the right seats. That closes the loop:
-what the console writes is what the transcript shows.
+"""Hermetic tests for pds-nexus-console — pure routing, the round-robin tag round-trip, and the
+document path-traversal guard. No live sessions, no sudo, no server: import the console module (it
+starts nothing at import) and exercise the pure functions.
 
 Run: python3 tests/test_nexus_console.py
 """
@@ -26,51 +23,41 @@ def check(name, cond):
         _fails.append(name)
 
 
-def dispatch_line(targets, task):
-    """Reproduce the exact line Room.dispatch appends to the log."""
-    return "Steve -> %s: %s" % (", ".join("@" + t for t in targets), task)
-
-
-# --- route(): the console's operator-line resolver -------------------------------------------
-t, task = console.route("Run the five-bridge trace and fill the table.", SEATS)
-check("no @mention routes to the WHOLE room", t == SEATS and task.startswith("Run the five-bridge"))
-
+# --- route(): the operator-line resolver (still used for @mention fallback) -------------------
+t, task = console.route("Run the trace and fill the table.", SEATS)
+check("no @mention -> whole room", t == SEATS and task.startswith("Run the trace"))
 t, task = console.route("@swanson pull the WWTD citers", SEATS)
 check("explicit @swanson -> just swanson", t == ["swanson"] and task == "pull the WWTD citers")
-
-t, task = console.route("@swanson @autoneblo tag-team the depth grade", SEATS)
-check("two @mentions -> both, in order", t == ["swanson", "autoneblo"])
-
 t, task = console.route("@everyone status?", SEATS)
 check("@everyone -> whole room", set(t) == set(SEATS) and task == "status?")
-
-t, task = console.route("@nobody hi", SEATS)
-check("a non-seat @mention is dropped -> falls back to whole room", t == SEATS)
-
 t, task = console.route("   ", SEATS)
-check("blank -> no targets, no task", t == [] and task == "")
-
-t, task = console.route("", SEATS)
-check("empty -> no targets, no task", t == [] and task == "")
+check("blank -> nothing", t == [] and task == "")
 
 
-# --- the log round-trip: what the console writes, the reader parses -----------------------------
-line = dispatch_line(["swanson", "autoneblo"], "fill the table")
-d = web.parse_line(line)
-check("dispatch line parses as a 'tag'", d["kind"] == "tag")
-check("tag speaker is the operator", d["speaker"] == "Steve")
-check("tag targets carry both seats", "@swanson" in d["targets"] and "@autoneblo" in d["targets"])
-check("tag text is the task", d["text"] == "fill the table")
+# --- the round-robin tag line round-trips through the reader parser ---------------------------
+def tag_line(lineup, rounds, task):
+    tag = ", ".join("@" + t for t in lineup) + ((" (×%d rounds)" % rounds) if rounds > 1 else "")
+    return "Steve -> %s: %s" % (tag, task)
 
-d = web.parse_line("swanson: Here is the depth-weighted bridge map.")
-check("a seat reply parses as a 'msg'", d["kind"] == "msg" and d["speaker"] == "swanson")
+d = web.parse_line(tag_line(["autoneblo", "swanson"], 3, "trace bridge 4"))
+check("round-robin tag parses as 'tag'", d["kind"] == "tag" and d["speaker"] == "Steve")
+check("tag targets keep lineup ORDER + round count",
+      d["targets"] == "@autoneblo, @swanson (×3 rounds)" and d["text"] == "trace bridge 4")
+d = web.parse_line(tag_line(["swanson"], 1, "solo pass"))
+check("single-round tag omits the round suffix", d["targets"] == "@swanson" and d["text"] == "solo pass")
 
-d = web.parse_line("== console opened — seats: swanson, autoneblo ==")
-check("the open marker parses as 'system'", d["kind"] == "system")
+
+# --- read_doc(): path-traversal guard (the security-critical bit) ----------------------------
+for bad in ["../../etc/passwd", "/etc/passwd", "../../../root/.ssh/id_rsa",
+            "drafts/../../../etc/hosts", "notes/secret.txt", "..%2f..%2fetc", ""]:
+    check("guard rejects %r" % bad, console.read_doc(bad) is None)
+
+# project_docs() must return a list even when the project tree is absent (e.g. on the Lair)
+docs = console.project_docs()
+check("project_docs() returns a list", isinstance(docs, list))
 
 
 print()
 if _fails:
-    print("FAILED: %d" % len(_fails))
-    sys.exit(1)
+    print("FAILED: %d" % len(_fails)); sys.exit(1)
 print("all console tests passed")

@@ -21,10 +21,12 @@ author of.
 
 Routes:
   GET  /                       the console shell
-  GET  /console.js /style.css /marked.min.js   static assets (share/web/)
+  GET  /console.js /doc /style.css /marked.min.js   the shell, the doc viewer, static assets
   GET  /api/messages?since=N   {total, messages:[{i,kind,speaker,text}]}  (this room's thread)
-  GET  /api/state              {thread, channel, members:[{name,display,live,busy,tagged}]}
-  POST /api/dispatch  {text}   fire a firey turn into the tagged seats; returns {ok, targets, task}
+  GET  /api/state              {thread, channel, running, members:[{name,display,live,busy}]}
+  GET  /api/docs               [{name, path, dir, mtime, size}] — the project's markdown docs
+  GET  /api/doc?path=REL       {name, path, markdown, mtime} — one project doc (path-guarded)
+  POST /api/dispatch {text,order,rounds}   run an ordered round-robin; returns {ok, plan}
 
 Env: PDS_CONSOLE_THREAD (default idea_situation), PDS_CONSOLE_PROJECT (default =thread; the desk
      instance <bot>@<project> to dispatch into), PDS_CONSOLE_MEMBERS (default swanson,autoneblo),
@@ -59,6 +61,8 @@ PORT = int(os.environ.get("PDS_CONSOLE_PORT", "8791"))
 TURN_TIMEOUT = int(os.environ.get("PDS_CONSOLE_TIMEOUT", str(anvil.FIREY_TIMEOUT)))
 CLAUDE_BIN = os.environ.get("PDS_CONSOLE_CLAUDE", "/usr/local/bin/claude")
 WEB_ROOT = os.path.join(os.path.dirname(HERE), "share", "web")
+MAX_ROUNDS = int(os.environ.get("PDS_CONSOLE_MAX_ROUNDS", "6"))   # ceiling on a dispatched round-robin
+DOC_SUBDIRS = ("drafts", "docs", "notes", "")   # project subdirs scanned for readable .md ("" = root)
 
 _STATIC = {
     "/console.js": ("console.js", "application/javascript; charset=utf-8"),
@@ -111,13 +115,63 @@ def display_name(bot):
     return bot[:1].upper() + bot[1:]
 
 
-class Room:
-    """The live deliberation room: one persistent thread, one worker thread per seat.
+def _project_root():
+    return os.path.realpath(os.path.join(anvil.SWARM_ROOT, "projects", PROJECT or THREAD))
 
-    Mirrors pds-anvil.run_firey without the TTY. A seat is served the WHOLE unread thread when it is
-    tagged AND free; it answers, its reply is appended to the canonical log; the browser sees it on
-    the next poll. Bots run PARALLEL across seats, SERIAL within (a busy seat's new tags collapse
-    into one catch-up serve). The operator is the sole dispatcher — seats never task each other."""
+
+def project_docs():
+    """Every readable markdown doc the room has produced/holds — drafts/, docs/, notes/, and the
+    project README — newest first, as [{name, path(rel), dir, mtime, size}]. The browser turns each
+    into a link that opens the rendered doc in a new tab."""
+    base = _project_root()
+    out = []
+    for sub in DOC_SUBDIRS:
+        d = os.path.join(base, sub)
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for n in sorted(names):
+            if not n.endswith(".md"):
+                continue
+            full = os.path.join(d, n)
+            if not os.path.isfile(full):
+                continue
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            out.append({"name": n, "path": os.path.relpath(full, base),
+                        "dir": sub or ".", "mtime": int(st.st_mtime), "size": st.st_size})
+    out.sort(key=lambda x: x["mtime"], reverse=True)
+    return out
+
+
+def read_doc(rel):
+    """{name, path, markdown, mtime} for a project .md, or None. Path-traversal guarded: the resolved
+    path MUST stay inside the project tree and end in .md, so /doc can't be walked out to a secret.
+    Read as root (the daemon is) — project docs are group-readable working files, not credentials."""
+    base = _project_root()
+    full = os.path.realpath(os.path.join(base, rel or ""))
+    if not (full == base or full.startswith(base + os.sep)) or not full.endswith(".md") or not os.path.isfile(full):
+        return None
+    try:
+        with open(full, errors="replace") as f:
+            md = f.read()
+        return {"name": os.path.basename(full), "path": os.path.relpath(full, base),
+                "markdown": md, "mtime": int(os.stat(full).st_mtime)}
+    except OSError:
+        return None
+
+
+class Room:
+    """The live deliberation room: one persistent thread, an ordered round-robin driver.
+
+    The web equivalent of the leashed anvil's round-robin: the operator dispatches a task with a seat
+    LINEUP (drag-ordered) and a ROUND count; each round, each seat in turn is served everything said
+    since it last spoke, answers via `claude --continue --print` in its desk, and its reply is
+    appended to the canonical log (the browser sees it next poll). One run at a time; the operator is
+    the sole dispatcher — seats build on each other in turn but never dispatch."""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -125,13 +179,11 @@ class Room:
         self.transcript = list(persisted)
         # a returning seat resumes its read-pointer; a seat new to the thread joins from now.
         self.seen = {b: reads.get(b, len(self.transcript)) for b in MEMBERS}
-        self.pending = {b: False for b in MEMBERS}
         self.busy = {b: False for b in MEMBERS}
         self.display = {b: display_name(b) for b in MEMBERS}
+        self.running = False
         self.stop = threading.Event()
         anvil.thread_append(THREAD, "== console opened — seats: %s ==" % ", ".join(MEMBERS))
-        for b in MEMBERS:
-            threading.Thread(target=self.worker, args=(b,), daemon=True).start()
 
     def _desk(self, bot):
         """The seat's project desk — its cwd, which keys its continuous session and holds its
@@ -164,65 +216,86 @@ class Room:
         except Exception as e:
             return "(console: %s failed: %s)" % (bot, e)
 
-    def _prompt(self, bot, delta):
-        """Thin worker-turn prompt (the nexus stays thin — the seat knows its role from its persona
-        and its own resumed thread; its settings.json is the real leash). Just: whose turn, what's
-        new, and the {OVER} terminator the desk must parse."""
-        body = "\n".join(delta) if delta else "(Steve addressed you; go ahead.)"
-        return ("[%s — your turn in %s (a parallel work room; Steve dispatches). New since you last "
-                "spoke:]\n%s\n[do your part with your tools + notes, then end with {OVER} "
-                "({OVER_AND_OUT} when fully done).]" % (bot, CHANNEL, body))
+    def _prompt(self, bot, delta, rnd, total):
+        """Round-aware turn prompt (kept thin — the seat knows its role from its persona and resumed
+        thread; its settings.json is the leash). Whose turn, which round, what's new, the terminator."""
+        body = "\n".join(delta) if delta else "(you're up — nothing new since you last spoke.)"
+        where = "%s (round %d of %d; the others take turns too)" % (CHANNEL, rnd, total) if total > 1 else CHANNEL
+        return ("[%s — your turn in %s. New since you last spoke:]\n%s\n[take your turn: do your part "
+                "with your tools + notes, build on what the others said, then end with {OVER} to yield "
+                "({OVER_AND_OUT} to bow out of the remaining rounds).]" % (bot, where, body))
 
-    def worker(self, bot):
-        while not self.stop.is_set():
-            with self.lock:
-                go = self.pending.get(bot, False)
-                if go:
-                    self.pending[bot] = False
-                    delta, self.seen[bot] = anvil.catchup(self.transcript, self.seen.get(bot, 0), bot)
-                    anvil.thread_save_reads(THREAD, self.seen)
-            if not go:
-                time.sleep(0.3)
-                continue
-            if not delta:                        # nothing new since it last spoke -> skip
-                continue
-            self.busy[bot] = True
-            try:
-                reply = self._run_print(bot, self._prompt(bot, delta))
-                content, _nxt, _done = convo.parse_turn(reply, MEMBERS)
-            except Exception as e:               # never let one turn kill the worker
-                content = "(console: %s failed: %s)" % (bot, e)
-            with self.lock:
-                line = bot + ": " + content
-                self.transcript.append(line)
-                anvil.thread_append(THREAD, line)
-            self.busy[bot] = False
+    def _turn(self, bot, rnd, total):
+        """Run one seat's turn: serve its unread delta, deliver it, append the reply. Returns `done`
+        (the seat emitted {OVER_AND_OUT} — it leaves the remaining rounds)."""
+        with self.lock:
+            delta, self.seen[bot] = anvil.catchup(self.transcript, self.seen.get(bot, 0), bot)
+            anvil.thread_save_reads(THREAD, self.seen)
+        self.busy[bot] = True
+        try:
+            reply = self._run_print(bot, self._prompt(bot, delta, rnd, total))
+            content, _nxt, done = convo.parse_turn(reply, MEMBERS)
+        except Exception as e:
+            content, done = "(console: %s failed: %s)" % (bot, e), False
+        with self.lock:
+            line = bot + ": " + content
+            self.transcript.append(line)
+            anvil.thread_append(THREAD, line)
+        self.busy[bot] = False
+        return done
 
-    def dispatch(self, text):
-        """Operator turn. Route the line (explicit @mentions, or the whole room if none), append it
-        to the log, tag the targets. Returns (targets, error)."""
-        targets, task = route(text, MEMBERS)
+    def _do_round(self, lineup, rounds, task):
+        """The round-robin: each round, each seat in `lineup` order takes a turn (seeing everything
+        said since it last spoke). A seat that bows out ({OVER_AND_OUT}) leaves the remaining rounds.
+        One run at a time — guarded by self.running (cleared here in `finally`)."""
+        try:
+            active = list(lineup)
+            for r in range(1, rounds + 1):
+                for bot in list(active):
+                    if self.stop.is_set():
+                        return
+                    if self._turn(bot, r, rounds) and bot in active:
+                        active.remove(bot)
+                if not active:
+                    break
+        finally:
+            with self.lock:
+                self.running = False
+
+    def dispatch(self, text, order=None, rounds=1):
+        """Start an ordered round-robin run. `order` = the seat lineup (drag-ordered in the UI); it
+        wins, else @mentions in the text, else the whole room. `rounds` = laps (1..MAX_ROUNDS). One
+        run at a time. Returns (plan, error), plan = {lineup, rounds, task}."""
+        lineup = [b for b in (order or []) if b in MEMBERS]
+        _mentioned, task = route(text, MEMBERS)      # also strips @mentions from the task text
         if not task:
             return None, "no task"
-        line = "Steve -> %s: %s" % (", ".join("@" + t for t in targets), task)
+        if not lineup:
+            lineup = _mentioned or list(MEMBERS)
+        rounds = max(1, min(int(rounds or 1), MAX_ROUNDS))
+        with self.lock:
+            if self.running:
+                return None, "a round is already running — let it finish"
+            self.running = True
+        tag = ", ".join("@" + t for t in lineup) + (" (×%d rounds)" % rounds if rounds > 1 else "")
+        line = "Steve -> %s: %s" % (tag, task)
         with self.lock:
             self.transcript.append(line)
             anvil.thread_append(THREAD, line)
-            for t in targets:
-                self.pending[t] = True
-        return targets, None
+        threading.Thread(target=self._do_round, args=(lineup, rounds, task), daemon=True).start()
+        return {"lineup": lineup, "rounds": rounds, "task": task}, None
 
     def state(self):
         with self.lock:
             busy = dict(self.busy)
-            tagged = dict(self.pending)
+            running = self.running
         # No persistent session to probe: a seat is "ready" if its desk is set up (it resumes on
-        # demand via --print). 'busy' = mid-turn; 'tagged' = queued.
+        # demand via --print). 'busy' = taking its turn; 'running' = a round-robin is in progress.
         return {
-            "thread": THREAD, "channel": CHANNEL,
+            "thread": THREAD, "channel": CHANNEL, "running": running,
             "members": [{"name": b, "display": self.display[b],
-                         "live": os.path.isdir(self._desk(b)), "busy": busy.get(b, False),
-                         "tagged": tagged.get(b, False)} for b in MEMBERS],
+                         "live": os.path.isdir(self._desk(b)), "busy": busy.get(b, False)}
+                        for b in MEMBERS],
         }
 
 
@@ -275,6 +348,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(web.read_messages(THREAD, since))
             elif p == "/api/state":
                 self._json(ROOM.state())
+            elif p == "/api/docs":
+                self._json(project_docs())
+            elif p == "/api/doc":
+                doc = read_doc((parse_qs(u.query).get("path") or [""])[0])
+                self._json(doc) if doc else self._send(404, "no such doc", "text/plain")
+            elif p == "/doc":
+                self._static("doc.html", "text/html; charset=utf-8")
             else:
                 self._send(404, "not found", "text/plain")
         except BrokenPipeError:
@@ -291,11 +371,11 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(n) if n else b""
             data = json.loads(body or b"{}")
-            targets, err = ROOM.dispatch(data.get("text", ""))
+            plan, err = ROOM.dispatch(data.get("text", ""), data.get("order"), data.get("rounds", 1))
             if err:
                 self._json({"ok": False, "error": err}, code=400)
             else:
-                self._json({"ok": True, "targets": targets})
+                self._json({"ok": True, "plan": plan})
         except BrokenPipeError:
             pass
         except Exception as e:
