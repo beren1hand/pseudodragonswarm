@@ -8,4 +8,4 @@ Type=oneshot
 # (Harden later to a scoped user in the `inv` + pseudodragonswarm groups.)
 User=root
 EnvironmentFile=/etc/pseudodragonswarm/pds.conf
-ExecStart=/opt/pseudodragonswarm/libexec/pds-poppins-nudge
+ExecStart=/opt/pseudodragonswarm/plugins/household/libexec/pds-poppins-nudge
