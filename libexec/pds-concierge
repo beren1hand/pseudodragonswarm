@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""pds-concierge <concierge-user> <domain> — a Telegram concierge fronting a stable of
+persona-pseudodragons (model B).
+
+The concierge owns a Telegram identity (via the bridge: DMs land in its inbox as tg-* .msg).
+It does NOT answer itself — it ROUTES each chat to a persona (a continuous mind under the shared
+uid, run by pds-persona), delivers the message into that persona's live session, captures the
+reply by tailing the session jsonl, and spools it back for the bridge to send. `/personas` lists
+the stable; naming one switches this chat's active persona. Each chat's choice persists.
+
+Runs as root (it launches personas + drives their tmux + reads their session jsonl across the
+shared uid) — same trust level as the bridge it sits behind. stdlib only.
+"""
+import glob, json, os, re, subprocess, sys, time
+
+PDS_PREFIX = os.environ.get("PDS_PREFIX", "/opt/pseudodragonswarm")
+CONF = "/etc/pseudodragonswarm/pds.conf"
+POLL = 2.0
+TURN_TIMEOUT = 150.0          # cap on collecting one persona reply (tolerates tool calls)
+JSONL_POLL = 1.0
+
+
+def load_conf():
+    c = {"SWARM_ROOT": "/var/lib/pseudodragonswarm"}
+    try:
+        for ln in open(CONF):
+            ln = ln.strip()
+            if ln and not ln.startswith("#") and "=" in ln:
+                k, v = ln.split("=", 1); c[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return c
+
+
+def now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def safe(s, default="x"):
+    out = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in (s or "")).strip(".")
+    return (out or default)[:80]
+
+
+class Concierge:
+    def __init__(self, user, domain, conf):
+        self.user = user
+        self.domain = domain
+        self.swarm = conf["SWARM_ROOT"]
+        self.brain = self._brain_of(user)                 # concierge's own brain (its inbox lives here)
+        self.login = os.path.join(self.brain, ".claude")  # shared claude login for the whole stable
+        self.inbox = os.path.join(self.brain, "inbox")
+        self.arch = os.path.join(self.brain, "archive")
+        self.resp = os.path.join(self.swarm, "comms", "responses")
+        self.state = os.path.join(self.brain, ".concierge")   # per-chat active-persona files
+        for d in (self.arch, self.resp, self.state):
+            os.makedirs(d, exist_ok=True)
+        self.personas = self._load_personas()             # {name: {user,mind,reading_list,display}}
+        self.log_f = os.path.join(self.brain, "concierge.log")
+        self.log("start user=%s domain=%s personas=%s" % (user, domain, ",".join(self.personas)))
+
+    def log(self, m):
+        try:
+            open(self.log_f, "a").write("%s %s\n" % (now_iso(), m))
+        except Exception:
+            pass
+
+    def _brain_of(self, bot):
+        try:
+            for ln in open(os.path.join(self.swarm, "state", "bots.tsv")):
+                p = ln.rstrip("\n").split("\t")
+                if p and p[0] == bot and len(p) > 4 and p[4].strip():
+                    h = p[4].strip()
+                    return h if h.startswith("/") else os.path.join(self.swarm, h)
+        except OSError:
+            pass
+        return os.path.join(self.swarm, "brains", bot)
+
+    def _load_personas(self):
+        out = {}
+        reg = os.path.join(self.swarm, "state", "personas.tsv")
+        try:
+            for ln in open(reg):
+                if ln.startswith("#"):
+                    continue
+                p = ln.rstrip("\n").split("\t")
+                if len(p) >= 6 and p[5].strip() == self.domain:
+                    mind = p[2].strip()
+                    mind = mind if mind.startswith("/") else os.path.join(self.swarm, mind)
+                    out[p[0].strip()] = {"user": p[1].strip(), "mind": mind,
+                                         "reading_list": p[3].strip(), "display": p[4].strip()}
+        except OSError:
+            pass
+        return out
+
+    # ---- per-chat active persona -------------------------------------------------
+    def active(self, chat):
+        try:
+            v = open(os.path.join(self.state, safe(chat) + ".persona")).read().strip()
+            return v if v in self.personas else None
+        except OSError:
+            return None
+
+    def set_active(self, chat, persona):
+        open(os.path.join(self.state, safe(chat) + ".persona"), "w").write(persona)
+
+    # ---- persona session plumbing (across the shared uid) ------------------------
+    def _sock(self, p):
+        return "pds-" + self.personas[p]["user"]
+
+    def _jsonl_dir(self, p):
+        enc = re.sub(r"[/._]", "-", self.personas[p]["mind"])
+        return os.path.join(self.login, "projects", enc)
+
+    def _as_user(self, u, *args):
+        return ["sudo", "-n", "-u", u, *args]
+
+    def ensure_live(self, p):
+        subprocess.run(["sudo", "-n", os.path.join(PDS_PREFIX, "libexec", "pds-persona"), "launch", p],
+                       capture_output=True, text=True, timeout=60)
+
+    def _newest_jsonl(self, d):
+        js = glob.glob(os.path.join(d, "*.jsonl"))
+        return max(js, key=os.path.getmtime) if js else None
+
+    def deliver_and_capture(self, p, text):
+        """Send `text` into persona p's live session, return its assembled reply text."""
+        self.ensure_live(p)
+        u, sock, sess = self.personas[p]["user"], self._sock(p), p
+        d = self._jsonl_dir(p)
+        path = self._newest_jsonl(d); start = os.path.getsize(path) if path else 0
+        # inject as a turn (literal, then Enter) — the nexus-voice pattern
+        subprocess.run(self._as_user(u, "tmux", "-L", sock, "send-keys", "-t", sess, "-l", "--", text),
+                       capture_output=True)
+        time.sleep(0.5)
+        subprocess.run(self._as_user(u, "tmux", "-L", sock, "send-keys", "-t", sess, "Enter"),
+                       capture_output=True)
+        # tail forward, assembling assistant text until stop_reason end_turn
+        reply, ended, t0 = [], False, time.time()
+        while time.time() - t0 < TURN_TIMEOUT:
+            time.sleep(JSONL_POLL)
+            cur = self._newest_jsonl(d)
+            if not cur:
+                continue
+            if cur != path:
+                path, start = cur, 0
+            try:
+                with open(cur, "rb") as f:
+                    f.seek(start); data = f.read()
+            except OSError:
+                continue
+            for line in data.splitlines():
+                try:
+                    evt = json.loads(line)
+                except Exception:
+                    continue
+                if evt.get("type") != "assistant":
+                    continue
+                msg = evt.get("message", {})
+                for blk in (msg.get("content") or []):
+                    if isinstance(blk, dict) and blk.get("type") == "text" and blk.get("text", "").strip():
+                        reply.append(blk["text"].strip())
+                if msg.get("stop_reason") in ("end_turn", "stop_sequence"):
+                    ended = True
+            start = os.path.getsize(cur)
+            if ended and reply:
+                break
+        return "\n\n".join(reply).strip() if reply else \
+            "(%s is thinking — no reply came back in time; try again)" % self.personas[p]["display"]
+
+    # ---- command handling --------------------------------------------------------
+    def _menu(self, chat):
+        cur = self.active(chat)
+        lines = ["The Buddhism reading room — pick a voice to speak with:"]
+        for name, meta in self.personas.items():
+            mark = "  ← you're here" if name == cur else ""
+            lines.append("  /%s — %s%s" % (name, meta["display"], mark))
+        lines.append("")
+        lines.append("Just type /<name> to switch, then ask your question. /personas shows this again.")
+        return "\n".join(lines)
+
+    def _match_switch(self, body):
+        """Return a persona name if the message is a switch request, else None."""
+        b = body.strip()
+        m = re.match(r"^/([A-Za-z][A-Za-z0-9_]*)\b", b)
+        if m and m.group(1).lower() in self.personas:
+            return m.group(1).lower()
+        low = b.lower()
+        for name, meta in self.personas.items():
+            disp = meta["display"].lower()
+            if re.search(r"\b(switch to|talk to|be|speak (to|with)|/persona)\b.*\b%s\b" % re.escape(name), low) \
+               or (disp and disp in low and re.search(r"\b(switch|talk|speak|change)\b", low)):
+                return name
+        return None
+
+    def handle(self, chat, body):
+        b = body.strip()
+        low = b.lower()
+        if low in ("/personas", "/help", "/start", "personas", "help") or low.startswith("/personas"):
+            return self._menu(chat)
+        if low in ("/whoami", "who are you", "which persona"):
+            cur = self.active(chat)
+            return ("You're speaking with %s." % self.personas[cur]["display"]) if cur else \
+                "No voice selected yet.\n\n" + self._menu(chat)
+        sw = self._match_switch(b)
+        if sw:
+            self.set_active(chat, sw)
+            # a bare /<name> just switches; /<name> with a trailing question routes it too
+            rest = re.sub(r"^/%s\b[ ,:]*" % re.escape(sw), "", b).strip()
+            hdr = "Now speaking with %s." % self.personas[sw]["display"]
+            if rest:
+                return hdr + "\n\n" + self.deliver_and_capture(sw, rest)
+            return hdr + " Ask away."
+        cur = self.active(chat)
+        if not cur:
+            return "Welcome to the Buddhism reading room. First, pick a voice:\n\n" + self._menu(chat)
+        return self.deliver_and_capture(cur, b)
+
+    # ---- inbox loop --------------------------------------------------------------
+    def spool(self, reply_to, text):
+        if reply_to.startswith("cli:"):
+            rid = safe(os.path.basename(reply_to.split(":", 1)[1]))
+            open(os.path.join(self.resp, rid + ".reply"), "w").write(text + "\n")
+
+    def run(self):
+        os.umask(0o002)
+        while True:
+            for path in sorted(glob.glob(os.path.join(self.inbox, "*.msg"))):
+                try:
+                    raw = open(path, encoding="utf-8", errors="replace").read()
+                    hdr, body = {}, raw
+                    if "\n---\n" in raw:
+                        head, body = raw.split("\n---\n", 1)
+                        for ln in head.splitlines():
+                            if ":" in ln:
+                                k, v = ln.split(":", 1); hdr[k.strip()] = v.strip()
+                    rto = hdr.get("reply_to", "none")
+                    if not rto.startswith("cli:tg-"):   # concierge answers only human Telegram DMs; leave bmail queued
+                        continue
+                    # reply_to = cli:tg-<bot>-<chat>-<ts>
+                    m = re.match(r"cli:tg-(.+)-(-?\d+)-\d+$", rto)
+                    chat = m.group(2) if m else safe(hdr.get("thread", "loose"))
+                    body = body.strip()
+                    if not body:
+                        continue
+                    self.log("recv chat=%s persona=%s: %.60s" % (chat, self.active(chat), body))
+                    reply = self.handle(chat, body)
+                    self.spool(rto, reply)
+                    self.log("reply chat=%s len=%d" % (chat, len(reply)))
+                except Exception as e:
+                    self.log("ERROR %s: %s" % (os.path.basename(path), e))
+                finally:
+                    try:
+                        os.replace(path, os.path.join(self.arch, os.path.basename(path)))
+                    except Exception:
+                        pass
+            time.sleep(POLL)
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.exit("usage: pds-concierge <concierge-user> <domain>")
+    Concierge(sys.argv[1], sys.argv[2], load_conf()).run()
+
+
+if __name__ == "__main__":
+    main()
