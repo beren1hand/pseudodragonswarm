@@ -14,7 +14,10 @@
     }
     .docbar .nm { font-weight: 600; }
     .docbar .meta { color: var(--dim); font-size: 12px; }
-    .docbar a { color: var(--accent); text-decoration: none; font-size: 13px; margin-left: auto; }
+    .docbar a { color: var(--accent); text-decoration: none; font-size: 13px; }
+    .docbar a:hover { text-decoration: underline; }
+    .docbar .right { margin-left: auto; display: inline-flex; gap: 16px; align-items: baseline; }
+    .docbar .dl { cursor: pointer; }
     article {
       max-width: 820px; margin: 0 auto; padding: 28px 22px 20vh; line-height: 1.65;
     }
@@ -42,7 +45,10 @@
   <div class="docbar">
     <span class="nm" id="nm">Document</span>
     <span class="meta" id="meta"></span>
-    <a href="/" title="Back to the console">← Console</a>
+    <span class="right">
+      <a id="dl" class="dl" download style="display:none">⬇ Download</a>
+      <a href="/" title="Back to the console">← Console</a>
+    </span>
   </div>
   <article id="doc"></article>
   <script src="/marked.min.js"></script>
@@ -62,6 +68,13 @@
         // trusted internal docs, but neutralise raw HTML anyway before markdown
         const safe = (d.markdown || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         document.getElementById("doc").innerHTML = marked.parse(safe);
+        // wire the raw-markdown download (client-side blob — works over plain http)
+        const blob = new Blob([d.markdown || ""], { type: "text/markdown;charset=utf-8" });
+        const dl = document.getElementById("dl");
+        dl.href = URL.createObjectURL(blob);
+        dl.download = d.name;
+        dl.title = "Download " + d.name;
+        dl.style.display = "";
       } catch (e) {
         document.getElementById("doc").innerHTML = '<div class="err">Could not load “' + path + '”</div>';
       }
