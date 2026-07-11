@@ -197,6 +197,16 @@ def main():
         except Exception:
             pass
 
+    def deadletter(path):
+        # A send we FAILED to deliver: move it to responses/failed/ so it's visible + recoverable,
+        # NOT silently dropped (the old code logged 'out' and deleted regardless of the API result).
+        try:
+            d = os.path.join(os.path.dirname(path), "failed")
+            os.makedirs(d, exist_ok=True)
+            os.replace(path, os.path.join(d, os.path.basename(path)))
+        except OSError:
+            pass
+
     log("pds-telegram start; enabled=%s" % enabled_bots())
     offsets, tokens, pending = {}, {}, {}
     while True:
@@ -263,11 +273,15 @@ def main():
             except ValueError:
                 os.remove(f); continue
             tok = tokens.get(bot) or token_for(bot, prefix)
-            if tok:
-                api(tok, "sendMessage", chat_id=chat, text=strip_md(open(f).read())[:4000])
+            r = api(tok, "sendMessage", chat_id=chat, text=strip_md(open(f).read())[:4000]) \
+                if tok else {"ok": False, "description": "no telegram token for %s" % bot}
+            if r.get("ok"):
                 log("out %s -> %s" % (bot, chat))
+                os.remove(f)
+            else:
+                log("SEND-FAIL %s -> %s: %.140s" % (bot, chat, r.get("description") or r.get("error") or "?"))
+                deadletter(f)
             pending.pop((bot, chat), None)
-            os.remove(f)
         # outgoing photos the bots spooled (send_photo tool): file holds '<img_path>\n<caption>'
         for f in sorted(glob.glob(os.path.join(resp, "tg-*.photo"))):
             base = os.path.basename(f)[:-6][3:]      # strip ".photo" then "tg-"
@@ -280,8 +294,11 @@ def main():
             img_path, caption = lines[0].strip(), (lines[1].strip() if len(lines) > 1 else "")
             if tok and send_photo_out(tok, chat, img_path, caption):
                 log("photo %s -> %s" % (bot, chat))
+                os.remove(f)
+            else:
+                log("PHOTO-FAIL %s -> %s" % (bot, chat))
+                deadletter(f)
             pending.pop((bot, chat), None)
-            os.remove(f)
         time.sleep(2)
 
 
