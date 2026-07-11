@@ -403,7 +403,13 @@ EOF
       rl_allow='"mcp__corpus__search_corpus"'
       rl_deny='"mcp__claude_ai_Gmail","mcp__claude_ai_Google_Calendar","mcp__claude_ai_Google_Drive","mcp__claude_ai_Plaid_Developer_Tools","mcp__claude_ai_Todoist"'
     fi
-    if [ "$readonly" = 1 ]; then
+    if [ "$role" = sysadmin ]; then
+      # Full-power tier: bypass permissions PERSISTENTLY here. The launch-time
+      # --dangerously-skip-permissions flag is read at STARTUP only, and an empty settings.json
+      # overrides it back to ask-mode (Claude Code behaviour) — silently dropping the session to
+      # per-action prompts. defaultMode bakes the bypass into settings so it survives.
+      printf '%s\n' "{ ${mcpflag}\"permissions\": { \"defaultMode\": \"bypassPermissions\" } }" > "$ccd/settings.json"
+    elif [ "$readonly" = 1 ]; then
       printf '%s\n' "{ ${mcpflag}\"permissions\": { \"allow\": [${rl_allow}], \"deny\": [\"Bash\",\"Edit\",\"Write\",\"WebFetch\",\"WebSearch\"${rl_deny:+,$rl_deny}] } }" > "$ccd/settings.json"
     else
       printf '%s\n' "{ ${mcpflag}\"permissions\": { \"allow\": [\"WebSearch\",\"WebFetch\",\"Bash\",\"Read\",\"Write\",\"Edit\",\"Glob\",\"Grep\"${rl_allow:+,$rl_allow}], \"deny\": [${rl_deny}] } }" > "$ccd/settings.json"
