@@ -141,6 +141,19 @@ def main():
     check("9:30pm (deferred start) -> reminders begin", tick(21, 30) == [("Polly", "escalation")])
     check("late-started -> phase annoying", phase() == "annoying")
 
+    # --- 9. parent phase: hourly child reminder ALWAYS; parents re-nagged after the threshold ----
+    nudge.ESCALATE_PARENTS_AFTER_HRS = 2
+    reset(); tick(19, 0); tick(20, 0)                 # arm -> escalate -> phase parent (parent_start=8pm)
+    check("parent phase, 1h in (< 2h threshold) -> only the child re-nagged",
+          tick(21, 0) == [("Polly", "escalation")])
+    check("still phase parent", phase() == "parent")
+
+    nudge.ESCALATE_PARENTS_AFTER_HRS = 1              # threshold now reached at parent_start + 1h
+    reset(); tick(19, 0); tick(20, 0)
+    check("parent phase past threshold -> child hourly reminder AND both parents nagged",
+          sorted(tick(21, 0)) == [("Ellie", "escalate"), ("Polly", "escalation"), ("Steve", "escalate")])
+    nudge.ESCALATE_PARENTS_AFTER_HRS = 2              # restore default
+
     print()
     if fails:
         print("FAILED (%d): %s" % (len(fails), "; ".join(fails)))

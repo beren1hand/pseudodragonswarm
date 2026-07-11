@@ -22,6 +22,8 @@ TELEGRAM_LOG = os.environ.get("PDS_TELEGRAM_LOG", os.path.join(SWARM, "comms", "
 GRACE = 5                   # catch-up window (min) for a skipped timer minute
 PERSIST_EVERY_MIN = 2       # a child's unanswered nudge/reminder repeats this often
 PERSIST_MAX = 5             # ...up to this many repeats (~10 min), then escalate to parents
+ESCALATE_PARENTS_AFTER_HRS = 2   # in the parent phase, once the child has ignored this long, ALSO
+                                 # nag the parents each hour — not just the one-time hand-off notice
 
 TASK_CHASE_EVERY_H = 2
 TASK_MAX_CHASES = 2
@@ -255,7 +257,14 @@ def run_escalations(con, now, send, parents, dry=False):
 
         if phase == "parent":
             if e["next_fire"] and now_ep >= e["next_fire"]:
+                # at least one reminder per hour to the child, always...
                 send(person, chat, ESC_PROD.format(person=person, what=e["what"]), "escalation")
+                # ...and once they've ignored the escalated reminders for a while, nag the PARENTS
+                # each hour too. The one-time hand-off at the annoying->parent transition isn't
+                # enough — a checked-out kid needs the parents pulled back in, not just re-poked.
+                if e["parent_start"] and now_ep - e["parent_start"] >= ESCALATE_PARENTS_AFTER_HRS * 3600:
+                    for par in parents_for(e):
+                        send(par["name"], par["chat_id"], ESC_PARENT.format(person=person, what=e["what"]), "escalate")
                 nxt = now.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=1)
                 upd(e, next_fire=int(nxt.timestamp()))
             continue
