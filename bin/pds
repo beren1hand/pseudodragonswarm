@@ -2290,6 +2290,7 @@ case "$cmd" in
     exec "${PDS_CORPUS_PYTHON:-python3}" "$PDS_PREFIX/libexec/pds-corpus" "$@";;
   discover) exec python3 "$PDS_PREFIX/libexec/pds-discover" "$@";;
   health) exec python3 "$PDS_PREFIX/libexec/pds-health" "$@";;
+  selfcheck|doctor) exec python3 "$PDS_PREFIX/libexec/pds-selfcheck" "$@";;
   migrate) exec bash "$PDS_PREFIX/libexec/pds-migrate" "$@";;
   freedom) cmd_freedom "$@";;
   remote) cmd_remote "$@";;

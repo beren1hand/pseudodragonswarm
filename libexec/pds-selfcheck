@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""pds-selfcheck — a fast, on-demand system status suite.
+
+Run it after any change to confirm the core invariants still hold: `pds selfcheck`. Each check is a
+small function returning (ok, detail); the command prints a PASS/FAIL line per check and exits
+non-zero if any FAIL, so it also works in CI / a git hook. Read-only and safe to run anytime.
+
+This COMPLEMENTS Scotty's periodic watchdog sweep: Scotty watches continuously and alerts; selfcheck
+is the "did I just break something?" smoke test you (or a script) run by hand after a change. Every
+check here was motivated by a real bug that slipped through because nothing asserted the invariant —
+artificer bypass mode silently dropping to ask-mode; /opt/libexec perms reverting and killing MCP
+launches; the Telegram bridge logging "out" on sends that actually failed.
+
+The check functions take their inputs explicitly (paths, an is-active callable) so they're unit-
+testable against fixtures without touching the live system (see tests/test_selfcheck.py).
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+CONF = os.environ.get("PDS_CONF", "/etc/pseudodragonswarm/pds.conf")
+
+
+def load_conf():
+    c = {"SWARM_ROOT": "/var/lib/pseudodragonswarm", "PDS_PREFIX": "/opt/pseudodragonswarm"}
+    try:
+        for ln in open(CONF):
+            ln = ln.strip()
+            if ln and not ln.startswith("#") and "=" in ln:
+                k, v = ln.split("=", 1)
+                c[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return c
+
+
+def systemctl_active(unit):
+    """True iff `unit` is active. The default is-active probe; tests inject a fake instead."""
+    try:
+        return subprocess.run(["systemctl", "is-active", "--quiet", unit], timeout=10).returncode == 0
+    except Exception:
+        return False
+
+
+def local_sysadmin_bots(swarm_root):
+    """[(name, home)] for role=sysadmin bots native to THIS host (bots.tsv host col empty/lair)."""
+    out = []
+    try:
+        for ln in open(os.path.join(swarm_root, "state", "bots.tsv")):
+            if ln.startswith("#"):
+                continue
+            p = ln.rstrip("\n").split("\t")
+            if len(p) > 4 and p[1].strip() == "sysadmin":
+                host = p[6].strip() if len(p) > 6 else ""
+                if host in ("", "lair", "-"):
+                    home = p[4].strip()
+                    out.append((p[0].strip(), home if home.startswith("/") else os.path.join(swarm_root, home)))
+    except OSError:
+        pass
+    return out
+
+
+# ---- checks: each returns (ok: bool, detail: str) --------------------------------------------
+
+def check_artificer_bypass(swarm_root):
+    """Every local full-power (sysadmin) bot must have permissions.defaultMode=bypassPermissions in
+    settings.json. Without it the --dangerously-skip-permissions launch flag (startup-only) is
+    overridden back to ASK mode and the operator gets prompted per action."""
+    bots = local_sysadmin_bots(swarm_root)
+    if not bots:
+        return True, "no local sysadmin bots"
+    bad = []
+    for name, home in bots:
+        sp = os.path.join(home, ".claude", "settings.json")
+        try:
+            mode = (json.load(open(sp)).get("permissions") or {}).get("defaultMode")
+            if mode != "bypassPermissions":
+                bad.append("%s(defaultMode=%s)" % (name, mode))
+        except Exception as e:
+            bad.append("%s(%s)" % (name, e.__class__.__name__))
+    if bad:
+        return False, "NOT bypass -> per-action prompts: " + ", ".join(bad)
+    return True, "%d artificers in bypassPermissions" % len(bots)
+
+
+def check_opt_traversable(prefix):
+    """The deployed dirs bots traverse to launch tools (libexec, share) must be other-executable.
+    A `rsync -aR` deploy has reset libexec to 0770 before, silently blocking every MCP bot from
+    launching its server ('scholar server down'). Assert o+x on the dirs a non-root bot needs."""
+    bad = []
+    for sub in ("libexec", "share", os.path.join("share", "web"), "bin", "lib"):
+        p = os.path.join(prefix, sub)
+        try:
+            m = os.stat(p).st_mode & 0o777
+            if not (m & 0o001):     # other-execute = traversable by any bot user
+                bad.append("%s(%s)" % (sub, oct(m)))
+        except OSError:
+            pass                    # absent optional dir — skip
+    if bad:
+        return False, "not bot-traversable (MCP launch breaks): " + ", ".join(bad)
+    return True, "deployed dirs traversable"
+
+
+def check_telegram_bridge(swarm_root, is_active=systemctl_active, now=None):
+    """The bridge must be active AND not accumulating dead-lettered sends. A non-empty
+    responses/failed/ means messages are failing to reach Telegram (a kid blocked the bot, a bad
+    chat, a token gap) — which would otherwise be invisible."""
+    now = time.time() if now is None else now
+    if not is_active("pds-telegram.service"):
+        return False, "pds-telegram.service not active"
+    logf = os.path.join(swarm_root, "comms", "transcripts", "telegram.log")
+    try:
+        age = int((now - os.stat(logf).st_mtime) / 60)
+        note = "log %dm old" % age
+    except OSError:
+        note = "log missing"
+    faildir = os.path.join(swarm_root, "comms", "responses", "failed")
+    try:
+        nfail = sum(1 for f in os.listdir(faildir) if f.endswith((".reply", ".photo")))
+    except OSError:
+        nfail = 0
+    if nfail:
+        return False, "%d dead-lettered send(s) in responses/failed/ (%s)" % (nfail, note)
+    return True, "active; 0 failed; %s" % note
+
+
+DEFAULT_CORE_SERVICES = ["pds-telegram.service", "pds-nexus.service", "pds-corpus.service"]
+
+
+def check_core_services(is_active=systemctl_active, services=None):
+    """A small set of always-on services must be active. Override via PDS_SELFCHECK_SERVICES."""
+    services = services or [s.strip() for s in os.environ.get(
+        "PDS_SELFCHECK_SERVICES", ",".join(DEFAULT_CORE_SERVICES)).split(",") if s.strip()]
+    down = [s for s in services if not is_active(s)]
+    if down:
+        return False, "down: " + ", ".join(down)
+    return True, "%d core services active" % len(services)
+
+
+def run_checks(conf):
+    sr, pfx = conf["SWARM_ROOT"], conf["PDS_PREFIX"]
+    return [
+        ("artificer-bypass", check_artificer_bypass(sr)),
+        ("opt-traversable", check_opt_traversable(pfx)),
+        ("telegram-bridge", check_telegram_bridge(sr)),
+        ("core-services", check_core_services()),
+    ]
+
+
+def main():
+    if os.geteuid() != 0:
+        # Reads other bots' (2750-brain) settings + system state — re-exec as root via NOPASSWD
+        # sudo. Best-effort: falls through to a partial run if sudo isn't available.
+        try:
+            os.execvp("sudo", ["sudo", "-E", sys.executable, os.path.realpath(__file__)] + sys.argv[1:])
+        except Exception:
+            pass
+    color = sys.stdout.isatty()
+    grn, red, dim, rst = ("\033[32m", "\033[31m", "\033[2m", "\033[0m") if color else ("", "", "", "")
+    results = run_checks(load_conf())
+    fails = 0
+    print()
+    for name, (ok, detail) in results:
+        mark = (grn + "PASS" + rst) if ok else (red + "FAIL" + rst)
+        print("  [%s] %-18s %s%s%s" % (mark, name, dim, detail, rst))
+        fails += 0 if ok else 1
+    print()
+    tag = (grn + "all clear" + rst) if not fails else (red + "%d FAILED" % fails + rst)
+    print("  selfcheck: %d checks · %s" % (len(results), tag))
+    sys.exit(1 if fails else 0)
+
+
+if __name__ == "__main__":
+    main()
