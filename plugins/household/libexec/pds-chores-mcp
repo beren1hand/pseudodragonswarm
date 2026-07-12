@@ -133,7 +133,7 @@ CREATE TABLE IF NOT EXISTS escalations (
     what          TEXT NOT NULL DEFAULT 'the kitchen',    -- label for the message ("dishes and pots")
     -- config:
     start_time    TEXT NOT NULL DEFAULT '19:00',          -- HH:MM local — when the annoyance begins
-    curve         TEXT NOT NULL DEFAULT '5,4,3,2,1',      -- minutes BETWEEN prods; last value repeats for the tail
+    curve         TEXT NOT NULL DEFAULT '15,30',          -- minutes BETWEEN prods; last value repeats for the tail (gentle: first at +15, then every +30)
     window_min    INTEGER NOT NULL DEFAULT 60,            -- total annoyance window before parent escalation
     bedtime       TEXT NOT NULL DEFAULT '22:00',          -- one last note, then silence for the night
     wake_time     TEXT NOT NULL DEFAULT '09:00',          -- morning resume time
@@ -684,7 +684,7 @@ def t_set_escalation(person, what="", start_time="", curve="", window_min="",
     wt = _time(wake_time, "wake_time", "09:00")
     if None in (st, bt, wt):
         con.close(); return "One of the times didn't parse — use like '7pm', '10:00pm', '9am'."
-    cv = _esc_curve(curve) if curve else cur.get("curve", "5,4,3,2,1")
+    cv = _esc_curve(curve) if curve else cur.get("curve", "15,30")
     if curve and cv is None:
         con.close(); return "That back-off curve didn't parse — give me minutes like '5,4,3,2,1'."
     win = _int(window_min, "window_min", 60)
@@ -1254,11 +1254,12 @@ def _register(mcp):
                        parent_reannoy_min: str = "") -> str:
         """Set a child's persistent, configurable chore-escalation policy — the "keep after them"
         engine. It runs itself from then on: starts at `start_time`, nudges on the back-off `curve`
-        (minutes BETWEEN prods, e.g. '5,4,3,2,1' — the last value repeats), keeps on for `window_min`
+        (minutes BETWEEN prods, e.g. '15,30' — first at +15, then every +30; the last value repeats.
+        Keep it gentle so the kids don't tune it out), keeps on for `window_min`
         minutes, then if there's been NO reply at all, tells the parents. At `bedtime` it sends one
         last note and goes quiet; at `wake_time` it resumes (and if camera_verify is on, it first
         checks the kitchen camera). Blank fields keep the current value. Example for Polly's dishes:
-        set_escalation('Polly','dishes and pots', start_time='7pm', curve='5,4,3,2,1', window_min='60',
+        set_escalation('Polly','dishes and pots', start_time='7pm', curve='15,30', window_min='60',
         bedtime='10pm', wake_time='9am', camera_verify='yes', parents='Steve, Ellie').
         You still handle the words; this just decides WHEN to prod. Feed it signals with
         escalation_done / escalation_delay / escalation_resume."""

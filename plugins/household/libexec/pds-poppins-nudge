@@ -10,6 +10,7 @@ stdlib only. Dry run:  pds-poppins-nudge --dry [HH:MM]
 """
 import datetime
 import os
+import re
 import secrets
 import sqlite3
 import sys
@@ -137,6 +138,39 @@ def last_seen_epoch(person):
         return 0
 
 
+def parent_spoke_epoch(person, parents):
+    """Latest epoch a PARENT messaged the bot mentioning `person` by name — a reply on the
+    child's behalf ("I don't think Nick is at work today", "Polly already did the dishes").
+    A grown-up speaking for the child counts as the household engaging: the engine then stops
+    prodding the child and won't robotically escalate back to a parent who just spoke. Returns
+    0 if none found. Bridge line: "<ts> in  poppins <- <chat> [<Name>]: <text>"."""
+    names = {p["name"].lower() for p in parents}
+    if not names:
+        return 0
+    mention = re.compile(r"\b%s\b" % re.escape(person), re.IGNORECASE)
+    latest = 0
+    try:
+        with open(TELEGRAM_LOG) as fh:
+            for line in fh:
+                if " <- " not in line or "[" not in line or "]" not in line:
+                    continue
+                who = line.split("[", 1)[1].split("]", 1)[0].strip().lower()
+                if who not in names:
+                    continue
+                if not mention.search(line.split("]", 1)[1]):   # text after "[Name]"
+                    continue
+                try:
+                    ep = int(datetime.datetime.strptime(line.split(" ", 1)[0], "%Y-%m-%dT%H:%M:%SZ")
+                             .replace(tzinfo=datetime.timezone.utc).timestamp())
+                except (ValueError, TypeError):
+                    continue
+                if ep > latest:
+                    latest = ep
+    except OSError:
+        return 0
+    return latest
+
+
 def run_escalations(con, now, send, parents, dry=False):
     """Drive every active escalation policy one tick. `send(person, chat, body, subject)` delivers a
     prompt (inject_tick in prod; a recorder in tests). `parents` = rows with name+chat_id. Pure state
@@ -165,6 +199,9 @@ def run_escalations(con, now, send, parents, dry=False):
 
     def replied_since(person, ep):
         return bool(ep) and last_seen_epoch(person) > int(ep)
+
+    def parent_spoke_since(person, ep, plist):
+        return bool(ep) and parent_spoke_epoch(person, plist) > int(ep)
 
     def chores_done(person):
         rows = con.execute("SELECT id FROM chores WHERE person=? AND active=1", (person,)).fetchall()
@@ -219,9 +256,17 @@ def run_escalations(con, now, send, parents, dry=False):
             continue
 
         if phase == "annoying":
+            plist = parents_for(e)
+            # A parent speaking on the child's behalf ("he's not home today", "she already did
+            # it") is the household engaging: stop prodding at once, and DON'T escalate back to a
+            # grown-up who just spoke. Poppins reads the actual message and calls done/delay/off
+            # for the final disposition — the engine just gets out of the way.
+            if parent_spoke_since(person, e["cycle_start"], plist):
+                upd(e, phase="waiting", next_fire=None)
+                continue
             if now_ep - (e["cycle_start"] or now_ep) >= e["window_min"] * 60:
                 if not replied_since(person, e["cycle_start"]):
-                    for par in parents_for(e):
+                    for par in plist:
                         send(par["name"], par["chat_id"], ESC_PARENT.format(person=person, what=e["what"]), "escalate")
                     upd(e, phase="parent", parent_start=now_ep, next_fire=now_ep + max(1, e["parent_wait_min"]) * 60)
                 else:
@@ -256,6 +301,11 @@ def run_escalations(con, now, send, parents, dry=False):
             continue
 
         if phase == "parent":
+            # A parent has since answered about the child -> they've picked it up. Stop the
+            # automated re-nagging of both child and parents; Poppins takes it from here.
+            if parent_spoke_since(person, e["parent_start"], parents_for(e)):
+                upd(e, phase="waiting", next_fire=None)
+                continue
             if e["next_fire"] and now_ep >= e["next_fire"]:
                 # at least one reminder per hour to the child, always...
                 send(person, chat, ESC_PROD.format(person=person, what=e["what"]), "escalation")

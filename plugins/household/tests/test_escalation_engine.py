@@ -47,6 +47,9 @@ def main():
     # controllable "when did Polly last message" — the reply signal
     last_seen = {"epoch": 0}
     nudge.last_seen_epoch = lambda person: last_seen["epoch"]
+    # controllable "when did a parent last speak on the child's behalf" — the relay signal
+    parent_spoke = {"epoch": 0}
+    nudge.parent_spoke_epoch = lambda person, parents: parent_spoke["epoch"]
 
     D = datetime.date(2026, 7, 10)
 
@@ -64,7 +67,7 @@ def main():
         """Return the policy to a clean pre-day state (idle, nothing done today)."""
         con.execute("UPDATE escalations SET phase='idle', last_done_day=NULL, cycle_start=NULL, "
                     "next_fire=NULL, step=0, delay_until=NULL, parent_start=NULL WHERE person='Polly'")
-        con.commit(); last_seen["epoch"] = 0
+        con.commit(); last_seen["epoch"] = 0; parent_spoke["epoch"] = 0
 
     fails = []
 
@@ -153,6 +156,22 @@ def main():
     check("parent phase past threshold -> child hourly reminder AND both parents nagged",
           sorted(tick(21, 0)) == [("Ellie", "escalate"), ("Polly", "escalation"), ("Steve", "escalate")])
     nudge.ESCALATE_PARENTS_AFTER_HRS = 2              # restore default
+
+    # --- 10. a PARENT replies on the child's behalf -> the engine backs off ----------------
+    #   Ellie: "I don't think Nick is at work today" should stop the machine pestering the
+    #   child AND stop it robotically escalating back to the parent who just spoke.
+    reset()
+    tick(19, 0)                                      # arm; child stays silent
+    parent_spoke["epoch"] = int(datetime.datetime.combine(D, datetime.time(19, 20)).timestamp())
+    check("parent spoke mid-curve -> no prod sent", tick(19, 25) == [])
+    check("parent spoke -> phase waiting (not escalated back to parents)", phase() == "waiting")
+
+    reset()
+    tick(19, 0); tick(20, 0)                         # arm -> window with no reply -> phase parent
+    check("no reply at window -> phase parent", phase() == "parent")
+    parent_spoke["epoch"] = int(datetime.datetime.combine(D, datetime.time(20, 30)).timestamp())
+    check("parent answers during parent phase -> hourly re-nag stops", tick(21, 0) == [])
+    check("parent answered in parent phase -> phase waiting", phase() == "waiting")
 
     print()
     if fails:
