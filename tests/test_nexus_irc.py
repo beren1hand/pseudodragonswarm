@@ -107,7 +107,7 @@ def test_worker_posts_reply_under_bot_nick():
     b = nx.Bridge(["arges", "brontes", "steropes"], "#anvil")
     # stub the inject+capture so no live bot session is needed; the bot "replies" with {OVER}
     orig = anvil.dispatch
-    anvil.dispatch = lambda bot, prompt, timeout=None: "disk is 42%% used, all green {OVER}"
+    anvil.dispatch = lambda bot, prompt, timeout=None, announce=None: "disk is 42%% used, all green {OVER}"
     try:
         b.handle_line("steve", "@brontes check disk")   # creates the delta + tags brontes
         drain(b)                                          # clear the route ack
@@ -139,7 +139,7 @@ def test_worker_posts_reply_under_bot_nick():
 def test_worker_handles_dead_session_gracefully():
     b = nx.Bridge(["arges", "brontes", "steropes"], "#anvil")
     orig = anvil.dispatch
-    anvil.dispatch = lambda bot, prompt, timeout=None: "(silence)"   # pds-session-ask exit 3 -> "(silence)"
+    anvil.dispatch = lambda bot, prompt, timeout=None, announce=None: "(silence)"   # pds-session-ask exit 3 -> "(silence)"
     try:
         b.handle_line("steve", "@arges anything?")
         drain(b)
@@ -205,7 +205,7 @@ def test_failed_dispatch_does_NOT_advance_seen():
     b.handle_line("steve", "@brontes do the thing")     # appends the tag, tags brontes
     drain(b)
     orig = anvil.dispatch
-    anvil.dispatch = lambda bot, prompt, timeout=None: "(silence)"   # session down
+    anvil.dispatch = lambda bot, prompt, timeout=None, announce=None: "(silence)"   # session down
     try:
         t = threading.Thread(target=b.worker, args=("brontes",), daemon=True)
         t.start()
@@ -290,7 +290,7 @@ def test_worker_idles_in_safe_mode():
     b.mode = "safe"
     dispatched = []
     orig = anvil.dispatch
-    anvil.dispatch = lambda bot, prompt, timeout=None: (dispatched.append(bot) or "x {OVER}")
+    anvil.dispatch = lambda bot, prompt, timeout=None, announce=None: (dispatched.append(bot) or "x {OVER}")
     try:
         with b.state:
             b.pending["brontes"] = True               # a leftover tag must NOT fire while leashed
@@ -313,7 +313,7 @@ def test_safe_dispatch_runs_a_round_robin():
     spoke = []
     orig = anvil.dispatch
     # each bot speaks once then bows out -> the round ends when both have left (deterministic, fast)
-    anvil.dispatch = lambda bot, prompt, timeout=None: (spoke.append(bot) or ("%s weighs in {OVER_AND_OUT}" % bot))
+    anvil.dispatch = lambda bot, prompt, timeout=None, announce=None: (spoke.append(bot) or ("%s weighs in {OVER_AND_OUT}" % bot))
     try:
         b.handle_line("steve", "weld vs braze $2")    # a topic opens the round
         posts = []
@@ -341,7 +341,7 @@ def test_safe_dispatch_honors_named_lineup_order():
     b.mode = "safe"
     order = []
     orig = anvil.dispatch
-    anvil.dispatch = lambda bot, prompt, timeout=None: (order.append(bot) or ("%s done {OVER_AND_OUT}" % bot))
+    anvil.dispatch = lambda bot, prompt, timeout=None, announce=None: (order.append(bot) or ("%s done {OVER_AND_OUT}" % bot))
     try:
         b.handle_line("steve", "@steropes @arges hash it out $1")   # named lineup, REVERSE of seat order
         for _ in range(80):
@@ -449,7 +449,7 @@ def test_round_progress_and_complete_markers():
     b = nx.Bridge(["brontes", "steropes"], "#anvil")
     b.mode = "safe"
     orig = anvil.dispatch
-    anvil.dispatch = lambda bot, prompt, timeout=None: "my turn {OVER}"   # plain {OVER} -> full round-robin
+    anvil.dispatch = lambda bot, prompt, timeout=None, announce=None: "my turn {OVER}"   # plain {OVER} -> full round-robin
     try:
         b.handle_line("steve", "@brontes @steropes hash it out $2")       # 2 voices x 2 laps = 4 turns
         msgs = []
