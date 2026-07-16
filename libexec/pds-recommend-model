@@ -3,6 +3,7 @@
 #% what: inspect the box, print the recommended Ollama model tag (keys off VRAM/RAM) for the installer
 #% kind: cli
 #% owner: hephaestus
+#% test: tests/test_recommend_model.sh
 #% stage: blessed
 # pds-recommend-model — inspect the box, print the recommended Ollama model on
 # stdout (just the model tag), with reasoning on stderr. Used by the installer's
@@ -19,6 +20,11 @@ if command -v nvidia-smi >/dev/null 2>&1; then
 elif command -v rocminfo >/dev/null 2>&1 || lspci 2>/dev/null | grep -qiE 'amd/ati|radeon|advanced micro'; then
   gpu="amd/unified"
 fi
+
+# test seam: pin the detected hardware so the model-selection ladder is unit-testable across
+# every branch on any box (real /proc + nvidia-smi can't be stubbed). Production leaves unset.
+mem_gb="${PDS_RECMODEL_MEM_GB:-$mem_gb}"
+vram_gb="${PDS_RECMODEL_VRAM_GB:-$vram_gb}"
 
 # inference budget (GB): a real discrete GPU wins; otherwise unified/CPU uses RAM
 budget=$mem_gb
