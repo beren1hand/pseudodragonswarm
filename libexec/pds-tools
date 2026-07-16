@@ -203,11 +203,15 @@ def write_registry(rows):
         for r in rows:
             f.write("\t".join((r[c] or "-").replace("\t", " ") for c in COLUMNS) + "\n")
     os.replace(tmp, path)
-    # the state dir is a git repo (like bots.tsv): commit so the registry has history
+    # the state dir is a git repo (like bots.tsv): commit so the registry has history.
+    # Same inline identity as pdlib's pds_register_bot — root has no global git config.
     state = os.path.dirname(path)
     if os.path.isdir(os.path.join(state, ".git")):
-        subprocess.run(["git", "-C", state, "add", "tools.tsv"], capture_output=True)
-        subprocess.run(["git", "-C", state, "commit", "-q", "-m", "tools sync"],
+        ident = ["-c", "user.name=pds", "-c", "user.email=pds@localhost",
+                 "-c", "safe.directory=" + state]
+        subprocess.run(["git", "-C", state] + ident + ["add", "-f", "tools.tsv"],
+                       capture_output=True)
+        subprocess.run(["git", "-C", state] + ident + ["commit", "-q", "-m", "tools sync"],
                        capture_output=True)
 
 
