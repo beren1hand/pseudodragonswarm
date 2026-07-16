@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+#% tool: pds-corpus
+#% what: the corpus gateway — reading-list name -> fused RAG search over the corpora, socket-served
+#% kind: daemon
+#% owner: hephaestus
+#% test: tests/test_corpus_resolve.py tests/test_corpus_redaction.py
+#% stage: blessed
 """pds-corpus — the corpus gateway: turn a "reading list" name into a search.
 
 A bot (or the CLI) names ONE reading list — an author, a taxonomy node, or an

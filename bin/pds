@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+#% tool: pds
+#% what: the swarm CLI — every verb: init, new-bot, deploy, attach, msg, wake, tools, …
+#% kind: cli
+#% owner: hephaestus
+#% test: tests/test_deploy.sh tests/test_claude_install.sh
+#% stage: blessed
 # pds — the swarm CLI (alias: pseudodragonswarm). Self-locating; sources lib/pdlib.sh.
 set -uo pipefail
 
@@ -140,6 +146,9 @@ cmd_deploy(){
     cp "$dst"/systemd/*.service "$dst"/systemd/*.timer "$dst"/systemd/*.path /etc/systemd/system/ 2>/dev/null || true
     systemctl daemon-reload 2>/dev/null || true
     ln -sf "$dst/bin/pds" /usr/local/bin/pds; ln -sf "$dst/bin/pds" /usr/local/bin/pseudodragonswarm
+    # the tool registry always reflects the deployed tree (SPEC §6.4) — sync here;
+    # this also regenerates share/TOOLS.md, which the rsync --delete above removed
+    python3 "$dst/libexec/pds-tools" sync "$dst" || echo "!! tools sync failed (registry stale; run: pds tools sync)"
   fi
   echo ">> deployed. Restart any daemon whose unit changed:  systemctl restart pds-nexus pds-corpus"
 }
@@ -2291,6 +2300,7 @@ case "$cmd" in
   discover) exec python3 "$PDS_PREFIX/libexec/pds-discover" "$@";;
   health) exec python3 "$PDS_PREFIX/libexec/pds-health" "$@";;
   selfcheck|doctor) exec python3 "$PDS_PREFIX/libexec/pds-selfcheck" "$@";;
+  tools|tool) exec python3 "$PDS_PREFIX/libexec/pds-tools" "$@";;
   migrate) exec bash "$PDS_PREFIX/libexec/pds-migrate" "$@";;
   freedom) cmd_freedom "$@";;
   remote) cmd_remote "$@";;

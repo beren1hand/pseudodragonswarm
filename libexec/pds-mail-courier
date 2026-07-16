@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+#% tool: pds-mail-courier
+#% what: sending half of cross-machine mail — walks comms/mail-out/<host>, carries msgs over SSH
+#% kind: daemon
+#% owner: hephaestus
+#% test: tests/test_mail_remote.sh
+#% stage: blessed
 # pds-mail-courier — the SENDING half of cross-machine mail (charter ruling 3).
 #
 # Walks comms/mail-out/<host>/*.msg and carries each message over SSH to that

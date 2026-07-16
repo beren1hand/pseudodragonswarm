@@ -1,11 +1,10 @@
 # The Tool Registry & Test Ratchet
 
-*Status: **DRAFT for ratification** (Phase 0 of the tooling plan, 2026-07-16).
-Once ratified, §A and §B land in SPEC.md as §6.4 and §8.2 and this doc keeps
-the rationale. Decisions already taken with Steve: prototypes register by
-**self-declaration** (no scanning inside brains), and the coverage check runs
-**degraded-with-visible-count from day one** (no grandfather clause, no red
-panic).*
+*Status: **RATIFIED 2026-07-16** — SPEC §6.4 (registry) + §8.2 (ratchet) are
+the normative text; this doc keeps the rationale and the phase plan. Decisions
+taken with Steve: prototypes register by **self-declaration** (no scanning
+inside brains), and the coverage check runs **degraded-with-visible-count from
+day one** (no grandfather clause, no red panic).*
 
 ## The problem
 
@@ -77,11 +76,14 @@ One line per tool, `\t`-separated, comments with `#`. Generated — a header
 line says so and `pds tools sync` overwrites without mercy:
 
 ```
-# name          kind    stage      owner       test                             what
-pds-telegram    daemon  blessed    hephaestus  tests/test_telegram_spool.py     Telegram bridge — spooled replies, per-bot tokens via op
-pds-corpus-mcp  mcp     blessed    hephaestus  tests/test_corpus_mcp_facet.py   corpus search MCP served per reading-list
-lair-watch      cli     prototype  hephaestus  -                                dead-man switch: cloud alerts if the Lair goes silent
+# name          kind    stage      owner       test                             path                              what
+pds-telegram    daemon  blessed    hephaestus  tests/test_telegram_spool.py     libexec/pds-telegram              Telegram bridge — spooled replies, per-bot tokens via op
+pds-corpus-mcp  mcp     blessed    hephaestus  tests/test_corpus_mcp_facet.py   libexec/pds-corpus-mcp            corpus search MCP served per reading-list
+lair-watch      cli     prototype  hephaestus  -                                /var/lib/…/hephaestus…/work/lair-watch  dead-man switch: cloud alerts if the Lair goes silent
 ```
+
+(`path` is repo-relative for scanned tools, absolute for declared prototypes —
+it is how `show` locates the manifest and how a prototype names its home.)
 
 **Two sources merge into it:**
 

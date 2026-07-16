@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+#% tool: pds-tools
+#% what: the tool registry — scan #% manifests into state/tools.tsv, search/show/declare/graduate
+#% kind: cli
+#% owner: hephaestus
+#% test: tests/test_tools_registry.py
+#% access: list/search/show anyone; sync/declare/graduate/deprecate self-elevate to root
+#% stage: blessed
+"""pds-tools — the tool registry & its verbs (SPEC §6.4, docs/tool-registry.md).
+
+The triad-completer: bots.tsv (who exists) + tasks/ ledger (what runs) +
+tools.tsv (what we can do). The registry is GENERATED, never hand-edited:
+`sync` scans the deployed tree's in-file `#%` manifest blocks (sidecar
+<name>.tool.toml for binaries) and rewrites state/tools.tsv + share/TOOLS.md;
+`declare` lets a bot voluntarily register a work/ prototype (nothing ever
+scans inside brains). `new` refuses to scaffold when search finds a likely
+match; `graduate` refuses a prototype without a real test. stdlib only.
+
+  pds tools                     # list (--kind --stage --owner filters)
+  pds tools search <terms…>     # match name+what; prototypes included, marked
+  pds tools show <name>         # row + manifest + test-file existence
+  pds tools sync                # rescan deployed tree -> tools.tsv + TOOLS.md
+  pds tool declare <path>       # register a work/ prototype (self-declaration)
+  pds tool new <name> --what "…"    # scaffold; refuses on search match
+  pds tool graduate <name> [--dest libexec|plugins/<p>/libexec]
+  pds tool deprecate <name>
+"""
+import os
+import re
+import subprocess
+import sys
+
+PREFIX = os.environ.get("PDS_PREFIX", "/opt/pseudodragonswarm")
+SWARM_ROOT = os.environ.get("SWARM_ROOT", "/var/lib/pseudodragonswarm")
+COLUMNS = ["name", "kind", "stage", "owner", "test", "path", "what"]
+KINDS = {"daemon", "cli", "mcp", "check", "library", "launcher"}
+STAGES = {"prototype", "blessed", "deprecated"}
+# dirs scanned under the prefix; venv/share/roles/docs etc. are not tool homes
+SCAN_DIRS = ["libexec", "bin", "lib"]
+SKIP_NAMES = {"__pycache__", "fixtures"}
+MANIFEST_WINDOW = 60  # manifest block must start within this many lines
+
+
+def registry_path():
+    return os.path.join(SWARM_ROOT, "state", "tools.tsv")
+
+
+# ---------------------------------------------------------------- manifest parsing
+
+def parse_manifest(path):
+    """Return the #% manifest dict from a tool file (or its .tool.toml sidecar),
+    or None if there is no manifest. Malformed lines inside a block are ignored."""
+    side = path + ".tool.toml"
+    if os.path.isfile(side):
+        return _parse_sidecar(side)
+    man, inblock = {}, False
+    try:
+        with open(path, errors="replace") as f:
+            for i, line in enumerate(f):
+                if i >= MANIFEST_WINDOW and not inblock:
+                    break
+                s = line.strip()
+                if s.startswith("#%"):
+                    inblock = True
+                    m = re.match(r"#%\s*([a-z_]+)\s*:\s*(.*)$", s)
+                    if m:
+                        man[m.group(1)] = m.group(2).strip()
+                elif inblock:
+                    break  # the block is contiguous; first non-#% line ends it
+    except OSError:
+        return None
+    return man or None
+
+
+def _parse_sidecar(side):
+    man = {}
+    with open(side, errors="replace") as f:
+        for line in f:
+            m = re.match(r'\s*([a-z_]+)\s*=\s*"(.*)"\s*$', line)
+            if m:
+                man[m.group(1)] = m.group(2)
+    return man or None
+
+
+def first_comment_line(path):
+    """Best-effort one-liner for an unmanifested tool: first docstring/comment text."""
+    try:
+        with open(path, errors="replace") as f:
+            for i, line in enumerate(f):
+                if i > 10:
+                    break
+                s = line.strip().lstrip('#').strip()
+                s = s.lstrip('"').lstrip("'").strip()
+                if s and not s.startswith("!"):
+                    return s[:100]
+    except OSError:
+        pass
+    return "-"
+
+
+def validate(man, path, problems):
+    """Check a manifest's vocabulary; append human-readable problems. Returns bool."""
+    ok = True
+    base = os.path.basename(path)
+    name = man.get("tool", "")
+    if name != base and not path.endswith(".tool.toml"):
+        problems.append("%s: tool: '%s' != filename" % (base, name)); ok = False
+    if man.get("kind") not in KINDS:
+        problems.append("%s: bad kind '%s'" % (base, man.get("kind"))); ok = False
+    if man.get("stage") not in STAGES:
+        problems.append("%s: bad stage '%s'" % (base, man.get("stage"))); ok = False
+    if not man.get("what"):
+        problems.append("%s: missing what" % base); ok = False
+    return ok
+
+
+# ---------------------------------------------------------------- scanning
+
+def scan_tree(prefix):
+    """Walk the deployed tree; return (rows, unmanifested_names, problems)."""
+    rows, unman, problems = [], [], []
+    for d in SCAN_DIRS:
+        top = os.path.join(prefix, d)
+        for dirpath, dirnames, filenames in os.walk(top):
+            dirnames[:] = [x for x in dirnames if x not in SKIP_NAMES
+                           and not x.startswith("venv")]
+            for fn in sorted(filenames):
+                if fn.endswith((".pyc", ".tool.toml")) or fn in SKIP_NAMES:
+                    continue
+                p = os.path.join(dirpath, fn)
+                rel = os.path.relpath(p, prefix)
+                if not (os.access(p, os.X_OK) or d == "lib"):
+                    continue  # non-executables outside lib/ aren't tools
+                man = parse_manifest(p)
+                if man:
+                    validate(man, p, problems)
+                    rows.append({
+                        "name": man.get("tool", fn), "kind": man.get("kind", "-"),
+                        "stage": man.get("stage", "-"), "owner": man.get("owner", "-"),
+                        "test": man.get("test", "-") or "-", "path": rel,
+                        "what": (man.get("what", "-") or "-")[:100],
+                    })
+                else:
+                    unman.append(fn)
+                    rows.append({"name": fn, "kind": "-", "stage": "blessed",
+                                 "owner": "-", "test": "-", "path": rel,
+                                 "what": first_comment_line(p)})
+    # plugins ship their tools under plugins/<p>/{libexec,tools}
+    pl = os.path.join(prefix, "plugins")
+    if os.path.isdir(pl):
+        for plug in sorted(os.listdir(pl)):
+            for sub in ("libexec", "tools"):
+                top = os.path.join(pl, plug, sub)
+                if not os.path.isdir(top):
+                    continue
+                for fn in sorted(os.listdir(top)):
+                    p = os.path.join(top, fn)
+                    if not os.path.isfile(p) or fn.endswith((".pyc", ".tool.toml")) \
+                       or fn in SKIP_NAMES or not os.access(p, os.X_OK):
+                        continue
+                    rel = os.path.relpath(p, prefix)
+                    man = parse_manifest(p)
+                    if man:
+                        validate(man, p, problems)
+                        rows.append({
+                            "name": man.get("tool", fn), "kind": man.get("kind", "-"),
+                            "stage": man.get("stage", "-"), "owner": man.get("owner", "-"),
+                            "test": man.get("test", "-") or "-", "path": rel,
+                            "what": (man.get("what", "-") or "-")[:100],
+                        })
+                    else:
+                        unman.append(fn)
+                        rows.append({"name": fn, "kind": "-", "stage": "blessed",
+                                     "owner": "-", "test": "-", "path": rel,
+                                     "what": first_comment_line(p)})
+    return rows, unman, problems
+
+
+# ---------------------------------------------------------------- registry io
+
+def read_registry():
+    rows = []
+    try:
+        with open(registry_path()) as f:
+            for line in f:
+                if not line.strip() or line.startswith("#"):
+                    continue
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) == len(COLUMNS):
+                    rows.append(dict(zip(COLUMNS, parts)))
+    except OSError:
+        pass
+    return rows
+
+
+def write_registry(rows):
+    rows = sorted(rows, key=lambda r: r["name"])
+    path = registry_path()
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("# GENERATED by `pds tools sync` — do not hand-edit (SPEC §6.4)\n")
+        f.write("# " + "\t".join(COLUMNS) + "\n")
+        for r in rows:
+            f.write("\t".join((r[c] or "-").replace("\t", " ") for c in COLUMNS) + "\n")
+    os.replace(tmp, path)
+    # the state dir is a git repo (like bots.tsv): commit so the registry has history
+    state = os.path.dirname(path)
+    if os.path.isdir(os.path.join(state, ".git")):
+        subprocess.run(["git", "-C", state, "add", "tools.tsv"], capture_output=True)
+        subprocess.run(["git", "-C", state, "commit", "-q", "-m", "tools sync"],
+                       capture_output=True)
+
+
+def write_catalog(rows, prefix):
+    """share/TOOLS.md — the reader-bot catalog. Regenerated every sync; deploy's
+    rsync --delete removes it and the deploy-hook sync recreates it: self-healing."""
+    by_stage = {"blessed": [], "prototype": [], "deprecated": []}
+    for r in rows:
+        by_stage.setdefault(r["stage"], []).append(r)
+    unman = [r for r in rows if r["owner"] == "-"]
+    lines = ["# Swarm tool catalog", "",
+             "_Generated by `pds tools sync` — do not edit. "
+             "%d blessed · %d prototype · %d deprecated · %d unmanifested._" % (
+                 len(by_stage["blessed"]), len(by_stage["prototype"]),
+                 len(by_stage["deprecated"]), len(unman)), ""]
+    for stage, title in (("blessed", "Blessed"), ("prototype", "Prototypes (self-declared)"),
+                         ("deprecated", "Deprecated (marked for removal)")):
+        if not by_stage.get(stage):
+            continue
+        lines += ["## " + title, ""]
+        for r in sorted(by_stage[stage], key=lambda r: r["name"]):
+            t = "·  test ✓" if r["test"] not in ("-",) and not r["test"].startswith("none:") else "· UNTESTED"
+            lines.append("- **%s** (%s, %s) — %s %s" % (
+                r["name"], r["kind"], r["owner"], r["what"],
+                t if stage == "blessed" else ""))
+        lines.append("")
+    try:
+        with open(os.path.join(prefix, "share", "TOOLS.md"), "w") as f:
+            f.write("\n".join(lines) + "\n")
+    except OSError as e:
+        print("!! catalog not written: %s" % e, file=sys.stderr)
+
+
+# ---------------------------------------------------------------- helpers
+
+def need_root(verb):
+    if os.geteuid() != 0:
+        os.execvp("sudo", ["sudo", "-n", sys.executable,
+                           os.path.abspath(__file__), verb] + sys.argv[2:])
+
+
+def caller_bot():
+    """Map the invoking Unix user to a bots.tsv name (col1 name, col3 user)."""
+    import getpass
+    user = os.environ.get("SUDO_USER") or getpass.getuser()
+    try:
+        with open(os.path.join(SWARM_ROOT, "state", "bots.tsv")) as f:
+            for line in f:
+                if line.startswith("#") or not line.strip():
+                    continue
+                p = line.split("\t")
+                if len(p) >= 3 and p[2].strip() == user:
+                    return p[0].strip()
+    except OSError:
+        pass
+    return user
+
+
+def is_real_test(test):
+    return test and test != "-" and not test.startswith("none:")
+
+
+def search_rows(rows, terms):
+    terms = [t.lower() for t in terms]
+    hits = []
+    for r in rows:
+        hay = (r["name"] + " " + r["what"]).lower()
+        if all(t in hay for t in terms):
+            hits.append(r)
+    return hits
+
+
+def print_rows(rows):
+    if not rows:
+        print("(no tools match)")
+        return
+    w = max(len(r["name"]) for r in rows)
+    for r in rows:
+        mark = {"prototype": " [prototype]", "deprecated": " [DEPRECATED]"}.get(r["stage"], "")
+        t = "" if is_real_test(r["test"]) else "  (untested)"
+        print("%-*s  %-8s %-10s  %s%s%s" % (w, r["name"], r["kind"], r["owner"],
+                                            r["what"], mark, t))
+
+
+# ---------------------------------------------------------------- verbs
+
+def cmd_sync(args):
+    need_root("sync")
+    prefix = args[0] if args else PREFIX
+    rows, unman, problems = scan_tree(prefix)
+    declared = [r for r in read_registry() if os.path.isabs(r["path"])]
+    # a graduated tool supersedes its old declaration (same name now scanned)
+    scanned_names = {r["name"] for r in rows}
+    declared = [r for r in declared if r["name"] not in scanned_names]
+    write_registry(rows + declared)
+    write_catalog(rows + declared, prefix)
+    untested = [r["name"] for r in rows if r["stage"] == "blessed" and not is_real_test(r["test"])]
+    print(">> tools sync: %d scanned (%d unmanifested) + %d declared prototypes"
+          % (len(rows), len(unman), len(declared)))
+    print(">> untested blessed: %d" % len(untested))
+    for p in problems:
+        print("!! manifest problem: %s" % p, file=sys.stderr)
+    return 1 if problems else 0
+
+
+def cmd_list(args):
+    rows = read_registry()
+    it = iter(args)
+    for a in it:
+        if a == "--kind":
+            k = next(it, ""); rows = [r for r in rows if r["kind"] == k]
+        elif a == "--stage":
+            s = next(it, ""); rows = [r for r in rows if r["stage"] == s]
+        elif a == "--owner":
+            o = next(it, ""); rows = [r for r in rows if r["owner"] == o]
+    print_rows(rows)
+    return 0
+
+
+def cmd_search(args):
+    if not args:
+        print("usage: pds tools search <terms…>", file=sys.stderr); return 2
+    print_rows(search_rows(read_registry(), args))
+    return 0
+
+
+def cmd_show(args):
+    if not args:
+        print("usage: pds tools show <name>", file=sys.stderr); return 2
+    name = args[0]
+    for r in read_registry():
+        if r["name"] == name:
+            for c in COLUMNS:
+                print("%-6s %s" % (c + ":", r[c]))
+            p = r["path"] if os.path.isabs(r["path"]) else os.path.join(PREFIX, r["path"])
+            if is_real_test(r["test"]):
+                repo = os.path.join(SWARM_ROOT, "projects", "pseudodragonswarm")
+                for t in r["test"].split():
+                    ok = os.path.isfile(os.path.join(repo, t)) or os.path.isfile(os.path.join(PREFIX, t))
+                    print("test file %s: %s" % (t, "present" if ok else "MISSING"))
+            print("exists: %s" % ("yes" if os.path.isfile(p) else "NO (stale row — run sync)"))
+            return 0
+    print("no tool '%s' in the registry (try: pds tools search %s)" % (name, name),
+          file=sys.stderr)
+    return 1
+
+
+def cmd_declare(args):
+    if not args:
+        print("usage: pds tool declare <path>", file=sys.stderr); return 2
+    path = os.path.abspath(args[0])
+    # validate BEFORE elevating so the error talks to the human, not sudo
+    if not os.path.isfile(path):
+        print("declare: no file at %s" % path, file=sys.stderr); return 1
+    if not os.access(path, os.X_OK):
+        print("declare: %s is not executable" % path, file=sys.stderr); return 1
+    man = parse_manifest(path)
+    if not man:
+        print("declare: %s has no #%% manifest block — add one first "
+              "(see docs/tool-registry.md §A)" % path, file=sys.stderr); return 1
+    problems = []
+    validate(man, path, problems)
+    if man.get("stage") != "prototype":
+        problems.append("declared tools must be stage: prototype (graduate moves them up)")
+    bot = caller_bot()
+    if os.environ.get("SUDO_USER") is None and os.geteuid() != 0 and man.get("owner") != bot:
+        problems.append("owner: '%s' must be the declaring bot ('%s')" % (man.get("owner"), bot))
+    if problems:
+        for p in problems:
+            print("declare: " + p, file=sys.stderr)
+        return 1
+    need_root("declare")
+    rows = [r for r in read_registry() if r["name"] != man["tool"]]
+    rows.append({"name": man["tool"], "kind": man["kind"], "stage": "prototype",
+                 "owner": man["owner"], "test": man.get("test", "-") or "-",
+                 "path": path, "what": man["what"][:100]})
+    write_registry(rows)
+    print(">> declared prototype '%s' (%s) — discoverable via `pds tools search`"
+          % (man["tool"], path))
+    return 0
+
+
+def cmd_new(args):
+    name, what, force = None, "", False
+    it = iter(args)
+    for a in it:
+        if a == "--what":
+            what = next(it, "")
+        elif a == "--force":
+            force = True
+        elif not a.startswith("-"):
+            name = a
+    if not name or not what:
+        print('usage: pds tool new <name> --what "one line" [--force]', file=sys.stderr)
+        return 2
+    # dedup at the moment of creation: search name tokens + the what line
+    terms = set(re.split(r"[^a-z0-9]+", (name + " " + what).lower())) - {"", "pds", "the", "a", "for"}
+    rows = read_registry()
+    hits = {r["name"]: r for t in terms for r in search_rows(rows, [t])}
+    exact = [r for r in rows if r["name"] == name]
+    if exact:
+        print("REFUSED: '%s' already exists (%s). Extend it instead." % (name, exact[0]["path"]),
+              file=sys.stderr)
+        return 1
+    if hits and not force:
+        print("REFUSED: possible duplicates — extend one of these or re-run with --force:",
+              file=sys.stderr)
+        for r in sorted(hits.values(), key=lambda r: r["name"])[:8]:
+            print("  %-24s %s" % (r["name"], r["what"]), file=sys.stderr)
+        return 1
+    dest = os.path.join(os.getcwd(), name)
+    if os.path.exists(dest):
+        print("new: %s already exists here" % dest, file=sys.stderr); return 1
+    with open(dest, "w") as f:
+        f.write("#!/usr/bin/env python3\n"
+                "#% tool: " + name + "\n"
+                "#% what: " + what[:100] + "\n"
+                "#% kind: cli\n"
+                "#% owner: " + caller_bot() + "\n"
+                "#% stage: prototype\n"
+                '"""' + name + " — " + what + '"""\n\n'
+                "# TODO: build me, then `pds tool declare " + name + "`;\n"
+                "# add a test and `pds tool graduate " + name + "` when it earns its keep.\n")
+    os.chmod(dest, 0o755)
+    print(">> scaffolded %s (stage: prototype). Declare it when it does something." % dest)
+    return 0
+
+
+def cmd_graduate(args):
+    name, dest = None, "libexec"
+    it = iter(args)
+    for a in it:
+        if a == "--dest":
+            dest = next(it, "libexec")
+        elif not a.startswith("-"):
+            name = a
+    if not name:
+        print("usage: pds tool graduate <name> [--dest libexec|plugins/<p>/libexec]",
+              file=sys.stderr)
+        return 2
+    row = next((r for r in read_registry() if r["name"] == name), None)
+    if not row or row["stage"] != "prototype" or not os.path.isabs(row["path"]):
+        print("graduate: '%s' is not a declared prototype" % name, file=sys.stderr); return 1
+    man = parse_manifest(row["path"]) or {}
+    repo = os.path.join(SWARM_ROOT, "projects", "pseudodragonswarm")
+    if not is_real_test(man.get("test", "-")):
+        print("REFUSED: '%s' has no test — the ratchet only admits tested tools.\n"
+              "Add `#%% test: tests/test_%s.py` (and the test) first." % (name, name.replace("-", "_")),
+              file=sys.stderr)
+        return 1
+    missing = [t for t in man["test"].split() if not os.path.isfile(os.path.join(repo, t))]
+    if missing:
+        print("REFUSED: declared test file(s) missing in repo: %s" % " ".join(missing),
+              file=sys.stderr)
+        return 1
+    need_root("graduate")
+    target = os.path.join(repo, dest, name)
+    if os.path.exists(target):
+        print("graduate: %s already exists" % target, file=sys.stderr); return 1
+    # move into the repo with stage flipped to blessed; the original moves (not copies)
+    # so the work/ copy can't drift from the blessed one — the scholar-mcp lesson
+    with open(row["path"], errors="replace") as f:
+        body = f.read()
+    body = re.sub(r"(#%\s*stage\s*:\s*)prototype", r"\1blessed", body, count=1)
+    with open(target, "w") as f:
+        f.write(body)
+    os.chmod(target, 0o755)
+    os.rename(row["path"], row["path"] + ".graduated")
+    print(">> graduated '%s' -> %s (old copy kept as %s.graduated — remove after commit)"
+          % (name, target, row["path"]))
+    print(">> now: commit the repo, `pds deploy` (sync runs inside it)")
+    return 0
+
+
+def cmd_deprecate(args):
+    if not args:
+        print("usage: pds tool deprecate <name>", file=sys.stderr); return 2
+    name = args[0]
+    row = next((r for r in read_registry() if r["name"] == name), None)
+    if not row:
+        print("deprecate: unknown tool '%s'" % name, file=sys.stderr); return 1
+    repo = os.path.join(SWARM_ROOT, "projects", "pseudodragonswarm")
+    path = row["path"] if os.path.isabs(row["path"]) else os.path.join(repo, row["path"])
+    if not os.path.isfile(path):
+        print("deprecate: no file at %s" % path, file=sys.stderr); return 1
+    need_root("deprecate")
+    with open(path, errors="replace") as f:
+        body = f.read()
+    body, n = re.subn(r"(#%\s*stage\s*:\s*)\w+", r"\1deprecated", body, count=1)
+    if not n:
+        print("deprecate: %s has no manifest stage line to flip" % path, file=sys.stderr)
+        return 1
+    with open(path, "w") as f:
+        f.write(body)
+    print(">> '%s' marked deprecated in %s — commit + deploy to make it registry-real"
+          % (name, path))
+    return 0
+
+
+def main(argv):
+    # both `pds tools <verb>` and `pds tool <verb>` land here with argv[0] tools|tool
+    args = argv[1:] if argv and argv[0] in ("tools", "tool") else list(argv)
+    verb = args[0] if args else "list"
+    rest = args[1:]
+    verbs = {"list": cmd_list, "search": cmd_search, "show": cmd_show, "sync": cmd_sync,
+             "declare": cmd_declare, "new": cmd_new, "graduate": cmd_graduate,
+             "deprecate": cmd_deprecate}
+    if verb not in verbs:
+        print(__doc__.split("\n\n")[-1], file=sys.stderr)
+        return 2
+    return verbs[verb](rest)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-corpus-ingest
+#% what: gateway-safe transcript embed into the keyhoe corpus — stop gateway, embed as corpus, restart
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 # pds-corpus-ingest — gateway-safe transcript ingest into the keyhoe corpus.
 #
 # Runs as ROOT (pds-corpus-ingest.timer, nightly after the transcript sync). Chroma 1.5.9

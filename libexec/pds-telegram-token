@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-telegram-token
+#% what: resolve a bot's Telegram token from the router vault — stdout only, never disk
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 # pds-telegram-token <bot> — resolve a bot's Telegram bot-token. Prints ONLY the
 # token to stdout; never writes it to disk, never echoes it elsewhere.
 #

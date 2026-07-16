@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+#% tool: pds-selfcheck
+#% what: post-change invariant suite (pds selfcheck/doctor) — artificer bypass, /opt perms, bridge, services
+#% kind: cli
+#% owner: hephaestus
+#% test: tests/test_selfcheck.py
+#% stage: blessed
 """pds-selfcheck — a fast, on-demand system status suite.
 
 Run it after any change to confirm the core invariants still hold: `pds selfcheck`. Each check is a

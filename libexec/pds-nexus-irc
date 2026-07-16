@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+#% tool: pds-nexus-irc
+#% what: the Nexus as an IRC bridge — Steve<->artificer #anvil work lane + worker rooms
+#% kind: daemon
+#% owner: hephaestus
+#% test: tests/test_nexus_irc.py
+#% stage: blessed
 """pds-nexus-irc — the Nexus as an IRC bridge for Steve<->artificer work, in two modes.
 
 The anvil with its custom console swapped for a local IRC channel. Steve talks to the

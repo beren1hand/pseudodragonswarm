@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+#% tool: pds-anvil
+#% what: the artificers' round-table — a locked, human-driven forum for the root-capable bots
+#% kind: daemon
+#% owner: hephaestus
+#% test: tests/test_anvil.py
+#% stage: blessed
 """pds-anvil — the artificers' round-table: a LOCKED, human-driven forum for the
 root-capable (sysadmin) bots.
 

@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+#% tool: pds-scotty-sweep
+#% what: Scotty's hourly health sweep — runs state/scotty/checks/*, alerts on transitions, report.json
+#% kind: daemon
+#% owner: scotty
+#% stage: blessed
 """pds-scotty-sweep — run Scotty's deterministic health checkups, write report.json.
 
 Runs as the low-privilege `scotty` user (systemd timer, as often as needed). Executes each

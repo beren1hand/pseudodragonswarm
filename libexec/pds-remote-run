@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-remote-run
+#% what: supervisor for continuous bots — tmux holding claude --continue --remote-control, respawns
+#% kind: daemon
+#% owner: hephaestus
+#% stage: blessed
 # pds-remote-run <bot> [--stop] — keep a bot's remote-control Claude session alive.
 #
 # The v2 supervisor for continuous / remote-control bots (the ones you reach in the

@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+#% tool: pds-remote-launch
+#% what: guarded engine launcher inside the bot's tmux pane — wake resumes, never reincarnates
+#% kind: cli
+#% owner: hephaestus
+#% test: tests/test_wake_never_fresh.sh
+#% stage: blessed
 # pds-remote-launch <bot> <iname> <workdir> <log> -- <claude-flags…>
 #
 # Runs INSIDE the bot's tmux pane (launched by pds-remote-run or `pds remote`).

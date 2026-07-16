@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+#% tool: pds-health
+#% what: does reality match the swarm manifest? — checks what SHOULD exist vs what DOES
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 """pds-health — does reality match the swarm manifest?
 
 The manifest (swarm.toml) declares what SHOULD exist. This checks what DOES:

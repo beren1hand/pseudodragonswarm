@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+#% tool: pdlib.sh
+#% what: shared bash library — the contract hub: message format, registry, secrets/engine seams
+#% kind: library
+#% owner: hephaestus
+#% test: tests/test_mail_roundtrip.sh tests/test_registry.sh
+#% stage: blessed
 # pdlib.sh — shared library for the pseudodragon CLI + tools. `source` me.
 # Pure bash. The contract hub: message format, registry, secrets/engine seams.
 

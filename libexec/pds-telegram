@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+#% tool: pds-telegram
+#% what: Telegram<->bots bridge — per-bot BotFather tokens via op, spooled replies, dead-letters failures
+#% kind: daemon
+#% owner: hephaestus
+#% stage: blessed
 """pds-telegram — bridge Telegram <-> pds bots. Each enabled bot has its
 own Telegram identity (its own BotFather token). stdlib only.
 

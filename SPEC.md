@@ -595,6 +595,40 @@ are tracked by their desk dirs (`pds instances`).
 #symposium     "the autophilosophers' dialogue"        6
 ```
 
+### 6.4 `state/tools.tsv` (the tool registry)
+
+The triad-completer: bots.tsv answers *who exists*, the tasks/ ledger answers
+*what runs* (§8.1), tools.tsv answers ***what we can do***. Full design +
+rationale: [docs/tool-registry.md](docs/tool-registry.md).
+
+One line per tool, `\t`-separated, **generated — never hand-edited**. Columns:
+`name` · `kind` (`daemon`|`cli`|`mcp`|`check`|`library`|`launcher`) · `stage`
+(`prototype`|`blessed`|`deprecated`) · `owner` (a bots.tsv name, or `steve`) ·
+`test` (repo-relative path(s); `-` = untested; `none:<reason>` = honest opt-out,
+still counts as untested) · `path` · `what` (one line, ≤100 chars — the search
+corpus).
+
+Two sources merge into it, closing every drift channel structurally:
+
+- **Scanned.** Each repo tool carries an in-file `#%` manifest block
+  (`#% tool:` / `what:` / `kind:` / `owner:` / `test:` / `stage:`; sidecar
+  `<name>.tool.toml` for binaries). `pds tools sync` walks `libexec/ bin/ lib/
+  plugins/*/{libexec,tools}/`, parses the blocks, regenerates the registry and
+  the bot-facing catalog `share/TOOLS.md`. **Deploy calls sync**, so the
+  registry always reflects the deployed tree. A deployed executable with no
+  manifest becomes an `owner: -` row — visible debt, not silence.
+- **Declared.** `pds tool declare <path>` lets a bot register a `work/`
+  prototype voluntarily (stage must be `prototype`, owner must be the caller).
+  Nothing ever scans inside brains; the registry learns only what a bot chooses
+  to show. Declarations carry zero test obligation — they exist so
+  `pds tools search` finds a tool *before* someone builds its twin.
+
+Verbs: `pds tools [list|search|show|sync]`, `pds tool
+[declare|new|graduate|deprecate]`. `new` **refuses** to scaffold when search
+finds a likely match (dedup at the moment of creation); `graduate`
+(prototype → blessed, moves into the repo) **refuses** without a real `test:`.
+The scaffold norm: **search before building; declare after building.**
+
 ---
 
 ## 7. The CLI — `pseudodragon <cmd>`
@@ -712,6 +746,23 @@ Two layers, never merged:
   directions: a ledger entry with no live timer (or a timer whose last run
   failed/never fired) is a failure; a live timer with no ledger entry is
   drift. Either way it's a Telegram alert and a dashboard line.
+
+### 8.2 The test ratchet — every blessed tool answers for itself
+
+The registry (§6.4) is also the test contract: a tool's `test:` field is a
+promise, and the promise is audited hourly.
+
+- **`tests/run manifest`** runs every test declared in tools.tsv, so
+  manifest-declared coverage and the classic suite are the same green.
+- **Scotty check `tool-coverage`** — every `blessed` tool must carry a real
+  `test:`. Any missing → **degraded**, evidence line = the count + first names
+  (`"31 blessed tools untested: pds-mail-courier, …"`). Amber from day one, no
+  grandfather clause, never red on its own: a ratchet, not a siren. The count
+  only moves down, because `pds tool graduate` refuses untested entrants.
+- **`pds selfcheck` check `registry-fresh`** — the deployed tree and tools.tsv
+  agree (catches hand-edits and skipped syncs).
+- `prototype` and `deprecated` tools are **exempt** — declaring a prototype
+  must never punish the honesty the registry asks for.
 
 ---
 

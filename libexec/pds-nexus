@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+#% tool: pds-nexus
+#% what: classify + deliver undirected mail from comms/nexus/inbox — honors to:, @mentions, else classifies
+#% kind: daemon
+#% owner: hephaestus
+#% test: tests/test_coalesce.py
+#% stage: blessed
 """nexus — classify + deliver undirected mail dropped in comms/nexus/inbox.
 
 Mechanism, not policy: honors an explicit `to:` bot, else matches an @mention or
