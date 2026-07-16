@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+#% tool: pds-chores-mcp
+#% what: Poppins's chores + reminder-schedule MCP — per-person daily chores + negotiable reminder times
+#% kind: mcp
+#% owner: poppins
+#% test: plugins/household/tests/test_escalation_engine.py
+#% stage: blessed
 """pds-chores-mcp — Poppins's household chores + reminder schedule (a FastMCP server).
 
 Per-person DAILY chores, plus a negotiable per-person reminder TIME. A child negotiates their

@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-recommend-model
+#% what: inspect the box, print the recommended Ollama model tag (keys off VRAM/RAM) for the installer
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 # pds-recommend-model — inspect the box, print the recommended Ollama model on
 # stdout (just the model tag), with reasoning on stderr. Used by the installer's
 # Ollama path. Keys off the larger of discrete VRAM or ~system memory, since

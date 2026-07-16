@@ -1,4 +1,9 @@
 #!/bin/sh
+#% tool: pds-scholar-keydrop
+#% what: drop the Semantic Scholar key from op to a bot's tmpfs file — bot never holds the vault token
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 # pds-scholar-keydrop <bot> [op-ref] — resolve the Semantic Scholar API key from 1Password and
 # drop it to a tmpfs file the bot can read, so a least-privilege bot gets ITS key WITHOUT ever
 # holding the op service-account token. Meant to run as root from a per-bot `ExecStartPre=+`.

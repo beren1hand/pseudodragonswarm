@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+#% tool: pkg.sh
+#% what: portable host-detection + package-install seam shared by preflight disclosure and the installer
+#% kind: library
+#% owner: hephaestus
+#% test: tests/test-pkg.sh
+#% stage: blessed
 # pkg.sh — portable host detection + package-install seam. `source` me.
 # Mirrors the lib/secrets/<backend> + lib/engine/<engine> idiom: ONE place that both the
 # disclosure (pds-preflight) and the installer (install.sh, pds-vm-provision) read from,

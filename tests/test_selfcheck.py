@@ -99,8 +99,59 @@ ok, detail = sc.check_core_services(is_active=lambda u: u != "b.service", servic
 check("services: one down -> FAIL (names it)", ok is False and "b.service" in detail)
 
 
+# --- check_registry_fresh ---------------------------------------------------------------------
+# A fixture prefix with a REAL pds-tools (the scanner check_registry_fresh loads) + one manifested
+# demo tool, and a matching state/tools.tsv. Then perturb the tsv to prove drift is caught.
+DEMO = ("#!/usr/bin/env python3\n#% tool: pds-demo\n#% what: a demo tool\n#% kind: cli\n"
+        "#% owner: hephaestus\n#% stage: blessed\nprint('demo')\n")
+COLS = "name\tkind\tstage\towner\ttest\tpath\twhat"
+
+
+def mkregistry(extra_rows="", drop_demo=False):
+    pfx = tempfile.mkdtemp(); _tmp.append(pfx)
+    sr = tempfile.mkdtemp(); _tmp.append(sr)
+    os.makedirs(os.path.join(pfx, "libexec")); os.makedirs(os.path.join(sr, "state"))
+    shutil.copy(os.path.join(LIBEXEC, "pds-tools"), os.path.join(pfx, "libexec", "pds-tools"))
+    os.chmod(os.path.join(pfx, "libexec", "pds-tools"), 0o755)
+    with open(os.path.join(pfx, "libexec", "pds-demo"), "w") as f:
+        f.write(DEMO)
+    os.chmod(os.path.join(pfx, "libexec", "pds-demo"), 0o755)
+    rows = ["# " + COLS,
+            "pds-tools\tcli\tblessed\thephaestus\ttests/test_tools_registry.py\tlibexec/pds-tools\tthe registry"]
+    if not drop_demo:
+        rows.append("pds-demo\tcli\tblessed\thephaestus\t-\tlibexec/pds-demo\ta demo tool")
+    if extra_rows:
+        rows.append(extra_rows)
+    with open(os.path.join(sr, "state", "tools.tsv"), "w") as f:
+        f.write("\n".join(rows) + "\n")
+    return pfx, sr
+
+
+pfx, sr = mkregistry()
+ok, detail = sc.check_registry_fresh(pfx, sr)
+check("registry: tsv matches deployed tree -> PASS", ok is True)
+
+pfx, sr = mkregistry(extra_rows="pds-ghost\tcli\tblessed\thephaestus\t-\tlibexec/pds-ghost\tgone")
+ok, detail = sc.check_registry_fresh(pfx, sr)
+check("registry: a row with no file on disk -> FAIL (stale)", ok is False and "stale" in detail)
+
+pfx, sr = mkregistry(drop_demo=True)
+ok, detail = sc.check_registry_fresh(pfx, sr)
+check("registry: a deployed tool absent from the tsv -> FAIL (unsynced)", ok is False and "unsynced" in detail)
+
+ok, detail = sc.check_registry_fresh(tempfile.mkdtemp(), tempfile.mkdtemp())
+check("registry: no scanner/registry present -> skipped (PASS)", ok is True and "skipped" in detail)
+
+
+print()
+if _fails:
+    print("FAILED (%d): %s" % (len(_fails), "; ".join(_fails)))
 for d in _tmp:
     shutil.rmtree(d, ignore_errors=True)
+# Guard the exit: `unittest discover` imports every test_*.py, so a module-level sys.exit would
+# abort discovery. Only enforce the code when run as a script (the standalone runner in tests/run).
+if __name__ == "__main__":
+    sys.exit(1 if _fails else 0)
 print()
 if _fails:
     print("FAILED: %d" % len(_fails)); sys.exit(1)

@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-nudge
+#% what: deliver a scheduled turn into a bot's own thread — the resurrection-correct primitive (ruling 1)
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 # pds-nudge <bot> <prompt…> — deliver a scheduled turn into a bot's OWN thread.
 #
 # The resurrection-correct primitive for scheduled bot work (charter ruling 1):

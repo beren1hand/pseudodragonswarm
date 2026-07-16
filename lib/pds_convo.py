@@ -1,3 +1,9 @@
+#% tool: pds_convo.py
+#% what: shared serial conversation engine for the nexus — one-turn loop, $N budget cap, {OVER} routing
+#% kind: library
+#% owner: hephaestus
+#% test: tests/test_convo.py tests/test_over_and_budget.py tests/test_notation.py
+#% stage: blessed
 """pds_convo — the shared conversation engine for the nexus family.
 
 The reliability story for any room with >1 bot, in one place so every front-end

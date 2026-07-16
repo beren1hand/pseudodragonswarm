@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-persona
+#% what: run a stable of persona-pseudodragons under one shared unix user (model B)
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 # pds-persona — run a stable of persona-pseudodragons under ONE shared unix user.
 #
 # Model B (Steve, 2026-07-09): "a bot is a session; each persona a pseudodragon of its own,

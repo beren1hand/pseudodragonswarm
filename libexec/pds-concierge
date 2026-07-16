@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+#% tool: pds-concierge
+#% what: Telegram concierge fronting a stable of persona-pseudodragons under one user (model B)
+#% kind: daemon
+#% owner: hephaestus
+#% stage: blessed
 """pds-concierge <concierge-user> <domain> — a Telegram concierge fronting a stable of
 persona-pseudodragons (model B).
 

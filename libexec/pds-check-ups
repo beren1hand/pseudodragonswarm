@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-check-ups
+#% what: Scotty check — is the box on protected power and does software know (NUT/apcupsd + battery %)
+#% kind: check
+#% owner: scotty
+#% stage: blessed
 # pds-check-ups — is the box protected against power loss, and does software know?
 #   NUT (upsc) or apcupsd (apcaccess) present + a UPS answering -> OK (+ battery %)
 #   monitoring installed but UPS not answering                  -> DOWN

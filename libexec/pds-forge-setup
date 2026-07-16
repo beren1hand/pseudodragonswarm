@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+#% tool: pds-forge-setup
+#% what: bring up the forge's loopback ngircd IRC bus reproducibly (install, config, start)
+#% kind: cli
+#% owner: hephaestus
+#% test: tests/test-forge-setup.sh
+#% stage: blessed
 # pds-forge-setup — bring up the forge's IRC bus reproducibly.
 #
 # Turns the hand-run "install ngircd, drop a config, start the daemon" into one

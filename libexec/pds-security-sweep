@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-security-sweep
+#% what: the deterministic no-LLM hourly security sweep (runs as Tron, zero-priv) — report + bmail on drift
+#% kind: daemon
+#% owner: tron
+#% stage: blessed
 # pds-security-sweep — the deterministic, no-LLM security sweep. Runs as the security bot (zero
 # privilege). Cheap, sleepy, hourly. Privileged checks go through root-owned
 # verdict-only wrappers. Writes a report; bmails the sysadmin (and an assistant,

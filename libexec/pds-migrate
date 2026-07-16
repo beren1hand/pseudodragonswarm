@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-migrate
+#% what: reconcile an existing swarm into v0.2, manifest-driven — scaffold each bot the v0.2 way
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 # pds-migrate — reconcile an existing swarm INTO v0.2, driven by the manifest.
 #
 # Reads swarm.toml (from `pds discover`) and, for each bot, scaffolds it the v0.2

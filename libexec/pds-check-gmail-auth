@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+#% tool: pds-check-gmail-auth
+#% what: verdict-only probe: does Jane's Gmail OAuth still work (real refresh), not just token-present
+#% kind: check
+#% owner: scotty
+#% stage: blessed
 """pds-check-gmail-auth — verdict-only health probe for Jane's Gmail authorization.
 
 A "core-task test": does Jane's Gmail OAuth actually still WORK, not just "is a token file

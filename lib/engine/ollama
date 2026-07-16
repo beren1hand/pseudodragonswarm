@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: ollama
+#% what: ollama engine adapter — free local no-auth; stdin {system,prompt} JSON in, reply out
+#% kind: library
+#% owner: hephaestus
+#% stage: blessed
 # ollama engine — read {"system":..,"prompt":..} JSON on stdin, print the reply.
 # Free, local, no-auth. Uses OLLAMA_HOST + OLLAMA_MODEL from the environment.
 set -euo pipefail

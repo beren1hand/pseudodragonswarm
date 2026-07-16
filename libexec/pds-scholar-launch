@@ -1,4 +1,9 @@
 #!/bin/sh
+#% tool: pds-scholar-launch
+#% what: the command a bot's .mcp.json runs for the scholar server — loads its key from tmpfs, then execs it
+#% kind: launcher
+#% owner: hephaestus
+#% stage: blessed
 # pds-scholar-launch — the command a bot's .mcp.json runs for the `scholar` server. It reads the
 # bot's Semantic Scholar key from its tmpfs drop (provisioned by pds-scholar-keydrop) into the
 # environment, then execs the scholar MCP server. No key file -> the server starts OpenAlex-only.

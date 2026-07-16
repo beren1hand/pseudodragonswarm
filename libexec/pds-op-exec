@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-op-exec
+#% what: exec a command with op:// env refs resolved in memory — no plaintext secret ever hits disk
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 # pds-op-exec — exec a command with 1Password `op://…` env references resolved IN MEMORY.
 #
 # Used to start a service that needs a secret (e.g. PDS_IRC_PASS) without ever writing the

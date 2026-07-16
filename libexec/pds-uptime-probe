@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-uptime-probe
+#% what: snapshot each local bot's live-session uptime into state/uptime.tsv (tmux session-created)
+#% kind: daemon
+#% owner: hephaestus
+#% stage: blessed
 # pds-uptime-probe — snapshot each LOCAL bot's live-session uptime into state/uptime.tsv.
 # Runs on a short timer. up_since = tmux #{session_created} (authoritative), so a restarted
 # session correctly resets. The log is the infrastructure record of who's up + since when;

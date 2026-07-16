@@ -132,6 +132,39 @@ def check_telegram_bridge(swarm_root, is_active=systemctl_active, now=None):
     return True, "active; 0 failed; %s" % note
 
 
+def check_registry_fresh(prefix, swarm_root):
+    """The generated tool registry (state/tools.tsv, SPEC §6.4) must match the deployed tree:
+    every scanned tool present, none stale, no malformed manifest. Catches a hand-edit or a
+    deploy that skipped `pds tools sync` — the drift the 'generated, never hand-edited' rule
+    forbids. Compares by loading the scanner (pds-tools) and diffing its scan against the file."""
+    tools_py = os.path.join(prefix, "libexec", "pds-tools")
+    reg = os.path.join(swarm_root, "state", "tools.tsv")
+    if not os.path.isfile(tools_py) or not os.path.isfile(reg):
+        return True, "registry or scanner absent — skipped"
+    try:
+        from importlib.machinery import SourceFileLoader
+        m = SourceFileLoader("pds_tools_selfcheck", tools_py).load_module()
+        m.PREFIX, m.SWARM_ROOT = prefix, swarm_root
+        scanned, _unman, problems = m.scan_tree(prefix)
+        scanned_names = {r["name"] for r in scanned}
+        # registry rows with a repo-RELATIVE path are the scanned ones; absolute = declared protos
+        reg_scanned = {r["name"] for r in m.read_registry() if not os.path.isabs(r["path"])}
+    except Exception as e:
+        return False, "could not verify registry: %s" % e
+    if problems:
+        return False, "%d manifest problem(s), e.g. %s" % (len(problems), problems[0])
+    missing = sorted(scanned_names - reg_scanned)   # deployed but not in the registry
+    stale = sorted(reg_scanned - scanned_names)     # in the registry but no longer deployed
+    if missing or stale:
+        bits = []
+        if missing:
+            bits.append("%d unsynced (%s)" % (len(missing), ", ".join(missing[:3])))
+        if stale:
+            bits.append("%d stale (%s)" % (len(stale), ", ".join(stale[:3])))
+        return False, "drift: " + "; ".join(bits) + " — run: pds tools sync"
+    return True, "%d tools in sync with the deployed tree" % len(scanned_names)
+
+
 DEFAULT_CORE_SERVICES = ["pds-telegram.service", "pds-nexus.service", "pds-corpus.service"]
 
 
@@ -152,6 +185,7 @@ def run_checks(conf):
         ("opt-traversable", check_opt_traversable(pfx)),
         ("telegram-bridge", check_telegram_bridge(sr)),
         ("core-services", check_core_services()),
+        ("registry-fresh", check_registry_fresh(pfx, sr)),
     ]
 
 

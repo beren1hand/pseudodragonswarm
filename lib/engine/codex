@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+#% tool: codex
+#% what: codex engine adapter — drive OpenAI Codex CLI non-interactively; stdin JSON in, reply out
+#% kind: library
+#% owner: hephaestus
+#% test: tests/test_codex_engine.sh
+#% stage: blessed
 # codex engine — drive OpenAI Codex CLI non-interactively.
 # Read {"system":..,"prompt":..} JSON on stdin, print the reply on stdout.
 #

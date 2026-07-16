@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+#% tool: pds-symposium
+#% what: the Nexus's conversation face — a human + bots converse as peers over IRC
+#% kind: cli
+#% owner: hephaestus
+#% test: tests/test_symposium.py
+#% stage: blessed
 """pds-symposium — the Nexus's CONVERSATION face: a human + bots converse as PEERS over IRC.
 
 Where #anvil is the full-power sysadmin room (Steve dispatches, bots execute), a symposium is a

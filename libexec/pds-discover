@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+#% tool: pds-discover
+#% what: bootstrap a swarm.toml manifest from an existing pre-manifest swarm (one entry per bot)
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 """pds-discover — bootstrap a swarm manifest from an existing (pre-manifest) swarm.
 
 The manifest (swarm.toml) is the swarm's single source of truth: one entry per bot

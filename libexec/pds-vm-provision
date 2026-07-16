@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+#% tool: pds-vm-provision
+#% what: create a fresh named Ubuntu-cloud KVM/libvirt VM from scratch (root, idempotent, won't clobber)
+#% kind: cli
+#% owner: hephaestus
+#% test: none:needs a VM
+#% stage: blessed
 # pds-vm-provision — create a fresh, NAMED Ubuntu-cloud KVM/libvirt VM from scratch
 # (multi-VM: each gets its own dir, key, disk, libvirt domain `pds-<name>`).
 # Run as root. Idempotent on the shared base image; refuses to clobber an existing VM.

@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-check-swarm-vitals
+#% what: Scotty check — swarm plumbing: held bots (wake-failed), stuck mail queue, repo hygiene
+#% kind: check
+#% owner: scotty
+#% stage: blessed
 # pds-check-swarm-vitals — the swarm's own plumbing, in one engineer check:
 #   held bots        state/wake-failed/* (ruling 1 holds — a bot refused to wake)  -> DOWN
 #   mail queue       comms/mail-out/<host>/*.msg older than 30 min                 -> DEGRADED

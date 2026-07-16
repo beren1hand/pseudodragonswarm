@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-ingest-worker
+#% what: drain the ingest spool (root, path-fired) — each KEY:value request dropped by pds ingest
+#% kind: daemon
+#% owner: hephaestus
+#% stage: blessed
 # pds-ingest-worker — drain the ingest spool (root; fired by pds-ingest.path the
 # moment a request lands, so "the bot only needs to say: here's the resource").
 # Each request is a small KEY: value file dropped by `pds ingest` from any bot.

@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+#% tool: pds-vm-bake
+#% what: bake a golden cloud image so per-VM create is a fast clone+boot, not a full install
+#% kind: cli
+#% owner: hephaestus
+#% test: none:needs a VM
+#% stage: blessed
 # pds-vm-bake <engine> [--release noble] [--force] — bake a GOLDEN cloud image so per-VM
 # `vm create` becomes a fast clone+boot instead of a full apt+engine install.
 #

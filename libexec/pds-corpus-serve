@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+#% tool: pds-corpus-serve
+#% what: corpus gateway daemon — bot-facing half; holds chroma open so bots query read-only over the socket
+#% kind: daemon
+#% owner: hephaestus
+#% test: tests/test_corpus_gateway_live.sh
+#% stage: blessed
 """pds-corpus-serve — the corpus gateway DAEMON (the bot-facing half of the gateway).
 
 WHY a daemon: chromadb opens its sqlite store READ-WRITE even to *query* (WAL/lock),

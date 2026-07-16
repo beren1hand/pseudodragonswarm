@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-reap
+#% what: sleep idle non-roster interactive bot sessions to reclaim memory (wake=resume, so it's free)
+#% kind: daemon
+#% owner: hephaestus
+#% stage: blessed
 # pds-reap — sleep idle, non-roster INTERACTIVE bot sessions to reclaim memory.
 #
 # The uptime doctrine: state is resumable (wake=resume), so an idle session is pure

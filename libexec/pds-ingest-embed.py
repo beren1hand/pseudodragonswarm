@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+#% tool: pds-ingest-embed.py
+#% what: general write side of the corpus gateway — embed a resource into a corpus as the corpus user
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 """pds-ingest-embed — the GENERAL write side of the corpus gateway.
 
 Runs as the `corpus` user (sole RW principal over the corpora) with the gateway

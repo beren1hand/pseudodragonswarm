@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-codex-launch
+#% what: codex twin of pds-remote-launch — start/resume a codex bot's interactive session in its tmux pane
+#% kind: launcher
+#% owner: hephaestus
+#% stage: blessed
 # pds-codex-launch <bot> <brain> <log> — start/resume a codex bot's INTERACTIVE session.
 #
 # The codex twin of pds-remote-launch: runs INSIDE the bot's tmux pane (launched

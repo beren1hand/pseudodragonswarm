@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+#% tool: pds-forge
+#% what: the nexus as IRC orchestrator for reliable bot-to-bot talk — one serial loop, budget, {OVER}
+#% kind: daemon
+#% owner: hephaestus
+#% test: tests/test_irc_parsing.py tests/test_forge_pass.py tests/test_forge_reconnect.py tests/test_conn_buffering.py
+#% stage: blessed
 """pds-forge — the nexus as an IRC orchestrator for RELIABLE bot-to-bot conversations.
 
 A single serial loop is the whole trick: only the orchestrator dispatches, ONE turn at a

@@ -1,4 +1,9 @@
 #!/bin/sh
+#% tool: pds-scholar-keypush
+#% what: Lair-side: push the Semantic Scholar key from op to a peer host's tmpfs keyfile over SSH
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 # pds-scholar-keypush — (Lair-side) push the Semantic Scholar key from 1Password to the tmpfs
 # keyfile of scholar-using bots on PEER hosts, over SSH. This is the cross-machine sibling of
 # pds-scholar-keydrop: the peer never holds the op vault token — the Lair resolves the secret and

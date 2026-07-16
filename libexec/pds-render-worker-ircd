@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-render-worker-ircd
+#% what: render the worker ngircd config with the server password pulled from op into tmpfs, never on disk
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 # pds-render-worker-ircd — render the worker ngircd config with the server password pulled from
 # 1Password into tmpfs (/run), so the plaintext secret NEVER lands on persistent disk.
 #

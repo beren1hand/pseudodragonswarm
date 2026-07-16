@@ -76,7 +76,13 @@ assert_contains "CODEX_MODEL passed as -m"         "$(cat "$PDS_TEST_ARGV_LOG")"
 unset CODEX_MODEL
 
 # === capture-never-empty: codex absent ======================================
-WITH_PATH="/usr/bin:/bin"          # real dirs (python3 present) but NO codex
+# Build a PATH with the adapter's prereqs (python3 + cat, used before the guard) but
+# genuinely NO codex. Do NOT use /usr/bin here — the box may now ship a real codex there,
+# which would defeat the absence simulation and make the adapter hit the auth path instead.
+NOCODEX="$TMP/nocodex"; mkdir -p "$NOCODEX"
+# bash: env -i launches the adapter via this PATH; python3 + cat: used before the guard.
+for b in bash python3 cat; do ln -sf "$(command -v "$b")" "$NOCODEX/$b"; done
+WITH_PATH="$NOCODEX"
 out="$(run_adapter '{"system":"","prompt":"hi"}')"
 assert_contains "codex-absent degrades non-empty"  "$out" "not installed"
 [ -n "$out" ] && _ok "codex-absent output is non-empty" || _no "codex-absent output is non-empty"

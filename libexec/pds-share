@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+#% tool: pds-share
+#% what: give a bot an SFTP drop zone with a symmetric human+bot default ACL (rwX both, nothing wider)
+#% kind: cli
+#% owner: hephaestus
+#% test: tests/test-share.sh
+#% stage: blessed
 # pds share <bot> [dir] — give a bot a drop zone the human can SFTP into and the bot can
 # read AND reorganize, regardless of umask. The Unix answer: a symmetric default ACL granting
 # BOTH the human and the bot rwX (access + default), nothing wider.

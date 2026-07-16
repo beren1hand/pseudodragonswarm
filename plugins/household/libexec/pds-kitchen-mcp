@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+#% tool: pds-kitchen-mcp
+#% what: Poppins's kitchen-camera MCP — snapshots named kitchen regions + watch-for notes for a vision check
+#% kind: mcp
+#% owner: poppins
+#% stage: blessed
 """pds-kitchen-mcp — Poppins's kitchen camera (a FastMCP server).
 
 The `cameras` service (Docker, http://localhost:8787) exposes named kitchen REGIONS, each with

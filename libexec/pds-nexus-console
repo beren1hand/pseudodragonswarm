@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+#% tool: pds-nexus-console
+#% what: web read+drive console for a worker deliberation room (e.g. swanson+autoneblo)
+#% kind: daemon
+#% owner: hephaestus
+#% test: tests/test_nexus_console.py
+#% stage: blessed
 """pds-nexus-console <thread> — a web console for a WORKER deliberation room.
 
 A read+drive front-end for one worker room (e.g. #idea_situation: swanson + autoneblo). It is the

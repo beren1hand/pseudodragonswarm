@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+#% tool: pds-scholar-mcp
+#% what: bot-side scholarly-literature MCP — six tools over the live academic web (Semantic Scholar/OpenAlex)
+#% kind: mcp
+#% owner: hephaestus
+#% stage: blessed
 """pds-scholar-mcp — the bot-side scholarly-literature client (a FastMCP server).
 
 Swanson runs THIS as an MCP server. It exposes six tools over the LIVE academic web

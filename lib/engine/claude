@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+#% tool: claude
+#% what: claude engine adapter — headless Claude Code via stdin JSON; session_id+resume = per-room memory
+#% kind: library
+#% owner: hephaestus
+#% test: tests/test_adapter_contract.py
+#% stage: blessed
 # claude engine (FIRST-CLASS) — drive Claude Code headless.
 # Read {"system":..,"prompt":..,"session_id":..,"resume":..} JSON on stdin, print the reply.
 # session_id+resume = per-room conversational memory: the runtime keeps one Claude session

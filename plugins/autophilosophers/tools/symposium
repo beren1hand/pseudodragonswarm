@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: symposium
+#% what: orchestrate a 3-voice philosophical dialogue over swarm mail+responses; no external deps
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 # symposium "<question>" — a 3-voice philosophical dialogue (autophilosophers plugin).
 # Posts the question to each philosopher in turn; each sees the running thread.
 # Pure orchestration over the swarm's mail + responses; no external deps.

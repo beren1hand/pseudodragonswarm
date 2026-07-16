@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-ledger-reconcile
+#% what: reconcile the task ledger with systemd reality — dry-run lists ledger rows to add for live units
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 # pds-ledger-reconcile — reconcile the task ledger with systemd reality.
 #
 #   dry-run (default): print the exact rows to ADD (a live pds-* unit with no ledger

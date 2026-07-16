@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-preflight
+#% what: check the box CAN install + disclose what it'll do before any sudo — print-only, never mutates
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 # pds-preflight — check the box CAN do the install, and disclose what it'll do,
 # BEFORE anything is installed or any sudo is invoked. Print-only + assess; never
 # mutates the box, never escalates (the y/N consent gate lives in `setup`).

@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: sudoers-verdict
+#% what: root verdict-only sudoers audit — OK/DRIFT per bot vs freedom tier; never prints file contents
+#% kind: check
+#% owner: tron
+#% stage: blessed
 # sudoers-verdict — runs as ROOT, via the security bot's single narrow sudo grant.
 # Checks each sysadmin bot's sudoers against the configured SYSADMIN_FREEDOM tier
 # and prints ONLY a verdict per bot ("OK <bot>" / "DRIFT <bot>: <reason>").

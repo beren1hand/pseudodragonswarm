@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+#% tool: pds-nexus-web
+#% what: read-only web reader for the nexus thread logs — a human-legible companion to WeeChat/Goguma
+#% kind: daemon
+#% owner: hephaestus
+#% test: tests/test_nexus_web.py
+#% stage: blessed
 """pds-nexus-web — a read-only web reader for the nexus thread logs.
 
 The IRC transport (WeeChat / Goguma) is fine for the bots but ugly for a human: it splits a

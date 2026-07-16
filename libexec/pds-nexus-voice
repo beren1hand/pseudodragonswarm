@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+#% tool: pds-nexus-voice
+#% what: voice/conversation ingress of the nexus — capture state machine, cleaning, convention routing
+#% kind: daemon
+#% owner: hephaestus
+#% test: tests/test_nexus_voice.py tests/test_voice_tail.py
+#% stage: blessed
 """pds-nexus-voice — the voice/conversation ingress of the nexus dispatcher.
 
 The mail nexus (`pds-nexus`) delivers undirected bot-mail. This is its

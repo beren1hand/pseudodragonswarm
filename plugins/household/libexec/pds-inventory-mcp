@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+#% tool: pds-inventory-mcp
+#% what: shared household-inventory MCP — system-wide consumables stock/low/shopping-list, any inv-group bot
+#% kind: mcp
+#% owner: poppins
+#% stage: blessed
 """pds-inventory-mcp — the shared household-inventory client (a FastMCP server).
 
 A SYSTEM-WIDE, multi-bot store of consumables (food + household items): what's in stock,

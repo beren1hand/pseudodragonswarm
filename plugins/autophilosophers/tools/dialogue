@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: dialogue
+#% what: generate a multi-round autophilosopher dialogue, rendered as markdown (local claude -p, no swarm)
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 # dialogue — generate a multi-round dialogue between autophilosopher personas and render
 # it as a pretty markdown file. LOCAL (uses `claude -p`, Opus by default); no swarm, no
 # Telegram. Reads each persona from an installed bot brain or this plugin's roles/.

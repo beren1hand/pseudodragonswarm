@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+#% tool: pds-diarize.py
+#% what: speaker-aware transcription (WhisperX + pyannote) — the diarizing half of the interview pipeline
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 """pds-diarize — speaker-aware transcription (WhisperX + pyannote).
 
 Rescued 2026-07-06 from the autosteve-rag interview pipeline

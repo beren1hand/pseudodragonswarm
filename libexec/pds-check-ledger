@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-check-ledger
+#% what: Scotty check — diff task ledger vs systemd reality both ways (dead promised job / undocumented unit)
+#% kind: check
+#% owner: scotty
+#% stage: blessed
 # pds-check-ledger — SPEC §8.1: systemd does, git knows, Scotty audits.
 # Diffs the task ledger (tasks/*.task) against systemd reality, BOTH directions:
 #   ledger entry dead/missing  -> DOWN  (a promised job isn't running)

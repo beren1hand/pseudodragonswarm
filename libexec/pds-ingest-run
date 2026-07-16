@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-ingest-run
+#% what: process one ingest request end-to-end (root) — resource+corpus in, embedded chunks out
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 # pds-ingest-run — process ONE ingest request end-to-end (root).
 #
 #   pds-ingest-run --resource <url|file> --corpus <name> [--title T]

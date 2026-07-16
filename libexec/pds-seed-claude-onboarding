@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+#% tool: pds-seed-claude-onboarding
+#% what: pre-accept Claude Code onboarding + workspace trust for a bot so a fresh session won't stall
+#% kind: cli
+#% owner: hephaestus
+#% test: tests/test_onboarding_seed.py
+#% stage: blessed
 """Pre-accept Claude Code onboarding + workspace trust for a bot.
 
 A fresh `claude` session stalls on the welcome/theme picker and then the workspace

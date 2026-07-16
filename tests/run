@@ -7,6 +7,7 @@
 #   tests/run            # everything (live integration auto-skips)
 #   tests/run py         # only the python unittest suite
 #   tests/run sh         # only the bash checks
+#   tests/run manifest   # run every test each tool PROMISES in its #% manifest (SPEC §8.2)
 #   PDS_TEST_LIVE=1 tests/run     # also run the live end-to-end smoke
 #   sudo PDS_TEST_ROOT=1 tests/run sh   # full keytab ownership invariants
 set -uo pipefail
@@ -52,11 +53,51 @@ run_sh(){
   done
 }
 
+# run_manifest — the test ratchet's runner (SPEC §8.2): run every test file a tool
+# PROMISES in its #% manifest `test:` line. Reads the promises straight from the repo's
+# manifests (self-contained; no deployed registry needed), dedupes, and — crucially —
+# FAILS on a declared-but-absent test file, so a tool can't claim coverage it doesn't have.
+# `none:<reason>` opt-outs are skipped (honest, still counts as untested in tool-coverage).
+run_manifest(){
+  echo "== manifest-declared tests (every tool's #% test: promise) =="
+  local QUARANTINE=" test_nexus_irc.py "
+  local promises
+  # Drop whole `none:<reason>` opt-out lines BEFORE the space-split — the reason text
+  # ("none:needs a VM") contains spaces and would otherwise leak "a"/"VM" as fake tests.
+  promises=$(grep -rhoE '^#%[[:space:]]*test:[[:space:]]*.+$' \
+               "$REPO"/libexec "$REPO"/bin "$REPO"/lib "$REPO"/plugins 2>/dev/null \
+             | sed -E 's/^#%[[:space:]]*test:[[:space:]]*//' \
+             | grep -vE '^none:' | tr ' ' '\n' \
+             | grep -vE '^(none:|$)' | sort -u)
+  [ -n "$promises" ] || { echo "  (no #% test: promises found)"; return; }
+  local t f base mod
+  for t in $promises; do
+    base="$(basename "$t")"
+    case "$QUARANTINE" in *" $base "*) echo "-- $t — QUARANTINED (tracked) --"; continue;; esac
+    f="$REPO/$t"
+    if [ ! -e "$f" ]; then
+      echo "-- $t — MISSING: a tool promises this test but the file is absent"; rc=1; continue
+    fi
+    echo "-- $t --"
+    if [ "${t##*.}" = py ]; then
+      if grep -q 'import unittest' "$f"; then
+        mod="$(echo "${t%.py}" | tr / .)"          # tests/test_foo.py -> tests.test_foo
+        ( cd "$REPO" && python3 -m unittest "$mod" ) || rc=1
+      else
+        ( cd "$REPO" && python3 "$f" ) || rc=1      # standalone main()+sys.exit script
+      fi
+    else
+      ( cd "$REPO" && bash "$f" ) >/dev/null 2>&1 && echo "  ok" || { echo "  FAIL (rerun: bash $t)"; rc=1; }
+    fi
+  done
+}
+
 case "$WHICH" in
   py)  run_py ;;
   sh)  run_sh ;;
+  manifest) run_manifest ;;
   all) run_py; run_sh ;;
-  *)   echo "usage: tests/run [all|py|sh]"; exit 2 ;;
+  *)   echo "usage: tests/run [all|py|sh|manifest]"; exit 2 ;;
 esac
 
 echo

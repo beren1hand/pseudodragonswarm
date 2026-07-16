@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+#% tool: pds-gpp
+#% what: the door to the Genuine People Personalities — list/summon philosopher personas
+#% kind: cli
+#% owner: hephaestus
+#% stage: blessed
 """pds-gpp — the door to the Genuine People Personalities.
 
     gpp                     list every available persona, grouped by tradition

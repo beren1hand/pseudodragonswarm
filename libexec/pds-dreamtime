@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#% tool: pds-dreamtime
+#% what: the swarm's nightly rest-and-recollection hour — delivers the dreamtime turn to each bot
+#% kind: daemon
+#% owner: hephaestus
+#% stage: blessed
 # pds-dreamtime — the swarm's rest-and-recollection hour (nightly timer).
 #
 # The philosophical commitment, built into the architecture (see
