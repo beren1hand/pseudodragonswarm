@@ -3,6 +3,7 @@
 #% what: Telegram<->bots bridge — per-bot BotFather tokens via op, spooled replies, dead-letters failures
 #% kind: daemon
 #% owner: hephaestus
+#% test: tests/test_telegram_spool.py
 #% stage: blessed
 """pds-telegram — bridge Telegram <-> pds bots. Each enabled bot has its
 own Telegram identity (its own BotFather token). stdlib only.
@@ -31,6 +32,34 @@ def strip_md(s):
     s = re.sub(r"^\s{0,3}#{1,6}\s+", "", s, flags=re.M)         # # headings
     s = re.sub(r"^(\s*)[-*]\s+", r"\1• ", s, flags=re.M)        # - bullets -> •
     return s
+
+
+def parse_spool_name(basename):
+    """A spooled outgoing file is named `tg-<bot>-<chat>-<ts>.<ext>`. Return (bot, chat), or
+    None if malformed (caller drops the file). The bot name itself may contain hyphens, so we
+    rsplit from the right — <chat> and <ts> are the last two hyphen fields, whatever the bot is."""
+    stem = basename.rsplit(".", 1)[0]          # drop .reply / .photo
+    if not stem.startswith("tg-"):
+        return None
+    try:
+        bot, chat, _ts = stem[3:].rsplit("-", 2)
+    except ValueError:
+        return None
+    if not bot or not chat:
+        return None
+    return bot, chat
+
+
+def deadletter(path):
+    """A send we FAILED to deliver: move it to responses/failed/ so it's visible + recoverable,
+    NOT silently dropped (the old code logged 'out' and deleted regardless of the API result)."""
+    try:
+        d = os.path.join(os.path.dirname(path), "failed")
+        os.makedirs(d, exist_ok=True)
+        os.replace(path, os.path.join(d, os.path.basename(path)))
+    except OSError:
+        pass
+
 
 CONF = "/etc/pseudodragonswarm/pds.conf"
 TG_LIST = "/etc/pseudodragonswarm/telegram.conf"
@@ -202,16 +231,6 @@ def main():
         except Exception:
             pass
 
-    def deadletter(path):
-        # A send we FAILED to deliver: move it to responses/failed/ so it's visible + recoverable,
-        # NOT silently dropped (the old code logged 'out' and deleted regardless of the API result).
-        try:
-            d = os.path.join(os.path.dirname(path), "failed")
-            os.makedirs(d, exist_ok=True)
-            os.replace(path, os.path.join(d, os.path.basename(path)))
-        except OSError:
-            pass
-
     log("pds-telegram start; enabled=%s" % enabled_bots())
     offsets, tokens, pending = {}, {}, {}
     while True:
@@ -272,11 +291,10 @@ def main():
                 api(tokens[b], "sendChatAction", chat_id=c, action="typing")
         # outgoing: replies the bots spooled for Telegram
         for f in sorted(glob.glob(os.path.join(resp, "tg-*.reply"))):
-            base = os.path.basename(f)[:-6][3:]      # strip ".reply" then "tg-"
-            try:
-                bot, chat, _ = base.rsplit("-", 2)
-            except ValueError:
+            parsed = parse_spool_name(os.path.basename(f))
+            if not parsed:
                 os.remove(f); continue
+            bot, chat = parsed
             tok = tokens.get(bot) or token_for(bot, prefix)
             r = api(tok, "sendMessage", chat_id=chat, text=strip_md(open(f).read())[:4000]) \
                 if tok else {"ok": False, "description": "no telegram token for %s" % bot}
@@ -289,11 +307,10 @@ def main():
             pending.pop((bot, chat), None)
         # outgoing photos the bots spooled (send_photo tool): file holds '<img_path>\n<caption>'
         for f in sorted(glob.glob(os.path.join(resp, "tg-*.photo"))):
-            base = os.path.basename(f)[:-6][3:]      # strip ".photo" then "tg-"
-            try:
-                bot, chat, _ = base.rsplit("-", 2)
-            except ValueError:
+            parsed = parse_spool_name(os.path.basename(f))
+            if not parsed:
                 os.remove(f); continue
+            bot, chat = parsed
             tok = tokens.get(bot) or token_for(bot, prefix)
             lines = open(f).read().split("\n", 1)
             img_path, caption = lines[0].strip(), (lines[1].strip() if len(lines) > 1 else "")
