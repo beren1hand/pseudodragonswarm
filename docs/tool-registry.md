@@ -150,14 +150,21 @@ corner (they don't: grants reference tools by name).
 
 ## F. The phases
 
-| phase | what lands | size |
+| phase | what lands | status |
 |-------|-----------|------|
-| 0 | this doc ratified; SPEC §6.4 + §8.2 added | ½ day |
-| 1 | scanner + `pds tools` verbs + manifests backfilled onto all libexec/plugin tools + deploy hook + share/TOOLS.md + scaffold norm | 1–2 days |
-| 2 | `tests/run manifest` + `tool-coverage` Scotty check + `registry-fresh` selfcheck | 1 day |
-| 3 | `pds grant`/`revoke` + grants ledger | 1–2 days |
-| 4 | bot self-assessment campaign: each bot (driven via `--print`, Steve-gated) writes `outputs/toolkit.toml` (tools used / wished / prototyped) + `outputs/test-spec.md` (its major features + what "working" means); artificers aggregate → dedup wishes against registry, turn specs into tests bot-by-bot, graduate worthy prototypes | rolling |
-| 5 | hygiene: reconcile known duplicates (scholar-mcp, inventory-mcp), deprecate stale tools, sweep the ~155 human-home launchers into the catalog or out | rolling |
+| 0 | this doc ratified; SPEC §6.4 + §8.2 added | ✅ done 2026-07-16 |
+| 1 | scanner + `pds tools` verbs + deploy hook + share/TOOLS.md + Tier-1 manifests | ✅ done (commit 4f61af8) |
+| 1b | manifests backfilled onto ALL remaining libexec/lib/plugin tools — registry fully manifested, zero `owner:-` rows | ✅ done (commit ead6dac) |
+| 2 | `tests/run manifest` + `tool-coverage` Scotty check (live, in report.json) + `registry-fresh` selfcheck | ✅ done (commit ead6dac) |
+| 3 | `pds grant`/`revoke` + grants ledger | ⬜ next |
+| 4 | bot self-assessment campaign: each bot (driven via `--print`, Steve-gated) writes `outputs/toolkit.toml` (tools used / wished / prototyped) + `outputs/test-spec.md` (its major features + what "working" means); artificers aggregate → dedup wishes against registry, turn specs into tests bot-by-bot, graduate worthy prototypes | ⬜ rolling |
+| 5 | hygiene: reconcile known duplicates (scholar-mcp, inventory-mcp), deprecate stale tools, sweep the ~155 human-home launchers into the catalog or out; **burn down the 47 untested-blessed count** (a test per tool, ratchet only falls) | ⬜ rolling |
+
+**Live state after Phase 2 (2026-07-16):** 74 tools registered, 0 unmanifested,
+**47/74 blessed untested** — the amber count the ratchet now reports hourly.
+`pds selfcheck` = 5 checks green (incl. registry-fresh). The `tool-coverage`
+Scotty check is a LIVE `state/scotty/checks/` file (like `unit-tests`), not
+repo-tracked — a fresh install seeds it the same way Scotty grows any check.
 
 ## G. What this deliberately does NOT do
 
