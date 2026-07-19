@@ -1,0 +1,13 @@
+[Unit]
+Description=pseudodragon — the postman delivers %i's unseen mail (batched, stamped, flocked)
+# StartLimit: if delivery keeps failing (bot won't wake), stop re-firing and go to a
+# visible failed state instead of spinning — mail is never lost, it waits in new/.
+StartLimitIntervalSec=300
+StartLimitBurst=6
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/pseudodragonswarm/libexec/pds-nexus-postman --once %i
+# throttle path-unit re-triggers (DirectoryNotEmpty is level- not edge-triggered)
+ExecStartPost=/bin/sleep 5

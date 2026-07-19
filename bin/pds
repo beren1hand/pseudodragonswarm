@@ -988,6 +988,37 @@ cmd_msg(){
   pds_msg_write "$from" "$to" "$subj" none "" "$body"
 }
 
+# mail — read YOUR OWN Maildir (the postmaster spine's read side, for manual-policy
+# bots and humans). Uses the PASSWD home of the invoking uid — supervised sessions run
+# HOME=brain, but postfix delivers to the passwd home; $HOME would look in the wrong
+# place for exactly the bots that need this. list = headers of unseen; read = print
+# each unseen message and mark it seen (new/ -> cur/, move-don't-delete).
+cmd_mail(){
+  local md mode="${1:-list}" f base
+  md="$(getent passwd "$(id -un)" | cut -d: -f6)/Maildir"
+  [ -d "$md/new" ] || { echo "no mail (no Maildir at $md)"; return 0; }
+  case "$mode" in
+    list)
+      local n=0
+      for f in "$md/new"/*; do [ -f "$f" ] || continue; n=$((n+1))
+        awk 'BEGIN{IGNORECASE=1} /^(From|Subject|Date):/{print "  "$0} /^$/{exit}' "$f"; echo
+      done
+      [ "$n" -eq 0 ] && echo "no unseen mail" || echo "$n unseen — 'pds mail read' prints + marks seen"
+      ;;
+    read)
+      mkdir -p "$md/cur"
+      local any=0
+      for f in "$md/new"/*; do [ -f "$f" ] || continue; any=1
+        echo "════════════════════════════════════════"; cat "$f"; echo
+        base="$(basename "$f")"; case "$base" in *:2,*) ;; *) base="$base:2,S";; esac
+        mv "$f" "$md/cur/$base"
+      done
+      [ "$any" -eq 0 ] && echo "no unseen mail"
+      ;;
+    *) die "usage: mail [list|read]";;
+  esac
+}
+
 # msg-deliver — the RECEIVING half of cross-machine mail. Reads one message file on
 # stdin, validates the 'to:' header names a LOCAL bot, and lands it atomically in that
 # bot's inbox. Invoked over SSH by a peer machine's courier (typically as a forced
@@ -2148,6 +2179,7 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   wake <bot>                THE wake path: resume a sleeping bot's thread (no-op if awake; never fresh)
   relocate-brain <bot> <brains/group/dir> [--dry-run]   move a bot's brain (legible layout; username unchanged)
   msg --from X --to Y [--subject S] "body"   bot-to-bot mail
+  mail [list|read]                           your own Maildir: list unseen / print + mark seen
   inbox [bot] [--read [N] | --done <N|all>]   list/read/archive a bot's mail
                             (archives into archive/<YYYY-MM>/; no bot = the invoking bot)
   ledger [check | reconcile [--apply [--prune]]]   audit / reconcile the task ledger vs systemd
@@ -2264,6 +2296,7 @@ case "$cmd" in
   init-ingest) cmd_init_ingest;;
   relocate-brain) cmd_relocate_brain "$@";;
   msg) cmd_msg "$@";;
+  mail) cmd_mail "$@";;
   msg-deliver) cmd_msg_deliver "$@";;
   inbox) cmd_inbox "$@";;
   ledger) cmd_ledger "$@";;

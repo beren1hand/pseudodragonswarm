@@ -1,0 +1,12 @@
+[Unit]
+Description=pseudodragon — wake-on-mail: %i's Maildir gained unseen mail, run the postman
+# Assumes the bot's passwd home is brains/%i (the registry-legible shape). A bot with an
+# odd home gets a drop-in overriding DirectoryNotEmpty. Enable ONLY for bots whose postman
+# policy is 'deliver' — on a 'manual' bot this path would re-fire against held mail.
+
+[Path]
+DirectoryNotEmpty=/var/lib/pseudodragonswarm/brains/%i/Maildir/new
+MakeDirectory=false
+
+[Install]
+WantedBy=multi-user.target
