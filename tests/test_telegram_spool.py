@@ -38,16 +38,6 @@ class SpoolNameTest(unittest.TestCase):
         self.assertEqual(tg.parse_spool_name("tg-two-part--100123-1720.reply"),
                          ("two-part", "-100123"))
 
-    def test_group_chat_id_is_a_known_limitation(self):
-        # Group chat ids are NEGATIVE (e.g. -1001234). The hyphen-delimited spool name
-        # `tg-<bot>-<chat>-<ts>` can't represent them unambiguously — the leading '-' reads as a
-        # field separator, so rsplit mis-splits (bot gains a trailing '-', chat loses its sign).
-        # This is WHY group replies use council's direct TG_TOKEN path, not the spool; today every
-        # spooled chat is a private (positive) id. Pinned so a future group-via-spool feature MUST
-        # fix the naming first (see comms/todo/open/telegram-spool-negative-chat.md).
-        self.assertEqual(tg.parse_spool_name("tg-scotty--1001234-1720.reply"),
-                         ("scotty-", "1001234"))
-
     def test_malformed_returns_none(self):
         self.assertIsNone(tg.parse_spool_name("tg-onlyonefield.reply"))
         self.assertIsNone(tg.parse_spool_name("garbage-no-prefix.reply"))
