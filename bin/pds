@@ -1009,6 +1009,11 @@ _mail_unseen(){ local md="$1" f
 }
 cmd_mail(){
   local md mode="${1:-list}" f base stem fl
+  # status needs no Maildir of your own — it surveys the fleet's (root; self-elevates)
+  if [ "$mode" = status ]; then
+    [ "$(id -u)" -ne 0 ] && exec sudo "$PDS_PREFIX/libexec/pds-nexus-postman" --status
+    exec "$PDS_PREFIX/libexec/pds-nexus-postman" --status
+  fi
   md="$(getent passwd "$(id -un)" | cut -d: -f6)/Maildir"
   [ -d "$md" ] || { echo "no mail (no Maildir at $md)"; return 0; }
   case "$mode" in
@@ -1033,12 +1038,6 @@ cmd_mail(){
         mv "$f" "$md/cur/${stem}:2,${fl}"
       done < <(_mail_unseen "$md")
       [ "$any" -eq 0 ] && echo "no unseen mail"
-      ;;
-    status)
-      # fleet-wide unseen counts + lanes (root: crosses user Maildirs) — how the
-      # human plays postmaster-general ("Hephaestus, you have a bmail from arges")
-      if [ "$(id -u)" -ne 0 ]; then exec sudo "$PDS_PREFIX/libexec/pds-nexus-postman" --status; fi
-      exec "$PDS_PREFIX/libexec/pds-nexus-postman" --status
       ;;
     *) die "usage: mail [list|read|status]";;
   esac
