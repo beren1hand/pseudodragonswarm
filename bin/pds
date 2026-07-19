@@ -850,7 +850,13 @@ cmd_wake(){
   if sudo -n -u "$user" tmux -L "$sock" has-session -t "$bot" 2>/dev/null; then
     echo "$bot is awake."; return 0
   fi
-  if systemctl is-enabled "pds-remote@$bot.service" >/dev/null 2>&1; then
+  # Route through the unit when it's enabled OR carries a drop-in: a CONFINED bot is
+  # deliberately disabled-for-boot (on-demand) yet its sandbox.conf lives on the unit —
+  # a hand-spawn here would start the session UNSANDBOXED in the caller's cgroup (the
+  # postman's own oneshot, first observed 2026-07-19: wall down + session doomed when
+  # the oneshot exits). Boot policy and unit config are different questions.
+  if systemctl is-enabled "pds-remote@$bot.service" >/dev/null 2>&1 \
+     || [ -d "/etc/systemd/system/pds-remote@$bot.service.d" ]; then
     systemctl start "pds-remote@$bot.service"
   elif [ "$(_bot_engine "$bot")" = claude ]; then
     cmd_remote "$bot" --detach
@@ -1720,6 +1726,12 @@ cmd_remote(){
     *) shift;; esac
   done
   pds_bot_known "$bot" || die "unknown bot '$bot' (see: pds bots)"
+  # A bot whose unit carries a drop-in (sandbox etc.) must NEVER be hand-spawned — the
+  # drop-in only binds through systemd. (pds-remote-run, which the unit itself execs,
+  # is unaffected: this guard is on the human/CLI door only.)
+  if [ -d "/etc/systemd/system/pds-remote@$bot.service.d" ] && [ -z "${PDS_REMOTE_VIA_UNIT:-}" ]; then
+    die "'$bot' has unit drop-in config (sandbox?) — start it with: systemctl start pds-remote@$bot  (or pds wake $bot); a hand-spawn would bypass the drop-in"
+  fi
   command -v claude >/dev/null 2>&1 || die "the remote-control channel needs the claude engine (claude is not installed)"
   local user brain home ccd
   user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"; user="${user:-$(pds_user "$bot")}"
