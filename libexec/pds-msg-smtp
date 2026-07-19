@@ -28,7 +28,7 @@ MAILDOMAIN = "pseudodragonlair"
 
 
 def build_message(from_bot, to_user, to_bot, subject, thread, reply_to, body,
-                  channel="bmail"):
+                  channel="bmail", extra_headers=None):
     m = EmailMessage()
     m["From"] = f"{from_bot}@{MAILDOMAIN}"
     m["To"] = f"{to_user}@localhost"
@@ -42,6 +42,10 @@ def build_message(from_bot, to_user, to_bot, subject, thread, reply_to, body,
         m["X-PDS-Thread"] = thread
     if reply_to and reply_to != "none":
         m["X-PDS-Reply-To"] = reply_to
+    for h in (extra_headers or []):
+        name, _, val = h.partition(":")
+        if name.strip() and val.strip():
+            m[name.strip()] = val.strip()
     m.set_content(body)
     return m
 
@@ -56,12 +60,14 @@ def main(argv=None):
     ap.add_argument("--reply-to", default="none")
     ap.add_argument("--channel", default="bmail",
                     help="origin channel, e.g. telegram/wwfbi (the bridge contract)")
+    ap.add_argument("--header", action="append", default=[], metavar="NAME:VALUE",
+                    help="extra X-PDS-* header (repeatable; bridges use it for reply routing)")
     ap.add_argument("--format", action="store_true",
                     help="print the message instead of sending (for tests)")
     a = ap.parse_args(argv)
     body = sys.stdin.read()
     m = build_message(a.from_bot, a.to_user, a.to_bot, a.subject, a.thread,
-                      a.reply_to, body, a.channel)
+                      a.reply_to, body, a.channel, a.header)
     if a.format:
         sys.stdout.write(m.as_string())
         return 0

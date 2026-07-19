@@ -45,10 +45,16 @@ for bot in $(pds_bots); do
   if [ "$up" -lt "$THRESH" ]; then
     echo "  - $bot: up only $((up/60))m (< $((THRESH/60))m) — not seasoned enough to dream"; skipped=$((skipped+1)); continue
   fi
+  # the ACTIVITY gate: uptime says "long enough", this says "and something happened" —
+  # a quiet bot is not handed the hour just for existing (rest is already happening)
+  if ! "$PDS_PREFIX/libexec/pds-dream-gate" check "$bot" "$(pds_brain "$bot")" >/dev/null 2>&1; then
+    echo "  - $bot: quiet since the last dream — nothing to recollect"; skipped=$((skipped+1)); continue
+  fi
   user="$(pds_bot_user "$bot")"; sock="pds-$bot"
   if sudo -n -u "$user" tmux -L "$sock" send-keys -t "$bot" -- "$PROMPT" 2>/dev/null && \
      sleep 1 && sudo -n -u "$user" tmux -L "$sock" send-keys -t "$bot" Enter 2>/dev/null; then
     echo "  * $bot: practicing (up $((up/3600))h)"; practiced=$((practiced+1))
+    "$PDS_PREFIX/libexec/pds-dream-gate" record "$bot" "$(pds_brain "$bot")" 2>/dev/null || true
   else
     echo "  ! $bot: could not deliver the hour"; skipped=$((skipped+1))
   fi

@@ -182,6 +182,13 @@ def compose_delivery(msgs, now_str):
             body = "(unreadable body)"
         parts.append(f"──── ({i}/{n}) from {_sender(m)} via {chan} — \"{subj}\" — {date} ────")
         parts.append(body)
+        # channel messages carry their return path: the bridge's reply spool
+        tg_chat = m.get("X-PDS-TG-Chat")
+        if tg_chat:
+            to_bot = m.get("X-PDS-To-Bot", "")
+            parts.append(f"   ↳ to answer this one: write the reply as plain text to "
+                         f"comms/responses/tg-{to_bot}-{tg_chat}-$(date +%s).reply "
+                         f"(the telegram bridge ships it to the chat, then removes the file)")
     parts.append("[end of mail — the postman only delivers; reply with pds msg]")
     return "\n".join(parts)
 

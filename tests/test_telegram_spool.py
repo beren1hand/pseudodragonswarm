@@ -91,5 +91,47 @@ class StripMdTest(unittest.TestCase):
         self.assertEqual(tg.strip_md(plain), plain)
 
 
+class SpineTest(unittest.TestCase):
+    """The postmaster-spine seams: policy routing + kernel-proven spool attribution."""
+
+    def setUp(self):
+        self.swarm = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.swarm, "state", "postman"))
+        import pwd as _pwd
+        self.me = _pwd.getpwuid(os.getuid()).pw_name
+        with open(os.path.join(self.swarm, "state", "bots.tsv"), "w") as f:
+            f.write("mybot\trole\t%s\tcore\tbrains/mybot\tuniversal\tlair\n" % self.me)
+            f.write("ghostbot\trole\tno-such-user-xyz\tcore\t\tuniversal\tlair\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.swarm, ignore_errors=True)
+
+    def test_spine_deliver_routes_by_postman_policy(self):
+        self.assertFalse(tg.spine_deliver(self.swarm, "mybot", "telegram/wwfbi"))
+        with open(os.path.join(self.swarm, "state", "postman", "policy.tsv"), "w") as f:
+            f.write("mybot\ttelegram\tdeliver\n")
+        self.assertTrue(tg.spine_deliver(self.swarm, "mybot", "telegram/wwfbi"))
+        self.assertFalse(tg.spine_deliver(self.swarm, "mybot", "bmail"))
+
+    def test_spool_owner_ok_accepts_own_file(self):
+        f = os.path.join(self.swarm, "tg-mybot-1-2.reply")
+        open(f, "w").write("hi")
+        self.assertTrue(tg.spool_owner_ok(f, "mybot", self.swarm))
+
+    def test_spool_owner_ok_rejects_wrong_owner(self):
+        # file owned by me, but the named bot maps to a nonexistent user -> reject
+        f = os.path.join(self.swarm, "tg-ghostbot-1-2.reply")
+        open(f, "w").write("hi")
+        self.assertFalse(tg.spool_owner_ok(f, "ghostbot", self.swarm))
+
+    def test_spool_owner_ok_accepts_root_owned(self):
+        # root-owned files pass (the bridge/framework may stage system messages)
+        self.assertTrue(tg.spool_owner_ok("/etc/hostname", "anybot", self.swarm))
+
+    def test_local_stamp_has_date_and_time(self):
+        s = tg.local_stamp()
+        self.assertRegex(s, r"^\w{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}")
+
+
 if __name__ == "__main__":
     unittest.main()

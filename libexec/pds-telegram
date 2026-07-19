@@ -17,7 +17,7 @@ we pick that up and sendMessage it back to C. So the core bot loop is unchanged.
 Config: /etc/pseudodragonswarm/telegram.conf = one enabled bot name per line.
 Token:  1Password  op://router/Telegram - <Bot>/password  (via pds-telegram-token).
 """
-import glob, json, os, re, secrets, subprocess, threading, time, urllib.parse, urllib.request
+import glob, json, os, pwd, re, secrets, subprocess, threading, time, urllib.parse, urllib.request
 
 
 def strip_md(s):
@@ -142,6 +142,61 @@ def load_roster(swarm, bot):
     except OSError:
         pass
     return roster
+
+
+def local_stamp():
+    """Real-world clock for every delivery — bots must know what time it is (the
+    'Poppins thinks Nick is asleep' fix): stamp at the delivery seam, every path."""
+    return time.strftime("%a %Y-%m-%d %H:%M %Z")
+
+
+_pm = None
+
+
+def _postman():
+    """The postman module (policy_for / bot_user) loaded from beside this file —
+    one source of truth for delivery policy; the bridge never grows its own."""
+    global _pm
+    if _pm is None:
+        from importlib.machinery import SourceFileLoader
+        _pm = SourceFileLoader("pds_postman", os.path.join(
+            os.path.dirname(os.path.realpath(__file__)), "pds-nexus-postman")).load_module()
+    return _pm
+
+
+def spine_deliver(swarm, bot, chan):
+    """Is this bot x channel lane on the postmaster spine (postman policy 'deliver')?"""
+    pol = os.path.join(swarm, "state", "postman", "policy.tsv")
+    return _postman().policy_for(bot, chan, pol) == "deliver"
+
+
+def spine_submit(libexec, swarm, bot, speaker, chan, chat_s, body):
+    """Inbound telegram -> mail on the spine. One message = one mail; the postman
+    (wake-on-mail path unit) carries it the last mile; the reply recipe rides in
+    X-PDS-TG-Chat and the bot answers via the same reply spool as everyone else."""
+    user = _postman().bot_user(bot, os.path.join(swarm, "state", "bots.tsv"))
+    subj = (body.strip().split("\n")[0])[:70]
+    r = subprocess.run([os.path.join(libexec, "pds-msg-smtp"),
+                        "--from", speaker or "telegram", "--to-user", user, "--to-bot", bot,
+                        "--subject", subj, "--channel", chan,
+                        "--header", "X-PDS-TG-Chat:%s" % chat_s],
+                       input=body, capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def spool_owner_ok(path, bot, swarm):
+    """Kernel-proven sender attribution for the OUTBOUND spool: the .reply/.photo file
+    must be owned by the bot it claims to speak for (or root). The spool dir is
+    group-writable — without this, any bot could put words in any bot's telegram
+    mouth just by picking the right filename."""
+    try:
+        st = os.stat(path)
+        if st.st_uid == 0:
+            return True
+        u = _postman().bot_user(bot, os.path.join(swarm, "state", "bots.tsv"))
+        return st.st_uid == pwd.getpwnam(u).pw_uid
+    except (OSError, KeyError):
+        return False
 
 
 def write_inbox(swarm, bot, body, reply_to, thread="", frm="telegram"):
@@ -348,17 +403,36 @@ def main():
                 sender = ((msg.get("from") or {}).get("first_name") or "").strip() \
                     if ctype in ("group", "supergroup") else ""
 
+                chan = "telegram/%s" % thread                  # the spine's channel string
                 if poll_scope(swarm, bot) == "telegram":
-                    # episodic / per-thread poller bot (e.g. Poppins) — UNCHANGED path
+                    # episodic / per-thread poller bot (e.g. Poppins) — legacy path,
+                    # now clock-stamped so the bot knows what time it actually is
                     frm = thread if roster else "telegram"     # attribute to the person when rostered
-                    write_inbox(swarm, bot, body,
+                    write_inbox(swarm, bot, "[%s] %s" % (local_stamp(), body),
                                 "cli:tg-%s-%s-%d" % (bot, chat, int(time.time())), thread, frm)
                     pending[(bot, chat_s)] = time.time()       # show "typing…" until the reply ships
                     log("in  %s <- %s [%s]: %.50s" % (bot, chat, thread, body))
-                else:
-                    # continuous bot -> inject into its ONE live session ("one canonical Langdon")
+                elif spine_deliver(swarm, bot, chan):
+                    # SPINE lane: submit as mail; the postman wakes + injects (batched,
+                    # stamped, flocked) and the bot answers via the reply spool below.
                     speaker = sender or (thread if roster else "")
-                    prompt = ("[%s] %s" % (speaker, body)) if speaker else body
+                    if spine_submit(os.path.join(prefix, "libexec"), swarm, bot,
+                                    speaker, chan, chat_s, body):
+                        pending[(bot, chat_s)] = time.time()
+                        log("in  %s <- %s [%s] (spine): %.50s" % (bot, chat, speaker or "?", body))
+                    else:
+                        log("SPINE-FAIL %s <- %s (postmaster down?) — falling back to session" % (bot, chat))
+                        threading.Thread(target=_session_ask,
+                                         args=(prefix, bot, chat, tok,
+                                               "[%s] [%s] %s" % (local_stamp(), speaker or "telegram", body),
+                                               pending, (bot, chat_s), log),
+                                         daemon=True).start()
+                else:
+                    # continuous bot -> inject into its ONE live session ("one canonical Langdon"),
+                    # clock-stamped like every other delivery seam
+                    speaker = sender or (thread if roster else "")
+                    prompt = "[%s] [%s] %s" % (local_stamp(), speaker, body) if speaker \
+                        else "[%s] %s" % (local_stamp(), body)
                     pending[(bot, chat_s)] = time.time()
                     log("in  %s <- %s [%s] (session): %.50s" % (bot, chat, speaker or "?", body))
                     threading.Thread(target=_session_ask,
@@ -377,6 +451,9 @@ def main():
             if not parsed:
                 os.remove(f); continue
             bot, chat = parsed
+            if not spool_owner_ok(f, bot, swarm):
+                log("SPOOF? %s not owned by %s — dead-lettered" % (os.path.basename(f), bot))
+                deadletter(f); continue
             tok = tokens.get(bot) or token_for(bot, prefix)
             r = api(tok, "sendMessage", chat_id=chat, text=strip_md(open(f).read())[:4000]) \
                 if tok else {"ok": False, "description": "no telegram token for %s" % bot}
@@ -393,6 +470,9 @@ def main():
             if not parsed:
                 os.remove(f); continue
             bot, chat = parsed
+            if not spool_owner_ok(f, bot, swarm):
+                log("SPOOF? %s not owned by %s — dead-lettered" % (os.path.basename(f), bot))
+                deadletter(f); continue
             tok = tokens.get(bot) or token_for(bot, prefix)
             lines = open(f).read().split("\n", 1)
             img_path, caption = lines[0].strip(), (lines[1].strip() if len(lines) > 1 else "")

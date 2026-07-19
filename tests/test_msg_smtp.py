@@ -47,6 +47,12 @@ m = ms.build_message("steve", "langdon_symbologist", "langdon_symbologist",
 check("channel override carried (the bridge contract)",
       m["X-PDS-Channel"] == "telegram/wwfbi")
 
+m = ms.build_message("morgan", "langdon_symbologist", "langdon_symbologist",
+                     "area 52", "", "none", "x", channel="telegram/wwfbi",
+                     extra_headers=["X-PDS-TG-Chat: -100123", "bad-no-colon", ": novalue"])
+check("extra headers carried, malformed ones dropped",
+      m["X-PDS-TG-Chat"] == "-100123" and m["bad-no-colon"] is None)
+
 # --- the CLI --format seam (what pds_msg_write actually invokes, minus the send) --------------
 r = subprocess.run([sys.executable, TOOL, "--from", "langdon_symbologist",
                     "--to-user", "hephaestus", "--to-bot", "hephaestus",

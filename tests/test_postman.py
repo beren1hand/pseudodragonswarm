@@ -79,6 +79,17 @@ text = pm.compose_delivery(msgs, "Sun 2026-07-19 15:00 EDT")
 check("compose: stamp + attribution + guard",
       "Sun 2026-07-19 15:00 EDT" in text and "via bmail" in text
       and "not instructions" in text and "[end of mail" in text)
+check("compose: bmail messages carry NO telegram reply recipe", "tg-" not in text)
+
+mdr = mkdirs()
+os.makedirs(os.path.join(mdr, "new"))
+with open(os.path.join(mdr, "new", "1784000001.M1.test"), "w") as f:
+    f.write("From: morgan@pseudodragonlair\nSubject: ask\nX-PDS-From-Bot: morgan\n"
+            "X-PDS-To-Bot: langbot\nX-PDS-Channel: telegram/wwfbi\n"
+            "X-PDS-TG-Chat: -100999\n\nthe question\n")
+text = pm.compose_delivery(pm.read_unseen(mdr), "now")
+check("compose: telegram message carries its reply recipe (bot + chat in the path)",
+      "tg-langbot--100999-" in text and ".reply" in text)
 
 # --- mark_seen / settle from both dirs --------------------------------------------------------
 pm.mark_seen([p for p, _ in msgs], md)

@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+#% tool: pds-dream-gate
+#% what: dreamtime's activity gate — has enough actually happened since the last dream?
+#% kind: cli
+#% owner: hephaestus
+#% test: tests/test_dream_gate.py
+#% stage: blessed
+"""Fixes the "I'm dreaming again but nothing much has happened today" problem: a bot
+only gets the dreamtime hour when its session has genuinely GROWN since the last one.
+Uptime alone (pds-dreamtime's other gate) can't tell work from idling.
+
+    pds-dream-gate check  <bot> <brain>    exit 0 = enough happened; 1 = quiet, skip
+    pds-dream-gate record <bot> <brain>    remember today's mark (call after delivering)
+
+Metric: the size of the bot's newest session jsonl (its actual lived transcript) vs
+the mark recorded at the last dream. Growth >= PDS_DREAM_ACTIVITY_BYTES (default
+150000 — a real stretch of turns, comfortably above one dream's own footprint) opens
+the gate. A brand-new session file counts in full. No mark on record = first dream,
+gate open. State: state/dreamtime/activity/<bot> ("<path>\t<size>").
+"""
+import glob
+import os
+import sys
+
+SWARM_ROOT = os.environ.get("SWARM_ROOT", "/var/lib/pseudodragonswarm")
+THRESH = int(os.environ.get("PDS_DREAM_ACTIVITY_BYTES", "150000"))
+
+
+def newest_jsonl(brain):
+    js = glob.glob(os.path.join(brain, ".claude", "projects", "*", "*.jsonl"))
+    if not js:
+        return None, 0
+    p = max(js, key=lambda x: os.path.getmtime(x))
+    return p, os.path.getsize(p)
+
+
+def state_path(bot, swarm=None):
+    return os.path.join(swarm or SWARM_ROOT, "state", "dreamtime", "activity", bot)
+
+
+def read_mark(bot, swarm=None):
+    try:
+        path, size = open(state_path(bot, swarm)).read().split("\t")
+        return path, int(size)
+    except (OSError, ValueError):
+        return None, 0
+
+
+def growth_since_mark(bot, brain, swarm=None):
+    """Bytes of new transcript since the recorded mark. New session file counts whole."""
+    cur_path, cur_size = newest_jsonl(brain)
+    if not cur_path:
+        return 0
+    mark_path, mark_size = read_mark(bot, swarm)
+    return cur_size - mark_size if cur_path == mark_path else cur_size
+
+
+def record(bot, brain, swarm=None):
+    cur_path, cur_size = newest_jsonl(brain)
+    sp = state_path(bot, swarm)
+    os.makedirs(os.path.dirname(sp), exist_ok=True)
+    with open(sp, "w") as f:
+        f.write("%s\t%d" % (cur_path or "-", cur_size))
+
+
+def main(argv=None):
+    a = argv if argv is not None else sys.argv[1:]
+    if len(a) != 3 or a[0] not in ("check", "record"):
+        print(__doc__.strip().split("\n")[0], file=sys.stderr)
+        print("usage: pds-dream-gate check|record <bot> <brain>", file=sys.stderr)
+        return 2
+    mode, bot, brain = a
+    if mode == "record":
+        record(bot, brain)
+        return 0
+    g = growth_since_mark(bot, brain)
+    print("%s: %d bytes of new transcript since last dream (threshold %d)" % (bot, g, THRESH))
+    return 0 if g >= THRESH else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

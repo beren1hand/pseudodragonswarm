@@ -1028,7 +1028,13 @@ cmd_mail(){
       done < <(_mail_unseen "$md")
       [ "$any" -eq 0 ] && echo "no unseen mail"
       ;;
-    *) die "usage: mail [list|read]";;
+    status)
+      # fleet-wide unseen counts + lanes (root: crosses user Maildirs) — how the
+      # human plays postmaster-general ("Hephaestus, you have a bmail from arges")
+      if [ "$(id -u)" -ne 0 ]; then exec sudo "$PDS_PREFIX/libexec/pds-nexus-postman" --status; fi
+      exec "$PDS_PREFIX/libexec/pds-nexus-postman" --status
+      ;;
+    *) die "usage: mail [list|read|status]";;
   esac
 }
 
@@ -2192,7 +2198,7 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   wake <bot>                THE wake path: resume a sleeping bot's thread (no-op if awake; never fresh)
   relocate-brain <bot> <brains/group/dir> [--dry-run]   move a bot's brain (legible layout; username unchanged)
   msg --from X --to Y [--subject S] "body"   bot-to-bot mail
-  mail [list|read]                           your own Maildir: list unseen / print + mark seen
+  mail [list|read|status]                    your Maildir: list/read unseen; status = fleet-wide counts
   inbox [bot] [--read [N] | --done <N|all>]   list/read/archive a bot's mail
                             (archives into archive/<YYYY-MM>/; no bot = the invoking bot)
   ledger [check | reconcile [--apply [--prune]]]   audit / reconcile the task ledger vs systemd
