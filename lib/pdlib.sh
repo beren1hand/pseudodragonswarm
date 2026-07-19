@@ -76,7 +76,23 @@ pds_msg_write(){
       *)            destdir="$(pds_brain "$to")/inbox" ;;
     esac
   fi
-  [ -d "$destdir" ] || { echo "pds_msg_write: no inbox for '$to' ($destdir)" >&2; return 1; }
+  # The mail slot (2026-07-19): a CONFINED sender can't see or write the recipient's
+  # inbox (brains are tmpfs'd out of its sandbox) — fall back to the postmaster:
+  # SMTP submit on lo:25; postfix's delivery agent crosses the wall into
+  # ~recipient/Maildir. Local recipients only (cross-machine mail stays with the
+  # courier). Bots should ALWAYS be able to bmail — this is the door that guarantees it.
+  if [ ! -d "$destdir" ] || [ ! -w "$destdir" ]; then
+    local ruser
+    if pds_bot_is_local "$to" && ruser="$(pds_bot_user "$to")" \
+       && id -u "$ruser" >/dev/null 2>&1 \
+       && printf '%s\n' "$body" | "$PDS_PREFIX/libexec/pds-msg-smtp" \
+            --from "$from" --to-user "$ruser" --to-bot "$to" \
+            --subject "$subj" --thread "$thread" --reply-to "$rto"; then
+      echo "postmaster:$ruser@localhost"
+      return 0
+    fi
+    echo "pds_msg_write: no inbox for '$to' ($destdir) and no postmaster route" >&2; return 1
+  fi
   local ts rand fn tmp
   ts=$(date +%s); rand=$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
   fn="${ts}-${rand}__from-${from}.msg"; tmp="$destdir/.tmp.$fn"
