@@ -988,31 +988,44 @@ cmd_msg(){
   pds_msg_write "$from" "$to" "$subj" none "" "$body"
 }
 
-# mail — read YOUR OWN Maildir (the postmaster spine's read side, for manual-policy
+# mail — read YOUR OWN Maildir (the postmaster spine's read side, for manual-lane
 # bots and humans). Uses the PASSWD home of the invoking uid — supervised sessions run
 # HOME=brain, but postfix delivers to the passwd home; $HOME would look in the wrong
-# place for exactly the bots that need this. list = headers of unseen; read = print
-# each unseen message and mark it seen (new/ -> cur/, move-don't-delete).
+# place for exactly the bots that need this. Unseen = new/* PLUS cur/* without the S
+# flag (mail the postman SETTLED from a manual lane — noticed but unread). list =
+# headers; read = print + mark seen (-> cur/:2,S, move-don't-delete).
+_mail_unseen(){ local md="$1" f
+  for f in "$md/new"/* "$md/cur"/*; do
+    [ -f "$f" ] || continue
+    case "$(basename "$f")" in .*) continue;; *:2,*S*) continue;; esac
+    printf '%s\n' "$f"
+  done
+}
 cmd_mail(){
-  local md mode="${1:-list}" f base
+  local md mode="${1:-list}" f base stem fl
   md="$(getent passwd "$(id -un)" | cut -d: -f6)/Maildir"
-  [ -d "$md/new" ] || { echo "no mail (no Maildir at $md)"; return 0; }
+  [ -d "$md" ] || { echo "no mail (no Maildir at $md)"; return 0; }
   case "$mode" in
     list)
       local n=0
-      for f in "$md/new"/*; do [ -f "$f" ] || continue; n=$((n+1))
+      while IFS= read -r f; do n=$((n+1))
         awk 'BEGIN{IGNORECASE=1} /^(From|Subject|Date):/{print "  "$0} /^$/{exit}' "$f"; echo
-      done
+      done < <(_mail_unseen "$md")
       [ "$n" -eq 0 ] && echo "no unseen mail" || echo "$n unseen — 'pds mail read' prints + marks seen"
       ;;
     read)
       mkdir -p "$md/cur"
       local any=0
-      for f in "$md/new"/*; do [ -f "$f" ] || continue; any=1
+      while IFS= read -r f; do any=1
         echo "════════════════════════════════════════"; cat "$f"; echo
-        base="$(basename "$f")"; case "$base" in *:2,*) ;; *) base="$base:2,S";; esac
-        mv "$f" "$md/cur/$base"
-      done
+        base="$(basename "$f")"
+        case "$base" in
+          *:2,*) stem="${base%%:2,*}"; fl="${base##*:2,}";;
+          *)     stem="$base"; fl="";;
+        esac
+        case "$fl" in *S*) ;; *) fl="${fl}S";; esac
+        mv "$f" "$md/cur/${stem}:2,${fl}"
+      done < <(_mail_unseen "$md")
       [ "$any" -eq 0 ] && echo "no unseen mail"
       ;;
     *) die "usage: mail [list|read]";;

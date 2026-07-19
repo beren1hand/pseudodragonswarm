@@ -27,14 +27,15 @@ SMTP_HOST, SMTP_PORT = "127.0.0.1", 25
 MAILDOMAIN = "pseudodragonlair"
 
 
-def build_message(from_bot, to_user, to_bot, subject, thread, reply_to, body):
+def build_message(from_bot, to_user, to_bot, subject, thread, reply_to, body,
+                  channel="bmail"):
     m = EmailMessage()
     m["From"] = f"{from_bot}@{MAILDOMAIN}"
     m["To"] = f"{to_user}@localhost"
     m["Subject"] = subject or "(no subject)"
     m["Date"] = formatdate(localtime=True)
     m["Message-ID"] = make_msgid(domain=MAILDOMAIN)
-    m["X-PDS-Channel"] = "bmail"
+    m["X-PDS-Channel"] = channel or "bmail"
     m["X-PDS-From-Bot"] = from_bot
     m["X-PDS-To-Bot"] = to_bot or to_user
     if thread:
@@ -53,12 +54,14 @@ def main(argv=None):
     ap.add_argument("--subject", default="")
     ap.add_argument("--thread", default="")
     ap.add_argument("--reply-to", default="none")
+    ap.add_argument("--channel", default="bmail",
+                    help="origin channel, e.g. telegram/wwfbi (the bridge contract)")
     ap.add_argument("--format", action="store_true",
                     help="print the message instead of sending (for tests)")
     a = ap.parse_args(argv)
     body = sys.stdin.read()
     m = build_message(a.from_bot, a.to_user, a.to_bot, a.subject, a.thread,
-                      a.reply_to, body)
+                      a.reply_to, body, a.channel)
     if a.format:
         sys.stdout.write(m.as_string())
         return 0

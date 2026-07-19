@@ -42,6 +42,11 @@ check("empty subject gets a placeholder", m["Subject"] == "(no subject)")
 check("to-bot falls back to to-user", m["X-PDS-To-Bot"] == "b")
 check("real reply_to carried", m["X-PDS-Reply-To"] == "r-7")
 
+m = ms.build_message("steve", "langdon_symbologist", "langdon_symbologist",
+                     "area 52", "", "none", "x", channel="telegram/wwfbi")
+check("channel override carried (the bridge contract)",
+      m["X-PDS-Channel"] == "telegram/wwfbi")
+
 # --- the CLI --format seam (what pds_msg_write actually invokes, minus the send) --------------
 r = subprocess.run([sys.executable, TOOL, "--from", "langdon_symbologist",
                     "--to-user", "hephaestus", "--to-bot", "hephaestus",

@@ -11,15 +11,21 @@ mile into the bot's tmux pane — batched, clock-stamped, sender/channel-attribu
 serialized by flock. Everything else just submits mail.
 
     pds-nexus-postman --once <bot>      deliver unseen mail to one bot (policy-gated)
-    pds-nexus-postman --all             every local bot whose policy is 'deliver'
-    pds-nexus-postman --status          bot / policy / unseen table
-    pds-nexus-postman --set <bot> <deliver|manual>
+    pds-nexus-postman --all             every local bot with any 'deliver' channel
+    pds-nexus-postman --status          bot / policy rows / unseen table
+    pds-nexus-postman --set <bot> <channel|*> <deliver|manual>
 
-Policy (state/postman/policy.tsv, default MANUAL for every bot): 'manual' means the
-postman never injects — mail waits until the bot reads it or Steve flips the policy.
-This is the no-auto-bmail rule made mechanical: delivery is opt-in per bot, Steve is
-the gate. 'deliver' hands the bot everything unseen, then marks it seen (new/ -> cur/,
-move-don't-delete: cur/ IS the archive).
+Policy is PER BOT x PER CHANNEL (state/postman/policy.tsv: bot<TAB>channel<TAB>policy;
+default MANUAL for everything). Channel matching: exact beats prefix ('telegram'
+matches 'telegram/wwfbi') beats '*' beats the manual default. So a research bot can be
+telegram: deliver (a human drives it in realtime) while bmail stays manual (bot mail
+waits for Steve's word) — the no-auto-bmail rule made mechanical, per lane.
+
+On each visit the postman splits a bot's unseen mail by channel policy: deliver-lane
+mail is injected then marked seen (-> cur/:2,S); manual-lane mail is SETTLED (-> cur/
+without the S flag — Maildir's own "noticed but unread"), which keeps new/ empty so
+wake-on-mail path units never spin against held mail. Unseen = new/* plus cur/* lacking
+S; `pds mail` reads both. Move-don't-delete throughout: cur/ IS the archive.
 
 Wake semantics: a sleeping bot is woken with `pds wake` (resume, never fresh —
 charter ruling 1); the full-session resume fix in pds-remote-launch makes this safe
@@ -72,8 +78,8 @@ def maildir_for(bot, registry=None):
         return None
 
 
-def policy_for(bot, policy_path=None):
-    """'manual' unless the policy file explicitly says 'deliver'. Absent file = all manual."""
+def _policy_rows(policy_path=None):
+    rows = []
     try:
         with open(policy_path or POLICY) as f:
             for line in f:
@@ -81,42 +87,71 @@ def policy_for(bot, policy_path=None):
                 if not line or line.startswith("#"):
                     continue
                 c = line.split("\t")
-                if c[0] == bot and len(c) > 1:
-                    return c[1] if c[1] in ("deliver", "manual") else "manual"
+                if len(c) >= 3 and c[2] in ("deliver", "manual"):
+                    rows.append((c[0], c[1], c[2]))
     except OSError:
         pass
-    return "manual"
+    return rows
 
 
-def set_policy(bot, value, policy_path=None):
+def policy_for(bot, channel="bmail", policy_path=None):
+    """Most specific row wins: exact channel > prefix ('telegram' covers
+    'telegram/wwfbi') > '*' > the manual default. Absent file = all manual."""
+    best, best_len = "manual", -1
+    for b, ch, pol in _policy_rows(policy_path):
+        if b != bot:
+            continue
+        if ch == channel:
+            return pol
+        if ch != "*" and channel.startswith(ch + "/") and len(ch) > best_len:
+            best, best_len = pol, len(ch)
+        elif ch == "*" and best_len < 0:
+            best = pol
+    return best
+
+
+def set_policy(bot, channel, value, policy_path=None):
     p = policy_path or POLICY
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    rows = {}
-    try:
-        with open(p) as f:
-            for line in f:
-                c = line.strip().split("\t")
-                if len(c) > 1 and not c[0].startswith("#"):
-                    rows[c[0]] = c[1]
-    except OSError:
-        pass
-    rows[bot] = value
+    rows = {(b, ch): pol for b, ch, pol in _policy_rows(p)}
+    rows[(bot, channel)] = value
     with open(p, "w") as f:
-        f.write("# bot<TAB>deliver|manual — postman delivery policy (absent bot = manual)\n")
-        for b in sorted(rows):
-            f.write(f"{b}\t{rows[b]}\n")
+        f.write("# bot<TAB>channel<TAB>deliver|manual — postman policy per lane\n"
+                "# channel: exact > prefix (telegram covers telegram/wwfbi) > * > manual default\n")
+        for (b, ch) in sorted(rows):
+            f.write(f"{b}\t{ch}\t{rows[(b, ch)]}\n")
+
+
+def bots_with_deliver(policy_path=None):
+    return sorted({b for b, _, pol in _policy_rows(policy_path) if pol == "deliver"})
+
+
+def _flags(name):
+    return name.rsplit(":2,", 1)[1] if ":2," in name else ""
+
+
+def unseen_paths(maildir):
+    """new/* plus cur/* lacking the S flag (settled-but-unread), oldest first."""
+    out = []
+    for sub in ("new", "cur"):
+        d = os.path.join(maildir, sub)
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            if n.startswith("."):
+                continue
+            if sub == "cur" and "S" in _flags(n):
+                continue
+            out.append(os.path.join(d, n))
+    return sorted(out, key=os.path.basename)
 
 
 def read_unseen(maildir):
-    """[(path, EmailMessage)] for everything in new/, oldest first."""
-    new = os.path.join(maildir, "new")
+    """[(path, EmailMessage)] for everything unseen, oldest first."""
     out = []
-    try:
-        names = sorted(os.listdir(new))
-    except OSError:
-        return out
-    for n in names:
-        p = os.path.join(new, n)
+    for p in unseen_paths(maildir):
         try:
             with open(p, "rb") as f:
                 out.append((p, email.message_from_binary_file(f, policy=email.policy.default)))
@@ -152,15 +187,29 @@ def compose_delivery(msgs, now_str):
 
 
 def mark_seen(paths, maildir):
-    """new/ -> cur/ with the Maildir 'seen' flag. Move-don't-delete: cur/ is the archive."""
+    """-> cur/ with the Maildir 'seen' flag, from new/ or cur/. Move-don't-delete."""
     cur = os.path.join(maildir, "cur")
     os.makedirs(cur, exist_ok=True)
     for p in paths:
         base = os.path.basename(p)
+        stem, fl = (base.rsplit(":2,", 1) + [""])[:2] if ":2," in base else (base, "")
+        if "S" not in fl:
+            fl += "S"
+        os.rename(p, os.path.join(cur, f"{stem}:2,{fl}"))
+
+
+def settle(paths, maildir):
+    """Manual-lane mail: new/ -> cur/ WITHOUT the S flag — Maildir's own 'noticed but
+    unread'. Keeps new/ empty (path units never spin on held mail); `pds mail` still
+    sees it as unseen. cur/ paths are left alone."""
+    cur = os.path.join(maildir, "cur")
+    os.makedirs(cur, exist_ok=True)
+    for p in paths:
+        if os.path.basename(os.path.dirname(p)) != "new":
+            continue
+        base = os.path.basename(p)
         if ":2," not in base:
-            base += ":2,S"
-        elif not base.endswith("S"):
-            base += "S"
+            base += ":2,"
         os.rename(p, os.path.join(cur, base))
 
 
@@ -190,13 +239,11 @@ def deliver(bot, text, registry=None):
 
 
 def run_once(bot, registry=None, policy_path=None, send=deliver, now_str=None):
-    """The whole route for one bot. Returns (status, detail)."""
+    """The whole route for one bot: split unseen mail by channel policy, inject the
+    deliver lanes as one batch, settle the manual lanes. Returns (status, detail)."""
     md = maildir_for(bot, registry)
     if not md:
         return "error", f"no unix user for '{bot}'"
-    if policy_for(bot, policy_path) != "deliver":
-        n = len(read_unseen(md))
-        return "manual", f"{n} unseen held (policy: manual)"
     os.makedirs(md, exist_ok=True)
     lock = open(os.path.join(md, ".postman.lock"), "w")
     try:
@@ -207,12 +254,21 @@ def run_once(bot, registry=None, policy_path=None, send=deliver, now_str=None):
         msgs = read_unseen(md)
         if not msgs:
             return "empty", "no unseen mail"
+        dl, man = [], []
+        for p, m in msgs:
+            ch = m.get("X-PDS-Channel", "mail")
+            (dl if policy_for(bot, ch, policy_path) == "deliver" else man).append((p, m))
+        if man:
+            settle([p for p, _ in man], md)
+        if not dl:
+            return "manual", f"{len(man)} unseen settled (manual lanes) — pds mail reads them"
         now = now_str or time.strftime("%a %Y-%m-%d %H:%M %Z")
-        ok, detail = send(bot, compose_delivery(msgs, now), registry)
+        ok, detail = send(bot, compose_delivery(dl, now), registry)
         if not ok:
-            return "failed", detail  # mail stays in new/ — nothing is lost
-        mark_seen([p for p, _ in msgs], md)
-        return "delivered", f"{len(msgs)} message(s)"
+            return "failed", detail  # deliver-lane mail stays unseen — nothing is lost
+        mark_seen([p for p, _ in dl], md)
+        held = f" (+{len(man)} manual-lane held)" if man else ""
+        return "delivered", f"{len(dl)} message(s){held}"
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
@@ -224,24 +280,26 @@ def main(argv=None):
     g.add_argument("--once", metavar="BOT")
     g.add_argument("--all", action="store_true")
     g.add_argument("--status", action="store_true")
-    g.add_argument("--set", nargs=2, metavar=("BOT", "POLICY"))
+    g.add_argument("--set", nargs=3, metavar=("BOT", "CHANNEL", "POLICY"))
     a = ap.parse_args(argv)
     if a.set:
-        bot, val = a.set
+        bot, chan, val = a.set
         if val not in ("deliver", "manual"):
             print("policy must be 'deliver' or 'manual'", file=sys.stderr)
             return 2
-        set_policy(bot, val)
-        print(f"{bot}: {val}" + ("" if val == "manual" else
+        set_policy(bot, chan, val)
+        print(f"{bot} [{chan}]: {val}" + ("" if val == "manual" else
               f"  (wake-on-mail: systemctl enable --now pds-postman@{bot}.path)"))
         return 0
     if a.status:
+        rows = _policy_rows()
         for b in local_bots():
             md = maildir_for(b)
             n = len(read_unseen(md)) if md else "-"
-            print(f"{b}\t{policy_for(b)}\t{n} unseen")
+            lanes = ", ".join(f"{ch}:{pol}" for bb, ch, pol in rows if bb == b) or "manual (default)"
+            print(f"{b}\t{lanes}\t{n} unseen")
         return 0
-    bots = [a.once] if a.once else [b for b in local_bots() if policy_for(b) == "deliver"]
+    bots = [a.once] if a.once else [b for b in local_bots() if b in bots_with_deliver()]
     rc = 0
     for b in bots:
         status, detail = run_once(b)
