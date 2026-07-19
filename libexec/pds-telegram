@@ -36,18 +36,14 @@ def strip_md(s):
 
 def parse_spool_name(basename):
     """A spooled outgoing file is named `tg-<bot>-<chat>-<ts>.<ext>`. Return (bot, chat), or
-    None if malformed (caller drops the file). The bot name itself may contain hyphens, so we
-    rsplit from the right — <chat> and <ts> are the last two hyphen fields, whatever the bot is."""
-    stem = basename.rsplit(".", 1)[0]          # drop .reply / .photo
-    if not stem.startswith("tg-"):
+    None if malformed (caller drops the file). Two traps live here: the bot name itself may
+    contain hyphens, AND a GROUP chat id is NEGATIVE (tg-bot--5417573548-<ts>.reply) — a
+    plain rsplit ate the minus and grafted a dash onto the bot. The lazy regex holds both:
+    shortest bot name such that what follows is -?<digits>-<digits>."""
+    m = re.match(r"^tg-(.+?)-(-?\d+)-(\d+)\.\w+$", basename)
+    if not m:
         return None
-    try:
-        bot, chat, _ts = stem[3:].rsplit("-", 2)
-    except ValueError:
-        return None
-    if not bot or not chat:
-        return None
-    return bot, chat
+    return m.group(1), m.group(2)
 
 
 def deadletter(path):

@@ -29,6 +29,15 @@ class SpoolNameTest(unittest.TestCase):
     def test_photo_extension(self):
         self.assertEqual(tg.parse_spool_name("tg-jane-456-1720.photo"), ("jane", "456"))
 
+    def test_negative_group_chat_id(self):
+        # GROUP chats are negative — the minus must survive and never bleed into the bot name
+        self.assertEqual(tg.parse_spool_name("tg-langdon_symbologist--5417573548-1720.reply"),
+                         ("langdon_symbologist", "-5417573548"))
+
+    def test_negative_chat_with_hyphenated_bot(self):
+        self.assertEqual(tg.parse_spool_name("tg-two-part--100123-1720.reply"),
+                         ("two-part", "-100123"))
+
     def test_group_chat_id_is_a_known_limitation(self):
         # Group chat ids are NEGATIVE (e.g. -1001234). The hyphen-delimited spool name
         # `tg-<bot>-<chat>-<ts>` can't represent them unambiguously — the leading '-' reads as a
