@@ -20,8 +20,11 @@ launches; the Telegram bridge logging "out" on sends that actually failed.
 The check functions take their inputs explicitly (paths, an is-active callable) so they're unit-
 testable against fixtures without touching the live system (see tests/test_selfcheck.py).
 """
+import glob
 import json
 import os
+import pwd
+import re
 import subprocess
 import sys
 import time
@@ -178,6 +181,73 @@ def check_core_services(is_active=systemctl_active, services=None):
     return True, "%d core services active" % len(services)
 
 
+def confined_bots(etc="/etc/systemd/system"):
+    """The confined-research-worker tier = bots given a sandbox drop-in. Returns [(bot, uid)].
+    Auto-generalizes: any bot with pds-remote@<bot>.service.d/sandbox.conf is watched — no
+    hardcoded list to drift. (See mindmap/designs/confined-research-worker.md.)"""
+    out = []
+    for d in glob.glob(os.path.join(etc, "pds-remote@*.service.d")):
+        if not os.path.isfile(os.path.join(d, "sandbox.conf")):
+            continue
+        bot = os.path.basename(d)[len("pds-remote@"):-len(".service.d")]
+        try:
+            out.append((bot, pwd.getpwnam(bot).pw_uid))
+        except KeyError:
+            pass
+    return out
+
+
+def _egress_filtered_uids():
+    """The set of uids the pds_confine egress jail filters, or None if the table is ABSENT
+    (which is the fail-open state — SSRF containment gone)."""
+    try:
+        r = subprocess.run(["nft", "list", "table", "inet", "pds_confine"],
+                           capture_output=True, text=True, timeout=5)
+        if r.returncode != 0:
+            return None
+    except Exception:
+        return None
+    return {int(u) for u in re.findall(r"skuid\s*!=\s*(\d+)", r.stdout)}
+
+
+def _session_sandboxed(bot):
+    """None if the bot has no live session (sleeping = fine); else True/False whether that
+    session runs inside the sandboxed pds-remote@<bot>.service cgroup (False = hand-run bypass)."""
+    try:
+        r = subprocess.run(["pgrep", "-u", bot, "-f", "claude.*remote-control"],
+                           capture_output=True, text=True, timeout=5)
+        pids = r.stdout.split()
+        if not pids:
+            return None
+        return ("pds-remote@%s.service" % bot) in open("/proc/%s/cgroup" % pids[0]).read()
+    except Exception:
+        return None
+
+
+def check_confinement(confined=None, filtered_uids=_egress_filtered_uids,
+                      session_sandboxed=_session_sandboxed):
+    """Confined-tier containment must be INTACT — a fail-open security control needs continuous
+    watching ('enabled' != 'holding'). For each bot with a sandbox drop-in: (1) the per-uid
+    egress jail filters its uid; (2) any LIVE session runs inside the sandboxed service, not a
+    hand-run bypass. A sleeping bot (no session) is not a breach. Flagged by Arges 2026-07-19."""
+    confined = confined_bots() if confined is None else confined
+    if not confined:
+        return True, "no confined bots"
+    filtered = filtered_uids()
+    if filtered is None:
+        return False, ("egress jail 'inet pds_confine' ABSENT — SSRF containment DOWN for %d bot(s): %s"
+                       % (len(confined), ", ".join(b for b, _ in confined)))
+    bad = []
+    for bot, uid in confined:
+        if uid not in filtered:
+            bad.append("%s(uid %d) not egress-jailed" % (bot, uid))
+        if session_sandboxed(bot) is False:
+            bad.append("%s session NOT sandboxed (hand-run bypass?)" % bot)
+    if bad:
+        return False, "confinement breach: " + "; ".join(bad)
+    return True, "%d confined bot(s) jailed (egress + sandboxed session)" % len(confined)
+
+
 def run_checks(conf):
     sr, pfx = conf["SWARM_ROOT"], conf["PDS_PREFIX"]
     return [
@@ -186,6 +256,7 @@ def run_checks(conf):
         ("telegram-bridge", check_telegram_bridge(sr)),
         ("core-services", check_core_services()),
         ("registry-fresh", check_registry_fresh(pfx, sr)),
+        ("confinement", check_confinement()),
     ]
 
 

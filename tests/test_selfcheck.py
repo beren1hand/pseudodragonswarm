@@ -143,6 +143,27 @@ ok, detail = sc.check_registry_fresh(tempfile.mkdtemp(), tempfile.mkdtemp())
 check("registry: no scanner/registry present -> skipped (PASS)", ok is True and "skipped" in detail)
 
 
+# --- check_confinement (the fail-closed watcher for the confined-research-worker tier) --------
+LANG = [("langdon_symbologist", 1029)]
+ok, d = sc.check_confinement(confined=LANG, filtered_uids=lambda: {1029}, session_sandboxed=lambda b: True)
+check("confine: jailed uid + sandboxed session -> PASS", ok is True)
+
+ok, d = sc.check_confinement(confined=LANG, filtered_uids=lambda: {1029}, session_sandboxed=lambda b: None)
+check("confine: sleeping session (None) is not a breach -> PASS", ok is True)
+
+ok, d = sc.check_confinement(confined=LANG, filtered_uids=lambda: None, session_sandboxed=lambda b: None)
+check("confine: egress table ABSENT -> FAIL (fail-open named)", ok is False and "ABSENT" in d)
+
+ok, d = sc.check_confinement(confined=LANG, filtered_uids=lambda: set(), session_sandboxed=lambda b: None)
+check("confine: uid not in jail -> FAIL", ok is False and "not egress-jailed" in d)
+
+ok, d = sc.check_confinement(confined=LANG, filtered_uids=lambda: {1029}, session_sandboxed=lambda b: False)
+check("confine: hand-run unsandboxed session -> FAIL", ok is False and "NOT sandboxed" in d)
+
+ok, d = sc.check_confinement(confined=[], filtered_uids=lambda: None, session_sandboxed=lambda b: None)
+check("confine: no confined bots -> PASS (vacuous)", ok is True)
+
+
 print()
 if _fails:
     print("FAILED (%d): %s" % (len(_fails), "; ".join(_fails)))

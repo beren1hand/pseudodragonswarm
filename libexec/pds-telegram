@@ -217,6 +217,70 @@ def send_photo_out(token, chat, img_path, caption=""):
         return False
 
 
+# --- continuous-bot dispatch: telegram -> the bot's ONE live session (Hephaestus's design) -------
+# A CONTINUOUS bot (mind=universal/threaded, no poller) has a single canonical session. Instead of
+# giving each telegram thread its own isolated session, we inject the message into that ONE live
+# session via pds-session-ask (the same inject+capture seam voice uses) so the bot's single mind
+# answers, carrying its memory. POLL_SCOPE=telegram bots keep the per-thread inbox poller.
+_ask_locks = {}
+_ask_locks_guard = threading.Lock()
+
+
+def _bot_lock(bot):
+    """One lock per bot: its live session takes one injected turn at a time (serialize)."""
+    with _ask_locks_guard:
+        lk = _ask_locks.get(bot)
+        if lk is None:
+            lk = _ask_locks[bot] = threading.Lock()
+        return lk
+
+
+def poll_scope(swarm, bot):
+    """A bot's POLL_SCOPE (engine.conf; default 'all'). 'telegram' => it runs a per-thread inbox
+    poller (episodic-style) and the bridge writes to its inbox. Anything else => CONTINUOUS: the
+    bridge injects into its one live session via pds-session-ask.
+    We key on POLL_SCOPE, NOT the mind column: Poppins is mind=universal but poller-driven, so
+    routing by mind would wrongly send her to session-ask and break her escalation engine."""
+    try:
+        with open(os.path.join(brain_of(swarm, bot), "engine.conf")) as f:
+            for ln in f:
+                if ln.strip().startswith("POLL_SCOPE="):
+                    return ln.split("=", 1)[1].strip().lower()
+    except OSError:
+        pass
+    return "all"
+
+
+def _session_ask(prefix, bot, chat, tok, prompt, pending, key, log):
+    """Runs in a thread: inject the message into the bot's live session and send its reply back.
+    Serialized per bot. On exit 3 (no live session) wake the bot and retry once, so telegram still
+    reaches it after a restart. Kept off the main loop so a slow turn never stalls other bots."""
+    reply = ""
+    ask = os.path.join(prefix, "libexec", "pds-session-ask")
+    try:
+        with _bot_lock(bot):
+            r = subprocess.run([ask, bot, prompt], capture_output=True, text=True, timeout=300)
+            if r.returncode == 3:                         # no live session -> wake + retry once
+                subprocess.run([os.path.join(prefix, "bin", "pds"), "wake", bot],
+                               capture_output=True, text=True, timeout=150)
+                r = subprocess.run([ask, bot, prompt], capture_output=True, text=True, timeout=300)
+            if r.returncode == 0:
+                reply = r.stdout.strip()
+            else:
+                log("session-ask rc=%d %s: %.150s" % (r.returncode, bot, (r.stderr or "").strip()))
+        if reply:
+            txt = strip_md(reply)
+            for i in range(0, len(txt), 4000):            # Telegram's 4096-char message cap
+                rr = api(tok, "sendMessage", chat_id=chat, text=txt[i:i + 4000])
+                if not (rr or {}).get("ok"):
+                    log("session SEND-FAIL %s -> %s: %.140s" % (bot, chat, (rr or {}).get("description") or "?"))
+            log("out %s -> %s (session, %d chars)" % (bot, chat, len(txt)))
+    except Exception as e:
+        log("session-ask error %s <- %s: %s" % (bot, chat, e))
+    finally:
+        pending.pop(key, None)
+
+
 def main():
     conf = load_conf()
     swarm, prefix = conf["SWARM_ROOT"], conf["PDS_PREFIX"]
@@ -277,11 +341,29 @@ def main():
                         continue
                 else:
                     thread = "tg-%s" % chat_s
-                frm = thread if roster else "telegram"     # attribute to the person when rostered
-                write_inbox(swarm, bot, body,
-                            "cli:tg-%s-%s-%d" % (bot, chat, int(time.time())), thread, frm)
-                pending[(bot, chat_s)] = time.time()       # show "typing…" until the reply ships
-                log("in  %s <- %s [%s]: %.50s" % (bot, chat, thread, body))
+                # Who actually spoke: in a GROUP the roster names the ROOM, not the person, so
+                # attribute by the individual sender (Steve vs Morgan) — a canonical bot must know
+                # who's talking. (DM: fall back to the roster/thread name.)
+                ctype = (msg.get("chat") or {}).get("type", "private")
+                sender = ((msg.get("from") or {}).get("first_name") or "").strip() \
+                    if ctype in ("group", "supergroup") else ""
+
+                if poll_scope(swarm, bot) == "telegram":
+                    # episodic / per-thread poller bot (e.g. Poppins) — UNCHANGED path
+                    frm = thread if roster else "telegram"     # attribute to the person when rostered
+                    write_inbox(swarm, bot, body,
+                                "cli:tg-%s-%s-%d" % (bot, chat, int(time.time())), thread, frm)
+                    pending[(bot, chat_s)] = time.time()       # show "typing…" until the reply ships
+                    log("in  %s <- %s [%s]: %.50s" % (bot, chat, thread, body))
+                else:
+                    # continuous bot -> inject into its ONE live session ("one canonical Langdon")
+                    speaker = sender or (thread if roster else "")
+                    prompt = ("[%s] %s" % (speaker, body)) if speaker else body
+                    pending[(bot, chat_s)] = time.time()
+                    log("in  %s <- %s [%s] (session): %.50s" % (bot, chat, speaker or "?", body))
+                    threading.Thread(target=_session_ask,
+                                     args=(prefix, bot, chat, tok, prompt, pending, (bot, chat_s), log),
+                                     daemon=True).start()
         # keep a "typing…" bubble alive for chats whose reply is still cooking (Telegram's
         # chat action lasts ~5s; we re-send every loop, and give up after 3 min)
         for (b, c), t0 in list(pending.items()):
