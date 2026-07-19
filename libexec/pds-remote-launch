@@ -29,6 +29,17 @@ markdir="${SWARM_ROOT:-/var/lib/pseudodragonswarm}/state/wake-failed"
 mark="$markdir/$bot"
 wake_prompt="[pds wake] The supervisor resumed your thread. No action needed — check your inbox if you were expecting work."
 
+# Always resume the FULL session on a headless restart — never the interactive "this session is
+# large, resume from summary?" menu. That menu BLOCKS a headless launch (nobody answers it) and its
+# default SUMMARIZES, silently collapsing history — and "the session IS the bot" (Arges caught a
+# near-miss on Langdon's 435k-token session, 2026-07-19). Raise the size + age gates that trigger
+# the prompt beyond any real session, using the binary's own env vars, so --continue resumes full
+# without prompting. Safe by construction: a higher threshold only makes the prompt rarer, never
+# causes a summary. (Verify on the next genuinely large restart; a menu-answer fallback can layer on
+# if a future version ignores these.)
+export CLAUDE_CODE_RESUME_TOKEN_THRESHOLD="${CLAUDE_CODE_RESUME_TOKEN_THRESHOLD:-999999999999}"
+export CLAUDE_CODE_RESUME_THRESHOLD_MINUTES="${CLAUDE_CODE_RESUME_THRESHOLD_MINUTES:-9999999999}"
+
 cd "$workdir" || exit 1
 
 if ! printf '%s ' "$@" | grep -qE -- '--continue|--resume'; then
