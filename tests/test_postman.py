@@ -106,7 +106,31 @@ check("settle: new/ empties, cur gets flagless copy (still unseen)",
       and os.listdir(os.path.join(md, "cur")) == ["1784000000.M0.test:2,"]
       and len(pm.read_unseen(md)) == 1)
 
-# --- run_once: the lane split -----------------------------------------------------------------
+# --- rfc822_to_inbox + relay_to_inbox (the receiving half) ------------------------------------
+mdx = mkdirs()
+os.makedirs(os.path.join(mdx, "new"))
+with open(os.path.join(mdx, "new", "1784665104.M9.test"), "w") as f:
+    f.write("From: langdon_symbologist@pseudodragonlair\nSubject:\n Add channel foo (Spanish)\n"
+            "Date: Tue, 21 Jul 2026 16:18:24 -0400\nX-PDS-From-Bot: langdon_symbologist\n"
+            "X-PDS-To-Bot: keyhoe\nX-PDS-Channel: bmail\n\nHi Keyhoe - another channel.\n")
+msg1 = pm.read_unseen(mdx)[0][1]
+inbox_text = pm.rfc822_to_inbox(msg1)
+check("rfc822_to_inbox: swarm envelope + folded subject unfolded",
+      "from: langdon_symbologist" in inbox_text and "to: keyhoe" in inbox_text
+      and "subject: Add channel foo (Spanish)" in inbox_text
+      and "channel: bmail" in inbox_text and "---\nHi Keyhoe" in inbox_text)
+
+inbox = mkdirs()
+done = pm.relay_to_inbox("keyhoe", pm.read_unseen(mdx), inbox_dir=inbox)
+files = os.listdir(inbox)
+check("relay_to_inbox: one .msg written, named __from-<sender>",
+      len(done) == 1 and len(files) == 1 and "__from-langdon_symbologist.msg" in files[0])
+check("relay_to_inbox: content is the reconstructed envelope",
+      "to: keyhoe" in open(os.path.join(inbox, files[0])).read())
+check("relay_to_inbox: missing inbox -> nothing relayed (mail left to retry)",
+      pm.relay_to_inbox("keyhoe", pm.read_unseen(mdx), inbox_dir="/no/such/inbox") == [])
+
+# --- run_once: the lane split (deliver injects, manual RELAYS to inbox) ------------------------
 import pwd as _pwd
 ME = _pwd.getpwuid(os.getuid()).pw_name
 d = mkdirs()
@@ -117,37 +141,60 @@ check("maildir_for: resolves via registry user's passwd home",
       pm.maildir_for("postbot", reg) == os.path.join(_pwd.getpwuid(os.getuid()).pw_dir, "Maildir"))
 
 sent = []
+relayed_calls = []
 md2 = mkdirs()
+inbox2 = mkdirs()
 real_maildir_for = pm.maildir_for
 pm.maildir_for = lambda b, r=None: md2
 pol2 = os.path.join(d, "pol2.tsv")
+
+
+def fake_relay(bot, msgs, registry=None):
+    """Record + actually relay into inbox2, returning the relayed paths (like the real one)."""
+    relayed_calls.append([m["Subject"] for _, m in msgs])
+    return pm.relay_to_inbox(bot, msgs, inbox_dir=inbox2)
+
 
 mkmail(md2, "morgan", "area 52", "summarize the video\n", channel="telegram/wwfbi")
 mkmail(md2, "arges", "fleet note", "bot mail waits\n", channel="bmail")
 pm.set_policy("postbot", "telegram", "deliver", pol2)
 
-st, detail = pm.run_once("postbot", reg, pol2, send=lambda b, t, r=None: sent.append(t) or (True, "ok"))
-check("run_once: telegram lane delivered, bmail lane settled",
-      st == "delivered" and "1 message(s) (+1 manual-lane held)" in detail
-      and len(sent) == 1 and "summarize the video" in sent[0] and "bot mail waits" not in sent[0])
-check("run_once: maildir shows one read, one settled-unread",
-      os.listdir(os.path.join(md2, "new")) == []
-      and len(pm.read_unseen(md2)) == 1
-      and pm.read_unseen(md2)[0][1]["Subject"] == "fleet note")
+st, detail = pm.run_once("postbot", reg, pol2,
+                         send=lambda b, t, r=None: sent.append(t) or (True, "ok"),
+                         relay=fake_relay)
+check("run_once: telegram lane injected, bmail lane relayed to inbox",
+      st == "delivered" and "1 message(s) (+1 relayed)" in detail
+      and len(sent) == 1 and "summarize the video" in sent[0] and "bot mail waits" not in sent[0]
+      and relayed_calls == [["fleet note"]]
+      and any("__from-arges.msg" in x for x in os.listdir(inbox2)))
+check("run_once: both marked seen — maildir new/ empty, nothing unseen left",
+      os.listdir(os.path.join(md2, "new")) == [] and pm.read_unseen(md2) == [])
 
-st, detail = pm.run_once("postbot", reg, pol2, send=lambda b, t, r=None: (True, "ok"))
-check("run_once: nothing deliverable left -> manual (settled mail not re-sent)",
-      st == "manual" and not ("2" in detail))
+# a pure manual bot: everything relays, status 'relayed', nothing injected
+mkmail(md2, "arges", "second note", "more bot mail\n", channel="bmail")
+st, detail = pm.run_once("postbot", reg, pol2,
+                         send=lambda b, t, r=None: (True, "ok"), relay=fake_relay)
+check("run_once: manual-only visit -> relayed, no injection",
+      st == "relayed" and "1 manual-lane -> inbox/" in detail)
+
+# relay fails (no inbox) -> mail settles unseen, retries; status manual
+mkmail(md2, "arges", "third note", "held\n", channel="bmail")
+st, detail = pm.run_once("postbot", reg, pol2,
+                         send=lambda b, t, r=None: (True, "ok"),
+                         relay=lambda b, m, registry=None: [])
+check("run_once: relay fails -> held unseen, retries next visit",
+      st == "manual" and "no inbox" in detail and len(pm.read_unseen(md2)) == 1)
 
 mkmail(md2, "morgan", "again", "second ask\n", channel="telegram/wwfbi")
-st, _ = pm.run_once("postbot", reg, pol2, send=lambda b, t, r=None: (False, "bot held"))
+st, _ = pm.run_once("postbot", reg, pol2,
+                    send=lambda b, t, r=None: (False, "bot held"), relay=fake_relay)
 check("run_once: failed send leaves deliver-lane mail unseen (nothing lost)",
-      st == "failed" and len(pm.read_unseen(md2)) == 2)
+      st == "failed" and any(m["Subject"] == "again" for _, m in pm.read_unseen(md2)))
 
 # --- flock ------------------------------------------------------------------------------------
 lk = open(os.path.join(md2, ".postman.lock"), "w")
 fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
-st, _ = pm.run_once("postbot", reg, pol2, send=lambda b, t, r=None: (True, "ok"))
+st, _ = pm.run_once("postbot", reg, pol2, send=lambda b, t, r=None: (True, "ok"), relay=fake_relay)
 check("run_once: held flock -> busy, no double delivery", st == "busy")
 fcntl.flock(lk, fcntl.LOCK_UN); lk.close()
 pm.maildir_for = real_maildir_for

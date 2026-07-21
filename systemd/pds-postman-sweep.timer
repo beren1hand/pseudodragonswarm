@@ -1,0 +1,11 @@
+[Unit]
+Description=pseudodragon — run the postman sweep every minute (manual-bmail relay catch-all)
+
+[Timer]
+OnBootSec=90
+OnUnitActiveSec=60
+AccuracySec=15
+Persistent=false
+
+[Install]
+WantedBy=timers.target

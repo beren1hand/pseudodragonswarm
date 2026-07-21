@@ -12,6 +12,7 @@ serialized by flock. Everything else just submits mail.
 
     pds-nexus-postman --once <bot>      deliver unseen mail to one bot (policy-gated)
     pds-nexus-postman --all             every local bot with any 'deliver' channel
+    pds-nexus-postman --sweep           EVERY local bot — the manual-relay catch-all (timer)
     pds-nexus-postman --status          bot / policy rows / unseen table
     pds-nexus-postman --set <bot> <channel|*> <deliver|manual>
 
@@ -21,11 +22,16 @@ matches 'telegram/wwfbi') beats '*' beats the manual default. So a research bot 
 telegram: deliver (a human drives it in realtime) while bmail stays manual (bot mail
 waits for Steve's word) — the no-auto-bmail rule made mechanical, per lane.
 
-On each visit the postman splits a bot's unseen mail by channel policy: deliver-lane
-mail is injected then marked seen (-> cur/:2,S); manual-lane mail is SETTLED (-> cur/
-without the S flag — Maildir's own "noticed but unread"), which keeps new/ empty so
-wake-on-mail path units never spin against held mail. Unseen = new/* plus cur/* lacking
-S; `pds mail` reads both. Move-don't-delete throughout: cur/ IS the archive.
+On each visit the postman splits a bot's unseen mail by channel policy:
+  - DELIVER lane -> injected as one batch, then marked seen (-> cur/:2,S).
+  - MANUAL lane  -> RELAYED into the recipient's inbox/ file-drop (reconstructed as a
+    .msg), then the Maildir copy is marked seen. This is the spine's RECEIVING half: a
+    confined sender's SMTP-only bmail finally lands where the recipient actually reads
+    (inbox/), unified with direct-write bmail — still HELD, no injection, Steve is the
+    gate. If the brain has no inbox yet, the mail SETTLES in cur/ (unseen) and retries.
+Two triggers: wake-on-mail path units give deliver lanes realtime latency; the --sweep
+timer catches manual relay for every bot (latency-tolerant by definition — held mail).
+Move-don't-delete throughout: cur/ IS the archive; inbox/ is the live copy.
 
 Wake semantics: a sleeping bot is woken with `pds wake` (resume, never fresh —
 charter ruling 1); the full-session resume fix in pds-remote-launch makes this safe
@@ -76,6 +82,24 @@ def maildir_for(bot, registry=None):
         return os.path.join(pwd.getpwnam(u).pw_dir, "Maildir")
     except KeyError:
         return None
+
+
+def brain_of(bot, registry=None, swarm_root=None):
+    """The bot's BRAIN (home of its inbox/ file-drop) — distinct from the passwd home
+    where postfix drops Maildir. Registry col5 (home) when set (abs or swarm-relative),
+    else brains/<bot>. Mirrors pdlib pds_brain. swarm_root defaults to SWARM_ROOT; when
+    a registry is given we trust its col5 for absolute paths regardless."""
+    swarm = swarm_root or SWARM_ROOT
+    try:
+        with open(registry or REGISTRY) as f:
+            for line in f:
+                c = line.rstrip("\n").split("\t")
+                if c and c[0] == bot and len(c) > 4 and c[4].strip():
+                    h = c[4].strip()
+                    return h if h.startswith("/") else os.path.join(swarm, h)
+    except OSError:
+        pass
+    return os.path.join(swarm, "brains", bot)
 
 
 def _policy_rows(policy_path=None):
@@ -220,6 +244,61 @@ def settle(paths, maildir):
         os.rename(p, os.path.join(cur, base))
 
 
+def _msg_epoch(path):
+    """The message's own send-time, from the Maildir filename's leading digits; else now."""
+    ep = os.path.basename(path).split(".", 1)[0].split("-", 1)[0]
+    return ep if ep.isdigit() else str(int(time.time()))
+
+
+def rfc822_to_inbox(m):
+    """Reconstruct the swarm inbox .msg text from a spine RFC822 message — so mail that
+    arrived over SMTP (a confined sender's only route) lands in inbox/ in exactly the
+    shape a direct-write bmail would. The X-PDS-* headers ARE the swarm envelope."""
+    subj = " ".join((m.get("Subject", "") or "").split())   # unfold + collapse
+    try:
+        body = m.get_content()
+    except Exception:
+        body = "(unreadable body)"
+    return ("from: %s\nto: %s\nsubject: %s\nthread: %s\nreply_to: %s\ndate: %s\nchannel: %s\n---\n%s"
+            % (_sender(m), m.get("X-PDS-To-Bot", "") or "", subj,
+               m.get("X-PDS-Thread", "") or "", m.get("X-PDS-Reply-To", "none") or "none",
+               m.get("Date", "") or "", m.get("X-PDS-Channel", "bmail") or "bmail", body))
+
+
+def relay_to_inbox(bot, msgs, registry=None, inbox_dir=None):
+    """The receiving half for a MANUAL lane: drop each message into the recipient's
+    inbox/ file-drop (the canonical bmail location every bot already reads), reconstructed
+    as a .msg. This unifies the spine's SMTP path with direct-write bmail — a confined
+    sender's letter finally lands where the recipient looks, still HELD (no injection;
+    Steve stays the gate). Owned by the sender when it maps to a real unix user (audit
+    trail preserved), else root-owned. Returns the Maildir paths successfully relayed —
+    the caller marks only those seen; a failure leaves the mail unseen to retry."""
+    inbox = inbox_dir or os.path.join(brain_of(bot, registry), "inbox")
+    if not os.path.isdir(inbox):
+        return []                       # no inbox to relay into (brain missing) -> leave unseen
+    done = []
+    for p, m in msgs:
+        frm = _sender(m)
+        fn = "%s-%s__from-%s.msg" % (_msg_epoch(p), os.urandom(3).hex(), frm)
+        tmp = os.path.join(inbox, "." + fn)
+        try:
+            with open(tmp, "w") as f:
+                f.write(rfc822_to_inbox(m))
+            try:
+                os.chown(tmp, pwd.getpwnam(frm).pw_uid, -1)
+            except (KeyError, PermissionError):
+                pass                    # non-user sender (telegram human) or not root -> leave as-is
+            os.chmod(tmp, 0o644)
+            os.rename(tmp, os.path.join(inbox, fn))
+            done.append(p)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return done
+
+
 def _tmux(user, sock, *args):
     return subprocess.run(["sudo", "-n", "-u", user, "tmux", "-L", sock] + list(args),
                           capture_output=True, text=True)
@@ -245,9 +324,11 @@ def deliver(bot, text, registry=None):
     return True, "delivered"
 
 
-def run_once(bot, registry=None, policy_path=None, send=deliver, now_str=None):
-    """The whole route for one bot: split unseen mail by channel policy, inject the
-    deliver lanes as one batch, settle the manual lanes. Returns (status, detail)."""
+def run_once(bot, registry=None, policy_path=None, send=deliver, now_str=None,
+             relay=relay_to_inbox):
+    """The whole route for one bot: split unseen mail by channel policy, INJECT the
+    deliver lanes as one batch, RELAY the manual lanes into inbox/ (held, no injection).
+    Returns (status, detail)."""
     md = maildir_for(bot, registry)
     if not md:
         return "error", f"no unix user for '{bot}'"
@@ -265,17 +346,25 @@ def run_once(bot, registry=None, policy_path=None, send=deliver, now_str=None):
         for p, m in msgs:
             ch = m.get("X-PDS-Channel", "mail")
             (dl if policy_for(bot, ch, policy_path) == "deliver" else man).append((p, m))
-        if man:
-            settle([p for p, _ in man], md)
+        relayed = relay(bot, man, registry) if man else []
+        if relayed:
+            mark_seen(relayed, md)               # relayed to inbox -> archive the Maildir copy
+        unrelayed = [p for p, _ in man if p not in relayed]
+        if unrelayed:
+            settle(unrelayed, md)                # no inbox yet: keep new/ empty, stay unseen, retry
         if not dl:
-            return "manual", f"{len(man)} unseen settled (manual lanes) — pds mail reads them"
+            if relayed and not unrelayed:
+                return "relayed", f"{len(relayed)} manual-lane -> inbox/"
+            if relayed:
+                return "relayed", f"{len(relayed)} -> inbox/, {len(unrelayed)} held (no inbox)"
+            return "manual", f"{len(man)} manual-lane held (no inbox to relay into)"
         now = now_str or time.strftime("%a %Y-%m-%d %H:%M %Z")
         ok, detail = send(bot, compose_delivery(dl, now), registry)
         if not ok:
             return "failed", detail  # deliver-lane mail stays unseen — nothing is lost
         mark_seen([p for p, _ in dl], md)
-        held = f" (+{len(man)} manual-lane held)" if man else ""
-        return "delivered", f"{len(dl)} message(s){held}"
+        extra = f" (+{len(relayed)} relayed)" if relayed else ""
+        return "delivered", f"{len(dl)} message(s){extra}"
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
@@ -286,6 +375,7 @@ def main(argv=None):
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--once", metavar="BOT")
     g.add_argument("--all", action="store_true")
+    g.add_argument("--sweep", action="store_true")
     g.add_argument("--status", action="store_true")
     g.add_argument("--set", nargs=3, metavar=("BOT", "CHANNEL", "POLICY"))
     a = ap.parse_args(argv)
@@ -306,11 +396,18 @@ def main(argv=None):
             lanes = ", ".join(f"{ch}:{pol}" for bb, ch, pol in rows if bb == b) or "manual (default)"
             print(f"{b}\t{lanes}\t{n} unseen")
         return 0
-    bots = [a.once] if a.once else [b for b in local_bots() if b in bots_with_deliver()]
+    if a.sweep:
+        bots = local_bots()                      # the catch-all: relay held bmail everywhere
+    elif a.once:
+        bots = [a.once]
+    else:
+        bots = [b for b in local_bots() if b in bots_with_deliver()]
     rc = 0
     for b in bots:
         status, detail = run_once(b)
-        print(f"{b}: {status} — {detail}")
+        # a sweep visits everyone; only log the bots that had something to do
+        if not (a.sweep and status == "empty"):
+            print(f"{b}: {status} — {detail}")
         if status in ("failed", "error"):
             rc = 1
     return rc

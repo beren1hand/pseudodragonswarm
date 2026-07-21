@@ -1,0 +1,10 @@
+[Unit]
+Description=pseudodragon — postman sweep: relay held bmail into inboxes for every bot
+# The receiving-half catch-all. Path units give deliver (realtime) lanes low latency;
+# this sweep carries MANUAL bmail from a confined sender's Maildir into the recipient's
+# inbox/ (held, no injection — Steve stays the gate). Latency-tolerant by definition.
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/pseudodragonswarm/libexec/pds-nexus-postman --sweep
