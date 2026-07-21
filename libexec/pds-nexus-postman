@@ -397,7 +397,10 @@ def main(argv=None):
             print(f"{b}\t{lanes}\t{n} unseen")
         return 0
     if a.sweep:
-        bots = local_bots()                      # the catch-all: relay held bmail everywhere
+        # the catch-all: every bot with a LOCAL mailbox. Remote/not-yet-created bots
+        # (no local unix user -> maildir_for None) are another host's problem (the
+        # courier's) — skip them silently so the 60s timer never cries wolf.
+        bots = [b for b in local_bots() if maildir_for(b)]
     elif a.once:
         bots = [a.once]
     else:
