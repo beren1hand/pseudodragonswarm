@@ -39,7 +39,7 @@ def submit_probe(bot, user):
     """One probe through the real postmaster (SMTP on lo:25), bmail lane."""
     r = subprocess.run([os.path.join(LIBEXEC, "pds-msg-smtp"),
                         "--from", PROBE_FROM, "--to-user", user, "--to-bot", bot,
-                        "--subject", PROBE_SUBJ],
+                        "--subject", PROBE_SUBJ, "--no-bounce"],
                        input="conformance probe — a message sent must be a message received\n",
                        capture_output=True, text=True)
     return r.returncode == 0, (r.stderr or "").strip()

@@ -118,9 +118,14 @@ class SpineTest(unittest.TestCase):
         self.assertTrue(tg.spool_owner_ok(f, "mybot", self.swarm))
 
     def test_spool_owner_ok_rejects_wrong_owner(self):
-        # file owned by me, but the named bot maps to a nonexistent user -> reject
+        # file owned by me, but the named bot maps to a nonexistent user -> reject.
+        # Under ROOT (the deploy gate runs as root) a root-owned fixture would pass the
+        # root exemption and invert the test — chown it to a real non-root uid first.
         f = os.path.join(self.swarm, "tg-ghostbot-1-2.reply")
-        open(f, "w").write("hi")
+        with open(f, "w") as fh:
+            fh.write("hi")
+        if os.geteuid() == 0:
+            os.chown(f, 1, 1)   # daemon: guaranteed non-root, guaranteed not ghostbot
         self.assertFalse(tg.spool_owner_ok(f, "ghostbot", self.swarm))
 
     def test_spool_owner_ok_accepts_root_owned(self):

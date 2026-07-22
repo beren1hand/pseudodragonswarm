@@ -332,7 +332,19 @@ def run_once(bot, registry=None, policy_path=None, send=deliver, now_str=None,
     md = maildir_for(bot, registry)
     if not md:
         return "error", f"no unix user for '{bot}'"
-    os.makedirs(md, exist_ok=True)
+    # Create the Maildir AS THE BOT'S PROPERTY, never root's: postfix delivers as the
+    # recipient, so a root-owned Maildir silently BOUNCES all future mail to this bot
+    # (Permission denied) — the sweep planted exactly that fleet-wide on 2026-07-21
+    # and the conformance suite caught it the next day. Root creates; the bot owns.
+    try:
+        pw = pwd.getpwnam(bot_user(bot, registry))
+    except KeyError:
+        pw = None
+    for d in (md, os.path.join(md, "new"), os.path.join(md, "cur"), os.path.join(md, "tmp")):
+        if not os.path.isdir(d):
+            os.makedirs(d, exist_ok=True)
+            if pw and os.geteuid() == 0:
+                os.chown(d, pw.pw_uid, pw.pw_gid)
     lock = open(os.path.join(md, ".postman.lock"), "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

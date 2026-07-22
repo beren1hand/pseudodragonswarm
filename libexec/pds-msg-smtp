@@ -62,6 +62,9 @@ def main(argv=None):
                     help="origin channel, e.g. telegram/wwfbi (the bridge contract)")
     ap.add_argument("--header", action="append", default=[], metavar="NAME:VALUE",
                     help="extra X-PDS-* header (repeatable; bridges use it for reply routing)")
+    ap.add_argument("--no-bounce", action="store_true",
+                    help="null envelope sender (<>) — for probes/notifications that must "
+                         "never generate bounce mail themselves")
     ap.add_argument("--format", action="store_true",
                     help="print the message instead of sending (for tests)")
     a = ap.parse_args(argv)
@@ -73,7 +76,10 @@ def main(argv=None):
         return 0
     try:
         with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=15) as s:
-            s.send_message(m)
+            if a.no_bounce:
+                s.send_message(m, from_addr="<>")
+            else:
+                s.send_message(m)
     except (OSError, smtplib.SMTPException) as e:
         print(f"pds-msg-smtp: postmaster unreachable or refused: {e}", file=sys.stderr)
         return 1
