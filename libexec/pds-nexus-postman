@@ -67,12 +67,35 @@ def bot_user(bot, registry=None):
     return bot
 
 
+def _swarm_host():
+    try:
+        with open("/etc/pseudodragonswarm/pds.conf") as f:
+            for line in f:
+                if line.strip().startswith("SWARM_HOST="):
+                    return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
+
+
 def local_bots(registry=None):
+    """Citizens of THIS machine: registry col7 empty/'-'/== SWARM_HOST. A cloud bot
+    can leave a stub unix account behind locally — visiting its stub Maildir here
+    delivers mail to a mailbox its real self (on the other host) will never read."""
+    host = _swarm_host()
+    out = []
     try:
         with open(registry or REGISTRY) as f:
-            return [l.split("\t")[0] for l in f if l.strip()]
+            for l in f:
+                c = l.rstrip("\n").split("\t")
+                if not c or not c[0].strip():
+                    continue
+                h = c[6].strip() if len(c) > 6 else ""
+                if h in ("", "-") or h == host:
+                    out.append(c[0])
     except OSError:
-        return []
+        pass
+    return out
 
 
 def maildir_for(bot, registry=None):
