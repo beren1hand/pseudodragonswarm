@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+#% tool: pds-conformance
+#% what: the citizenship conformance suite — end-to-end invariants every citizen must satisfy
+#% kind: cli
+#% owner: hephaestus
+#% test: tests/test_conformance.py
+#% stage: blessed
+"""Citizenship is a testable contract (constitution, Art. I): units can all be green
+while the CONTRACT between them is broken — the Langdon→Keyhoe stranded-mail bug was
+exactly that (send succeeded, delivery succeeded, nobody received). This suite tests
+the assembled system at the seams, from the reader's chair.
+
+    pds-conformance --mail [--keep]     I.2: a message sent is a message RECEIVED
+    pds-conformance --all  [--keep]     every implemented invariant
+
+The mail invariant, per local citizen: submit a probe through the postmaster spine
+(SMTP -> Maildir), run the postman's route, then assert the probe LANDED WHERE THE
+CITIZEN READS (inbox/). Probes ride the bmail lane, which never injects — a
+conformance run must not disturb live sessions. Probes are synthetic artifacts and
+are removed after the verdict (--keep preserves them for debugging).
+
+Exit 0 = every citizen conforms; 1 = violations (each named); 2 = usage.
+"""
+import argparse
+import os
+import subprocess
+import sys
+import time
+from importlib.machinery import SourceFileLoader
+
+LIBEXEC = os.path.dirname(os.path.realpath(__file__))
+pm = SourceFileLoader("pds_postman", os.path.join(LIBEXEC, "pds-nexus-postman")).load_module()
+
+PROBE_FROM = "conformance"
+PROBE_SUBJ = "[conformance probe] mail invariant I.2"
+
+
+def submit_probe(bot, user):
+    """One probe through the real postmaster (SMTP on lo:25), bmail lane."""
+    r = subprocess.run([os.path.join(LIBEXEC, "pds-msg-smtp"),
+                        "--from", PROBE_FROM, "--to-user", user, "--to-bot", bot,
+                        "--subject", PROBE_SUBJ],
+                       input="conformance probe — a message sent must be a message received\n",
+                       capture_output=True, text=True)
+    return r.returncode == 0, (r.stderr or "").strip()
+
+
+def probe_files(inbox):
+    try:
+        return [os.path.join(inbox, f) for f in os.listdir(inbox)
+                if f.endswith("__from-%s.msg" % PROBE_FROM)]
+    except OSError:
+        return []
+
+
+def clean_probes(bot, inbox, maildir):
+    """Remove OUR synthetic probes (inbox copy + archived Maildir copy)."""
+    for p in probe_files(inbox):
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+    cur = os.path.join(maildir, "cur")
+    try:
+        for f in os.listdir(cur):
+            path = os.path.join(cur, f)
+            try:
+                with open(path, "rb") as fh:
+                    if PROBE_SUBJ.encode() in fh.read(4096):
+                        os.unlink(path)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def check_mail(bot, registry=None, keep=False, wait_s=8):
+    """The I.2 invariant for one citizen. Returns (ok, detail)."""
+    user = pm.bot_user(bot, registry)
+    md = pm.maildir_for(bot, registry)
+    inbox = os.path.join(pm.brain_of(bot, registry), "inbox")
+    if not md:
+        return False, "no unix user (I.1 fails before I.2 can be tested)"
+    ok, err = submit_probe(bot, user)
+    if not ok:
+        return False, f"probe submit failed: {err or 'postmaster unreachable'}"
+    # give postfix a beat, then walk the postman's own route (the same code the
+    # sweep timer runs) — conformance tests the REAL path, not a simulation
+    deadline = time.time() + wait_s
+    verdict = None
+    while time.time() < deadline:
+        time.sleep(1)
+        pm.run_once(bot, registry)
+        if probe_files(inbox):
+            verdict = True, "probe received in inbox/"
+            break
+    if verdict is None:
+        verdict = False, "probe NEVER arrived where the citizen reads (inbox/) — the stranded-mail class"
+    if not keep:
+        clean_probes(bot, inbox, md)
+    return verdict
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="pds-conformance")
+    ap.add_argument("--mail", action="store_true")
+    ap.add_argument("--all", action="store_true")
+    ap.add_argument("--keep", action="store_true")
+    a = ap.parse_args(argv)
+    if not (a.mail or a.all):
+        ap.print_help()
+        return 2
+    bots = [b for b in pm.local_bots() if pm.maildir_for(b)]
+    bad = 0
+    for b in bots:
+        ok, detail = check_mail(b, keep=a.keep)
+        print(f"{'ok  ' if ok else 'FAIL'} {b}: {detail}")
+        if not ok:
+            bad += 1
+    print(f"\nconformance (mail): {len(bots) - bad}/{len(bots)} citizens conform")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

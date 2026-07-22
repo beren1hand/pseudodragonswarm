@@ -126,7 +126,12 @@ EOF
 # $SWARM_ROOT/projects/pseudodragonswarm/, then `pds deploy` makes it the live bundle.
 cmd_deploy(){
   pds_need_root deploy
-  local src="${1:-$SWARM_ROOT/projects/pseudodragonswarm}"
+  local src="" force=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --force) force=1; shift;;
+    *) src="$1"; shift;;
+  esac; done
+  src="${src:-$SWARM_ROOT/projects/pseudodragonswarm}"
   # Deploy targets the CANONICAL prefix — never $PDS_PREFIX, which self-locates to
   # wherever THIS script lives. Running `./bin/pds deploy` from the repo used to
   # "deploy" the repo onto itself, copy fresh units, and repoint /usr/local/bin/pds
@@ -134,6 +139,21 @@ cmd_deploy(){
   local dst="${PDS_DEPLOY_PREFIX:-/opt/pseudodragonswarm}"
   [ -f "$src/bin/pds" ] || die "deploy: '$src' is not the framework source (no bin/pds there)"
   [ "$(readlink -f "$src")" = "$(readlink -f "$dst")" ] && die "deploy: source IS the deploy target ($dst) — run from the repo checkout"
+  # THE DEPLOY GATE (constitution I.5: a citizen's toolkit is test-green — enforced
+  # here, not hoped for): run every #% test: promise in the source tree; RED means
+  # nothing ships. The whole suite runs in seconds. --force ships anyway, loudly —
+  # emergencies only, and the ledger of shame is the shell history. Sandbox deploys
+  # (PDS_DEPLOY_PREFIX) skip the gate: tests exercising deploy would recurse.
+  if [ -z "${PDS_DEPLOY_PREFIX:-}" ] && [ -z "$force" ]; then
+    echo ">> deploy gate: running the manifest test suite…"
+    if ! ( cd "$src" && ./tests/run manifest >/tmp/pds-deploy-gate.log 2>&1 ); then
+      tail -20 /tmp/pds-deploy-gate.log
+      die "deploy REFUSED: tests are red (full log: /tmp/pds-deploy-gate.log). Fix them, or --force in a genuine emergency."
+    fi
+    echo ">> deploy gate: green"
+  elif [ -n "$force" ]; then
+    echo "!! deploy gate BYPASSED (--force) — ships untested" >&2
+  fi
   echo ">> deploying $src -> $dst"
   # replace everything EXCEPT the built venv (pip artifact, not in git)
   rsync -a --delete --no-o --no-g --exclude=.git --exclude=venv "$src"/ "$dst"/
