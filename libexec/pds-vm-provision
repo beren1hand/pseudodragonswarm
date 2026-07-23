@@ -130,14 +130,15 @@ run "building cloud-init seed" cloud-localds "$VM_DIR/seed.img" "$VM_DIR/user-da
 BACK="$BASE"; [ -n "$GOLDEN" ] && { BACK="$GOLDEN"; ok "cloning golden image (pre-baked $ENGINE) — in-VM install will be quick"; }
 run "creating ${DISK}G backing disk" \
   qemu-img create -f qcow2 -F qcow2 -b "$BACK" "$VM_DIR/$NAME.qcow2" "${DISK}G"
-# qemu runs as its own uid (libvirt-qemu) and the swarm tree is deliberately tight —
-# grant that uid exactly the traversal + reads/writes the disks need, nothing wider
-# (ACLs, not mode loosening: the hardened tree stays hardened for everyone else).
-run "granting qemu disk-path access (ACLs)" bash -c "
-  setfacl -m u:libvirt-qemu:x  '$(dirname "$ROOT")' '$ROOT' &&
-  setfacl -m u:libvirt-qemu:rx '$IMG_DIR' '$VM_DIR' &&
-  setfacl -m u:libvirt-qemu:r  '$BACK' &&
-  setfacl -m u:libvirt-qemu:rw '$VM_DIR/$NAME.qcow2' '$VM_DIR/seed.img'"
+# qemu runs as its own uid (libvirt-qemu) but the swarm tree is deliberately tight and
+# may sit on a filesystem without POSIX ACLs. Use the idiomatic libvirt DAC approach:
+# make the qemu uid the OWNER of the files it must read+write (base image, per-VM disks,
+# seed). Traversal is already open (the tree above vm/ is o+x); the disks are OS images,
+# not secrets. The per-VM ssh key stays 600 root — qemu owning the disks doesn't touch it.
+QEMU_USER="$(id -un libvirt-qemu 2>/dev/null || echo libvirt-qemu)"
+run "giving qemu ownership of its disks" bash -c "
+  chown '$QEMU_USER' '$BACK' '$VM_DIR/$NAME.qcow2' '$VM_DIR/seed.img' &&
+  chmod 0644 '$BACK' && chmod 0660 '$VM_DIR/$NAME.qcow2' '$VM_DIR/seed.img'"
 
 # 6) define + boot (os-variant auto-detected from the image; never fail on an
 #    unknown codename — require=off proceeds without it on older libosinfo)
