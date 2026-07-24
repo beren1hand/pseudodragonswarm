@@ -81,6 +81,16 @@ def live_idle_bots():
     return bots
 
 
+AUTH_FAIL_MARKERS = ("Please run /login", "OAuth access token has expired",
+                     "Invalid authentication", "Could not refresh usage data")
+
+
+def auth_failed(text):
+    """A bot whose session shows a login/401/expired-token error (or whose /usage panel
+    'Could not refresh') is NOT authed — its numbers are stale. Never anchor to it."""
+    return any(m in text for m in AUTH_FAIL_MARKERS)
+
+
 def parse_usage_panel(text):
     """Pure parser: pull the 5-hour ('Current session') + weekly ('Current week') %/resets,
     plus total cost, from a captured /usage panel. Returns a dict (missing keys = not found)."""
@@ -140,12 +150,13 @@ def poll(bot, wait=3.0):
     _tmux(user, bot, "send-keys", "-t", bot, "Escape")   # dismiss the panel
     data = parse_usage_panel(text)
     data["polled_bot"] = bot
+    # CHECK AUTH FIRST (Steve, 2026-07-24): never anchor the live estimate to a de-authed bot
+    # — its /usage numbers are stale. Flag it (so it can be surfaced for re-login) and try another.
+    if auth_failed(text):
+        data["auth_failed"] = True
+        return data, f"'{bot}' FAILED AUTH (needs re-login) — trying another bot"
     if "five_hour" not in data and "weekly" not in data:
         return data, "could not parse a usage panel (is this bot authed?)"
-    if data.get("stale"):
-        # "Could not refresh usage data" — the bot's OAuth is expired; its numbers are stale.
-        # Never anchor to a stale reading (it poisons the live estimate). Try another bot.
-        return data, f"'{bot}' reading is STALE (expired auth) — trying another"
     return data, None
 
 

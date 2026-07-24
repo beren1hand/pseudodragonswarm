@@ -58,6 +58,16 @@ check("fresh: not stale", d2.get("stale") is False)
 d3 = up.parse_usage_panel("❯ \n  ⏵⏵ accept edits on (shift+tab to cycle)")
 check("non-usage pane -> no five_hour/weekly", "five_hour" not in d3 and "weekly" not in d3)
 
+# auth-failure detection (Steve: the calibrator must check for failed auth)
+check("auth_failed: 'Could not refresh' -> True", up.auth_failed(PANEL) is True)
+check("auth_failed: 'Please run /login' -> True",
+      up.auth_failed("● Please run /login · API Error: 401 OAuth access token has expired.") is True)
+check("auth_failed: expired-token phrase -> True",
+      up.auth_failed("OAuth access token has expired. Re-authenticate to continue.") is True)
+check("auth_failed: a fresh panel -> False", up.auth_failed(FRESH) is False)
+check("auth_failed: a normal prompt -> False",
+      up.auth_failed("❯ \n  ⏵⏵ accept edits on (shift+tab to cycle)") is False)
+
 # is_idle recognises the footer
 check("is_idle-style footer detected by parser-independent check",
       "shift+tab to cycle" in "  ⏵⏵ accept edits on (shift+tab to cycle)")
