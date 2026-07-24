@@ -24,6 +24,7 @@ import calendar
 import glob
 import json
 import os
+import re
 import sys
 import time
 
@@ -80,7 +81,8 @@ def scan_events(path):
                 continue
             if d.get("type") != "assistant":
                 continue
-            u = (d.get("message") or {}).get("usage") or {}
+            msg = d.get("message") or {}
+            u = msg.get("usage") or {}
             if not u:
                 continue
             yield _iso_to_epoch(d.get("timestamp")), {
@@ -88,7 +90,7 @@ def scan_events(path):
                 "output": u.get("output_tokens", 0) or 0,
                 "cache_creation": u.get("cache_creation_input_tokens", 0) or 0,
                 "cache_read": u.get("cache_read_input_tokens", 0) or 0,
-            }
+            }, msg.get("model")
 
 
 def _blank():
@@ -96,13 +98,16 @@ def _blank():
 
 
 def collect(root=None, now=None):
-    """{window: {"total": {...}, "bots": {bot: {...}}}} across the swarm."""
+    """{window: {"total": {...}, "bots": {bot: {...,"model":<latest running model>}}}}."""
     now = now or time.time()
     agg = {w: {"total": _blank(), "bots": {}} for w in WINDOWS}
+    latest_model = {}   # bot -> (epoch, model) of its most recent turn = what it's running now
     for bot, path in session_files(root, now):
-        for ep, tok in scan_events(path):
+        for ep, tok, model in scan_events(path):
             if not ep:
                 continue
+            if model and ep >= latest_model.get(bot, (0, None))[0]:
+                latest_model[bot] = (ep, model)
             age = now - ep
             for w, span in WINDOWS.items():
                 if age <= span:
@@ -110,6 +115,9 @@ def collect(root=None, now=None):
                     for k in ("input", "output", "cache_creation", "cache_read"):
                         tt[k] += tok[k]; bt[k] += tok[k]
                     tt["turns"] += 1; bt["turns"] += 1
+    for w in WINDOWS:
+        for bot, bt in agg[w]["bots"].items():
+            bt["model"] = (latest_model.get(bot) or (0, None))[1]
     return agg
 
 
@@ -146,6 +154,21 @@ def _h(n):
         if n >= div:
             return f"{n/div:.1f}{unit}"
     return str(int(n))
+
+
+def model_short(m):
+    """'claude-opus-4-8' -> 'Opus4.8'; 'claude-fable-5' -> 'Fable5'. '?' if unknown."""
+    if not m:
+        return "?"
+    s = m.replace("claude-", "")
+    for fam in ("opus", "fable", "sonnet", "haiku", "mythos"):
+        mt = re.match(fam + r"-?(.*)", s)
+        if mt:
+            ver = mt.group(1).replace("-", ".").rstrip(".")
+            # strip a trailing date suffix (…-20251001)
+            ver = re.sub(r"\.?\d{8}$", "", ver)
+            return fam.capitalize() + (ver if ver else "")
+    return m
 
 
 def main(argv=None):
@@ -204,7 +227,7 @@ def main(argv=None):
         bots = sorted(v["bots"].items(), key=lambda kv: -_grand(kv[1]))
         top = bots if a.window else bots[:6]
         for bot, d in top:
-            print(f"     {_h(_grand(d)):>7}  {bot}  ({d['turns']} turns)")
+            print(f"     {_h(_grand(d)):>7}  {model_short(d.get('model')):<8} {bot}  ({d['turns']} turns)")
         if not a.window and len(bots) > 6:
             print(f"     … +{len(bots)-6} more bots")
         print()
