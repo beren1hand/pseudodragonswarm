@@ -1,0 +1,9 @@
+[Unit]
+Description=pseudodragon — recompute the live plan-usage estimate (fast jsonl scan) for the dashboard
+
+[Service]
+Type=oneshot
+User=root
+# Cheap: scans recent session jsonl, extrapolates the 5h % from the last authoritative anchor
+# (pds-usage-poll), writes state/usage/live.json. The status probe pushes it to the dashboard.
+ExecStart=/opt/pseudodragonswarm/libexec/pds-usage --write

@@ -124,7 +124,8 @@ def weighted(d):
     return d["input"] + d["output"] + d["cache_creation"] + 0.1 * d["cache_read"]
 
 
-STATE = os.path.join(SWARM_ROOT, "state", "usage", "plan.json")
+STATE = os.path.join(SWARM_ROOT, "state", "usage", "plan.json")     # the authoritative anchor
+LIVE = os.path.join(SWARM_ROOT, "state", "usage", "live.json")      # the live estimate (dashboard)
 
 
 def estimate_5h(agg, cal):
@@ -151,6 +152,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="pds-usage")
     ap.add_argument("--window", choices=list(WINDOWS), help="one window, full per-bot breakdown")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--write", action="store_true",
+                    help="write state/usage/live.json (the live estimate the dashboard renders)")
     a = ap.parse_args(argv)
     agg = collect()
     cal = {}
@@ -160,6 +163,17 @@ def main(argv=None):
     except Exception:
         pass
     est = estimate_5h(agg, cal)
+    if a.write:
+        live = {"ts": int(time.time()), "five_hour": est, "weekly": cal.get("weekly"),
+                "rate_wtok_per_hr": round(weighted(agg["5h"]["total"]) / 5.0)}
+        os.makedirs(os.path.dirname(LIVE), exist_ok=True)
+        tmp = LIVE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(live, f)
+        os.chmod(tmp, 0o644)      # world-readable so the (non-root) status probe can push it
+        os.replace(tmp, LIVE)
+        if not a.json and not a.window:
+            print(f"wrote {LIVE}")
     if a.json:
         out = {w: {"total": v["total"], "grand": _grand(v["total"]), "bots": v["bots"]}
                for w, v in agg.items()}

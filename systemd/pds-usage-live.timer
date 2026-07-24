@@ -1,0 +1,11 @@
+[Unit]
+Description=pseudodragon — refresh the live plan-usage estimate every minute (dashboard gauge)
+
+[Timer]
+OnBootSec=90
+OnUnitActiveSec=60
+AccuracySec=10
+Persistent=false
+
+[Install]
+WantedBy=timers.target
