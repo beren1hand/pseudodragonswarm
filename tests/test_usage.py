@@ -97,8 +97,26 @@ buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     rc = u.main(["--json"])
 out = json.loads(buf.getvalue())
-check("--json emits all windows with grand totals", rc == 0 and set(out) == {"5h", "24h", "7d"}
+check("--json emits all windows + a plan block", rc == 0 and {"5h", "24h", "7d", "plan"} <= set(out)
       and out["7d"]["grand"] == 1485 + 10)
+
+# --- weighted() downweights cache-read; estimate_5h extrapolates from a calibration ---
+d = {"input": 100, "output": 200, "cache_creation": 50, "cache_read": 1000}
+check("weighted: in+out+cwrite + 0.1*cread = 450", u.weighted(d) == 100 + 200 + 50 + 100)
+
+# calibration: at anchor, auth 5h = 70%, live weighted 5h count = 1000 -> ratio 0.07 %/tok.
+# now the live weighted 5h count is 1500 -> estimate = 1500 * 0.07 = 105% (over — burning fast).
+class _A:  # minimal agg stub
+    pass
+agg_stub = {"5h": {"total": {"input": 1500, "output": 0, "cache_creation": 0, "cache_read": 0}}}
+cal = {"ts": int(time.time()) - 600, "five_hour": {"pct": 70, "resets": "4pm"},
+       "calib_5h_weighted": 1000.0}
+e = u.estimate_5h(agg_stub, cal)
+check("estimate_5h: 1500 live vs 1000@70% -> ~105% est", round(e["est"]) == 105 and e["auth"] == 70)
+check("estimate_5h: carries resets + age(min)", e["resets"] == "4pm" and 9 <= e["age"]//60 <= 11)
+check("estimate_5h: no calibration -> None", u.estimate_5h(agg_stub, {}) is None)
+check("estimate_5h: zero base -> None (no divide-by-zero)",
+      u.estimate_5h(agg_stub, {"five_hour": {"pct": 70}, "calib_5h_weighted": 0}) is None)
 
 print()
 if _fails:

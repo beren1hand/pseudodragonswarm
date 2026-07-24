@@ -173,6 +173,16 @@ def main(argv=None):
     if a.write and (data.get("five_hour") or data.get("weekly")):
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
         data["ts"] = int(time.time())
+        # CALIBRATION anchor: record the live jsonl-derived weighted 5h token count NOW, so
+        # the fast pds-usage can extrapolate the 5h % between these 30-min authoritative polls
+        # (Steve: Fable burns the 5h window fast — anchor occasionally, estimate frequently).
+        try:
+            from importlib.machinery import SourceFileLoader
+            pu = SourceFileLoader("pds_usage", os.path.join(
+                os.path.dirname(os.path.realpath(__file__)), "pds-usage")).load_module()
+            data["calib_5h_weighted"] = pu.weighted(pu.collect()["5h"]["total"])
+        except Exception:
+            pass
         with open(STATE, "w") as f:
             json.dump(data, f)
     if a.json:

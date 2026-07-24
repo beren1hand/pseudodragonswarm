@@ -117,6 +117,29 @@ def _grand(d):
     return d["input"] + d["output"] + d["cache_creation"] + d["cache_read"]
 
 
+def weighted(d):
+    """A cost-ish token proxy that downweights cheap cache-reads. Its ABSOLUTE value is
+    meaningless — only its RATIO to the authoritative % (captured at calibration by
+    pds-usage-poll) matters; that ratio absorbs whatever weighting the plan really uses."""
+    return d["input"] + d["output"] + d["cache_creation"] + 0.1 * d["cache_read"]
+
+
+STATE = os.path.join(SWARM_ROOT, "state", "usage", "plan.json")
+
+
+def estimate_5h(agg, cal):
+    """Extrapolate the LIVE 5-hour % from the last authoritative calibration + the current
+    trailing-5h weighted token count. Both are rolling-5h, so aging-out is handled naturally.
+    Returns {est, auth, age, resets} or None if there's no usable calibration."""
+    fh = (cal or {}).get("five_hour") or {}
+    base = (cal or {}).get("calib_5h_weighted") or 0
+    if not fh.get("pct") or base <= 0:
+        return None
+    est = weighted(agg["5h"]["total"]) * (fh["pct"] / base)
+    return {"est": est, "auth": fh["pct"], "age": int(time.time()) - (cal.get("ts") or 0),
+            "resets": fh.get("resets")}
+
+
 def _h(n):
     for unit, div in (("B", 1e9), ("M", 1e6), ("k", 1e3)):
         if n >= div:
@@ -130,10 +153,33 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     agg = collect()
+    cal = {}
+    try:
+        with open(STATE) as f:
+            cal = json.load(f)
+    except Exception:
+        pass
+    est = estimate_5h(agg, cal)
     if a.json:
-        print(json.dumps({w: {"total": v["total"], "grand": _grand(v["total"]), "bots": v["bots"]}
-                          for w, v in agg.items()}, indent=2))
+        out = {w: {"total": v["total"], "grand": _grand(v["total"]), "bots": v["bots"]}
+               for w, v in agg.items()}
+        out["plan"] = {"five_hour_est": est, "authoritative": cal.get("five_hour"),
+                       "weekly": cal.get("weekly"), "calibrated_ts": cal.get("ts")}
+        print(json.dumps(out, indent=2))
         return 0
+    # the near-real-time PLAN gauge (fast estimate anchored to the last /usage calibration)
+    if est:
+        wk = cal.get("weekly") or {}
+        drift = est["est"] - est["auth"]
+        print(f"PLAN (5h estimated live · calibrated {est['age']//60}m ago):")
+        print(f"  5-hour : ~{est['est']:.0f}% used  (auth {est['auth']}% {est['age']//60}m ago, "
+              f"{'+' if drift>=0 else ''}{drift:.0f}% since) · resets {est['resets']}")
+        if wk:
+            print(f"  weekly : {wk.get('pct','?')}% used  (authoritative) · resets {wk.get('resets','?')}")
+        print(f"  (run more often for realtime; pds-usage-poll re-anchors every 30m)\n")
+    elif cal.get("five_hour"):
+        fh = cal["five_hour"]
+        print(f"PLAN (last /usage poll, no live estimate): 5h {fh.get('pct')}% · resets {fh.get('resets')}\n")
     wins = [a.window] if a.window else list(WINDOWS)
     for w in wins:
         v = agg[w]; t = v["total"]; g = _grand(t)

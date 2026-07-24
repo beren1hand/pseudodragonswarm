@@ -2230,6 +2230,8 @@ Pseudodragon Swarm — self-hosted AI agents, the Unix way
   relocate-brain <bot> <brains/group/dir> [--dry-run]   move a bot's brain (legible layout; username unchanged)
   msg --from X --to Y [--subject S] "body"   bot-to-bot mail
   mail [list|read|status]                    your Maildir: list/read unseen; status = fleet-wide counts
+  usage                                      Claude plan usage: live 5h estimate + consumption (fast)
+  usage-poll [bot]                           re-anchor plan % via /usage in a live bot pane (authoritative)
   inbox [bot] [--read [N] | --done <N|all>]   list/read/archive a bot's mail
                             (archives into archive/<YYYY-MM>/; no bot = the invoking bot)
   ledger [check | reconcile [--apply [--prune]]]   audit / reconcile the task ledger vs systemd
@@ -2347,6 +2349,8 @@ case "$cmd" in
   relocate-brain) cmd_relocate_brain "$@";;
   msg) cmd_msg "$@";;
   mail) cmd_mail "$@";;
+  usage) exec "$PDS_PREFIX/libexec/pds-usage" "$@";;
+  usage-poll) exec "$PDS_PREFIX/libexec/pds-usage-poll" "$@";;
   msg-deliver) cmd_msg_deliver "$@";;
   inbox) cmd_inbox "$@";;
   ledger) cmd_ledger "$@";;
