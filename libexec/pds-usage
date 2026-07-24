@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+#% tool: pds-usage
+#% what: swarm-wide Claude Code token-usage monitor — sums usage across all bots vs the shared plan
+#% kind: cli
+#% owner: hephaestus
+#% test: tests/test_usage.py
+#% stage: blessed
+"""All bots run on ONE shared Claude subscription, so the swarm's TOTAL token consumption over
+the rolling window is what approaches the plan's rate limit. This sums usage from every bot's
+session jsonl and reports per-window totals + a per-bot breakdown — so we spend deliberately
+and don't get blocked mid-progress (and so the treasury/overseer can watch the caps).
+
+    pds-usage                 # 5h / 24h / 7d windows: swarm totals + top bots
+    pds-usage --window 5h     # one window, full per-bot breakdown
+    pds-usage --json          # machine-readable (dashboard / overseer / treasury)
+
+Token totals sum input + output + cache-creation + cache-read (cache-read is cheap, so it's
+also reported separately). The plan's exact rate limit is server-side; this gives the
+consumption + trend that answers "are we spending too fast / do we need the $200 plan."
+Reads every bot's brain — run as root (per-bot brains are group-private).
+"""
+import argparse
+import calendar
+import glob
+import json
+import os
+import sys
+import time
+
+SWARM_ROOT = os.environ.get("SWARM_ROOT", "/var/lib/pseudodragonswarm")
+WINDOWS = {"5h": 5 * 3600, "24h": 24 * 3600, "7d": 7 * 86400}
+_LARGEST = max(WINDOWS.values())
+
+
+def _iso_to_epoch(ts):
+    """'2026-04-25T03:51:33.827Z' -> epoch seconds (UTC). Cheap, no dateutil."""
+    if not ts:
+        return 0
+    try:
+        t = ts.rstrip("Z").split(".")[0]
+        return calendar.timegm(time.strptime(t, "%Y-%m-%dT%H:%M:%S"))  # UTC struct -> epoch
+    except (ValueError, TypeError):
+        return 0
+
+
+def session_files(root=None, now=None):
+    """Every bot's session jsonl modified within the largest window (older ones can't
+    contain recent turns). Returns [(bot, path)]."""
+    root = root or SWARM_ROOT
+    now = now or time.time()
+    out = []
+    for p in glob.glob(os.path.join(root, "brains", "**", ".claude", "projects", "*", "*.jsonl"),
+                       recursive=True):
+        try:
+            if now - os.path.getmtime(p) > _LARGEST:
+                continue
+        except OSError:
+            continue
+        # bot = the brain dir name: brains/<group>/<name>/.claude/... -> <name>
+        rel = p.split(os.path.join(root, "brains") + os.sep, 1)[-1]
+        brain = rel.split(os.sep + ".claude" + os.sep, 1)[0]
+        bot = brain.split(os.sep)[-1]
+        out.append((bot, p))
+    return out
+
+
+def scan_events(path):
+    """Yield (epoch, tokens_dict) for each assistant turn with usage in one jsonl."""
+    try:
+        f = open(path)
+    except OSError:
+        return
+    with f:
+        for line in f:
+            if '"usage"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if d.get("type") != "assistant":
+                continue
+            u = (d.get("message") or {}).get("usage") or {}
+            if not u:
+                continue
+            yield _iso_to_epoch(d.get("timestamp")), {
+                "input": u.get("input_tokens", 0) or 0,
+                "output": u.get("output_tokens", 0) or 0,
+                "cache_creation": u.get("cache_creation_input_tokens", 0) or 0,
+                "cache_read": u.get("cache_read_input_tokens", 0) or 0,
+            }
+
+
+def _blank():
+    return {"input": 0, "output": 0, "cache_creation": 0, "cache_read": 0, "turns": 0}
+
+
+def collect(root=None, now=None):
+    """{window: {"total": {...}, "bots": {bot: {...}}}} across the swarm."""
+    now = now or time.time()
+    agg = {w: {"total": _blank(), "bots": {}} for w in WINDOWS}
+    for bot, path in session_files(root, now):
+        for ep, tok in scan_events(path):
+            if not ep:
+                continue
+            age = now - ep
+            for w, span in WINDOWS.items():
+                if age <= span:
+                    tt, bt = agg[w]["total"], agg[w]["bots"].setdefault(bot, _blank())
+                    for k in ("input", "output", "cache_creation", "cache_read"):
+                        tt[k] += tok[k]; bt[k] += tok[k]
+                    tt["turns"] += 1; bt["turns"] += 1
+    return agg
+
+
+def _grand(d):
+    return d["input"] + d["output"] + d["cache_creation"] + d["cache_read"]
+
+
+def _h(n):
+    for unit, div in (("B", 1e9), ("M", 1e6), ("k", 1e3)):
+        if n >= div:
+            return f"{n/div:.1f}{unit}"
+    return str(int(n))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="pds-usage")
+    ap.add_argument("--window", choices=list(WINDOWS), help="one window, full per-bot breakdown")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    agg = collect()
+    if a.json:
+        print(json.dumps({w: {"total": v["total"], "grand": _grand(v["total"]), "bots": v["bots"]}
+                          for w, v in agg.items()}, indent=2))
+        return 0
+    wins = [a.window] if a.window else list(WINDOWS)
+    for w in wins:
+        v = agg[w]; t = v["total"]; g = _grand(t)
+        rate = g / (WINDOWS[w] / 3600)
+        print(f"── last {w} ──  {_h(g)} tokens total  ({_h(rate)}/hr)  ·  {t['turns']} turns")
+        print(f"     in {_h(t['input'])} · out {_h(t['output'])} · cache-write {_h(t['cache_creation'])}"
+              f" · cache-read {_h(t['cache_read'])}")
+        bots = sorted(v["bots"].items(), key=lambda kv: -_grand(kv[1]))
+        top = bots if a.window else bots[:6]
+        for bot, d in top:
+            print(f"     {_h(_grand(d)):>7}  {bot}  ({d['turns']} turns)")
+        if not a.window and len(bots) > 6:
+            print(f"     … +{len(bots)-6} more bots")
+        print()
+    print("note: totals are gross tokens (cache-read is cheap); the plan's exact rate limit is\n"
+          "server-side — this is the consumption + trend, not a hard cap. --json feeds the overseer.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
