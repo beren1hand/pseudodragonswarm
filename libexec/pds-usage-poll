@@ -16,8 +16,9 @@ reflects the whole plan.
     pds-usage-poll [bot] --json   # {"five_hour":{"pct","resets"},"weekly":{...},"cost",...}
     pds-usage-poll [bot] --write  # also write state/usage/plan.json (for the dashboard push)
 
-Default bot: prefer 'scotty', else the first live+idle session. A busy (mid-turn) pane is
-skipped — we never interrupt a working bot. Steve's idea, 2026-07-24.
+Default bot: the first live+idle session (prefers 'scotty'). If NOTHING is live+idle, launch
+Scotty (resume-never-fresh) and use him — once up he stays live, becoming the standing poller.
+A busy (mid-turn) pane is skipped — we never interrupt a working bot. Steve's idea, 2026-07-24.
 """
 import argparse
 import json
@@ -30,7 +31,8 @@ import time
 SWARM_ROOT = os.environ.get("SWARM_ROOT", "/var/lib/pseudodragonswarm")
 REGISTRY = os.path.join(SWARM_ROOT, "state", "bots.tsv")
 STATE = os.path.join(SWARM_ROOT, "state", "usage", "plan.json")
-PREFERRED = ["scotty"]
+SCOTTY = "scotty"
+PREFERRED = [SCOTTY]
 
 
 def bot_user(bot):
@@ -113,6 +115,16 @@ def parse_usage_panel(text):
     return out
 
 
+def wake_and_wait(bot, tries=25, wait=3):
+    """Launch a bot (resume-never-fresh) and wait until it's live + idle at the prompt."""
+    subprocess.run(["pds", "wake", bot], capture_output=True, text=True)
+    for _ in range(tries):
+        if is_live(bot) and is_idle(bot):
+            return True
+        time.sleep(wait)
+    return is_live(bot) and is_idle(bot)
+
+
 def poll(bot, wait=3.0):
     """Inject /usage, capture, parse, dismiss. Returns (data, error)."""
     user = bot_user(bot)
@@ -141,8 +153,15 @@ def main(argv=None):
     a = ap.parse_args(argv)
     targets = [a.bot] if a.bot else live_idle_bots()
     if not targets:
-        print("no live+idle bot session to poll (need one authed, at-prompt session)", file=sys.stderr)
-        return 1
+        # Steve, 2026-07-24: if nothing is live+idle, launch Scotty and use him. Once up he
+        # stays live, so he naturally becomes the standing poller ("probably Scotty").
+        sys.stderr.write("no live+idle session — launching scotty to poll…\n")
+        if wake_and_wait(SCOTTY):
+            targets = [SCOTTY]
+        else:
+            print("no live+idle bot, and scotty would not wake (held? see pds logs scotty)",
+                  file=sys.stderr)
+            return 1
     data, err = None, "no target"
     for b in targets:
         data, err = poll(b)
