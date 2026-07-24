@@ -1,0 +1,11 @@
+[Unit]
+Description=pseudodragon — poll plan usage every 30 min (the 5-hour window is the tight one)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+AccuracySec=2min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,9 @@
+[Unit]
+Description=pseudodragon — poll the authoritative Claude plan usage via /usage in a live bot pane
+
+[Service]
+Type=oneshot
+User=root
+# Auto-picks a live+idle session (prefers scotty); skips a busy bot; writes state/usage/plan.json.
+# Injects /usage + captures + dismisses (Esc) — no conversation turn is added to the bot.
+ExecStart=/opt/pseudodragonswarm/libexec/pds-usage-poll --write

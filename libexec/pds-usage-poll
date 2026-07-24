@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+#% tool: pds-usage-poll
+#% what: read the AUTHORITATIVE Claude plan usage (5h + weekly %, resets) by polling /usage in a live bot session
+#% kind: cli
+#% owner: hephaestus
+#% test: tests/test_usage_poll.py
+#% stage: blessed
+"""The plan's exact usage percentages + reset times live only in Claude Code's interactive
+/usage panel (fed by the anthropic-ratelimit-unified headers) — not in any file a headless tool
+can read. But we DRIVE bots' tmux sessions. So this injects `/usage` into a live, idle bot pane,
+captures the panel, parses the 5-hour + weekly percentages and resets, and dismisses it (Esc —
+no conversation turn is added). All bots share ONE subscription, so any authed bot's /usage
+reflects the whole plan.
+
+    pds-usage-poll [bot]          # human-readable
+    pds-usage-poll [bot] --json   # {"five_hour":{"pct","resets"},"weekly":{...},"cost",...}
+    pds-usage-poll [bot] --write  # also write state/usage/plan.json (for the dashboard push)
+
+Default bot: prefer 'scotty', else the first live+idle session. A busy (mid-turn) pane is
+skipped — we never interrupt a working bot. Steve's idea, 2026-07-24.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+SWARM_ROOT = os.environ.get("SWARM_ROOT", "/var/lib/pseudodragonswarm")
+REGISTRY = os.path.join(SWARM_ROOT, "state", "bots.tsv")
+STATE = os.path.join(SWARM_ROOT, "state", "usage", "plan.json")
+PREFERRED = ["scotty"]
+
+
+def bot_user(bot):
+    try:
+        with open(REGISTRY) as f:
+            for line in f:
+                c = line.rstrip("\n").split("\t")
+                if c and c[0] == bot:
+                    return c[2] or bot
+    except OSError:
+        pass
+    return bot
+
+
+def _tmux(user, bot, *args, capture=True):
+    return subprocess.run(["sudo", "-n", "-u", user, "tmux", "-L", f"pds-{bot}"] + list(args),
+                          capture_output=capture, text=True)
+
+
+def is_live(bot):
+    return _tmux(bot_user(bot), bot, "has-session", "-t", bot).returncode == 0
+
+
+def pane(bot):
+    r = _tmux(bot_user(bot), bot, "capture-pane", "-t", bot, "-p")
+    return r.stdout if r.returncode == 0 else ""
+
+
+def is_idle(bot):
+    """At the prompt, not mid-generation. Claude's idle footer shows the shift-tab hint."""
+    tail = "\n".join(l for l in pane(bot).splitlines() if l.strip())[-400:]
+    return "shift+tab to cycle" in tail or "? for shortcuts" in tail
+
+
+def live_idle_bots():
+    bots = []
+    try:
+        with open(REGISTRY) as f:
+            names = [l.split("\t")[0] for l in f if l.strip()]
+    except OSError:
+        names = []
+    ordered = [b for b in PREFERRED if b in names] + [b for b in names if b not in PREFERRED]
+    for b in ordered:
+        if is_live(b) and is_idle(b):
+            bots.append(b)
+    return bots
+
+
+def parse_usage_panel(text):
+    """Pure parser: pull the 5-hour ('Current session') + weekly ('Current week') %/resets,
+    plus total cost, from a captured /usage panel. Returns a dict (missing keys = not found)."""
+    lines = [l.strip() for l in text.splitlines()]
+    out = {}
+    cost = re.search(r"Total cost:\s*\$([\d.]+)", text)
+    if cost:
+        out["cost_usd"] = float(cost.group(1))
+
+    def block(anchor):
+        for i, l in enumerate(lines):
+            if anchor in l:
+                pct = resets = None
+                for j in range(i, min(i + 5, len(lines))):
+                    m = re.search(r"(\d+)%\s*used", lines[j])
+                    if m and pct is None:
+                        pct = int(m.group(1))
+                    r = re.match(r"Resets\s+(.+)", lines[j])
+                    if r and resets is None:
+                        resets = r.group(1).strip()
+                if pct is not None or resets:
+                    return {"pct": pct, "resets": resets}
+        return None
+
+    fh = block("Current session")
+    wk = block("Current week")
+    if fh:
+        out["five_hour"] = fh
+    if wk:
+        out["weekly"] = wk
+    out["stale"] = "Could not refresh usage data" in text
+    return out
+
+
+def poll(bot, wait=3.0):
+    """Inject /usage, capture, parse, dismiss. Returns (data, error)."""
+    user = bot_user(bot)
+    if not is_live(bot):
+        return None, f"'{bot}' has no live session"
+    if not is_idle(bot):
+        return None, f"'{bot}' is busy (mid-turn) — skipped to not interrupt it"
+    _tmux(user, bot, "send-keys", "-t", bot, "-l", "/usage")
+    time.sleep(0.4)
+    _tmux(user, bot, "send-keys", "-t", bot, "Enter")
+    time.sleep(wait)
+    text = pane(bot)
+    _tmux(user, bot, "send-keys", "-t", bot, "Escape")   # dismiss the panel
+    data = parse_usage_panel(text)
+    data["polled_bot"] = bot
+    if "five_hour" not in data and "weekly" not in data:
+        return data, "could not parse a usage panel (is this bot authed?)"
+    return data, None
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="pds-usage-poll")
+    ap.add_argument("bot", nargs="?")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--write", action="store_true", help="also write state/usage/plan.json")
+    a = ap.parse_args(argv)
+    targets = [a.bot] if a.bot else live_idle_bots()
+    if not targets:
+        print("no live+idle bot session to poll (need one authed, at-prompt session)", file=sys.stderr)
+        return 1
+    data, err = None, "no target"
+    for b in targets:
+        data, err = poll(b)
+        if data and not err:
+            break
+    if not data:
+        print(f"usage poll failed: {err}", file=sys.stderr)
+        return 1
+    if a.write and (data.get("five_hour") or data.get("weekly")):
+        os.makedirs(os.path.dirname(STATE), exist_ok=True)
+        data["ts"] = int(time.time())
+        with open(STATE, "w") as f:
+            json.dump(data, f)
+    if a.json:
+        print(json.dumps(data, indent=2))
+        return 0 if not err else 1
+    fh, wk = data.get("five_hour") or {}, data.get("weekly") or {}
+    print(f"plan usage (polled {data['polled_bot']}{' · STALE' if data.get('stale') else ''}):")
+    if fh:
+        print(f"  5-hour session : {fh.get('pct','?')}% used · resets {fh.get('resets','?')}")
+    if wk:
+        print(f"  this week      : {wk.get('pct','?')}% used · resets {wk.get('resets','?')}")
+    if data.get("cost_usd") is not None:
+        print(f"  session cost   : ${data['cost_usd']}")
+    if err:
+        print(f"  ! {err}", file=sys.stderr)
+    return 0 if (fh or wk) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
