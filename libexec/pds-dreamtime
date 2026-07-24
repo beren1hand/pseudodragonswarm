@@ -51,7 +51,7 @@ for bot in $(pds_bots); do
     echo "  - $bot: quiet since the last dream — nothing to recollect"; skipped=$((skipped+1)); continue
   fi
   user="$(pds_bot_user "$bot")"; sock="pds-$bot"
-  if sudo -n -u "$user" tmux -L "$sock" send-keys -t "$bot" -- "$PROMPT" 2>/dev/null && \
+  if sudo -n -u "$user" tmux -L "$sock" send-keys -t "$bot" -- "$(pds_time_prefix "$bot")$PROMPT" 2>/dev/null && \
      sleep 1 && sudo -n -u "$user" tmux -L "$sock" send-keys -t "$bot" Enter 2>/dev/null; then
     echo "  * $bot: practicing (up $((up/3600))h)"; practiced=$((practiced+1))
     "$PDS_PREFIX/libexec/pds-dream-gate" record "$bot" "$(pds_brain "$bot")" 2>/dev/null || true

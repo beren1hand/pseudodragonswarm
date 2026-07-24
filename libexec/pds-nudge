@@ -20,6 +20,8 @@ bot="${1:?usage: pds-nudge <bot> <prompt…>}"; shift
 prompt="$*"
 [ -n "$prompt" ] || { echo "pds-nudge: empty prompt"; exit 2; }
 pds_bot_known "$bot" || { echo "pds-nudge: unknown bot '$bot'"; exit 2; }
+# a scheduled turn IS a time-initiated task — orient the bot to the wall clock (Steve 2026-07-24)
+prompt="$(pds_time_prefix "$bot")$prompt"
 user="$(awk -F'\t' -v n="$bot" '$1==n{print $3; exit}' "$(pds_registry)")"; user="${user:-$bot}"
 sock="pds-$bot"
 

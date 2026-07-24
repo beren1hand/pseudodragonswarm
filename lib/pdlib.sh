@@ -3,7 +3,7 @@
 #% what: shared bash library — the contract hub: message format, registry, secrets/engine seams
 #% kind: library
 #% owner: hephaestus
-#% test: tests/test_mail_roundtrip.sh tests/test_registry.sh
+#% test: tests/test_mail_roundtrip.sh tests/test_registry.sh tests/test_time_prefix.sh
 #% stage: blessed
 # pdlib.sh — shared library for the pseudodragon CLI + tools. `source` me.
 # Pure bash. The contract hub: message format, registry, secrets/engine seams.
@@ -49,6 +49,33 @@ pds_brain(){
   printf '%s/brains/%s\n' "$SWARM_ROOT" "$1"
 }
 pds_now_iso(){ date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# pds_humanize_secs <seconds> -> "3d" / "5h" / "12m" / "40s"
+pds_humanize_secs(){ local s="${1:-0}"
+  if   [ "$s" -ge 86400 ]; then echo "$((s/86400))d"
+  elif [ "$s" -ge 3600 ];  then echo "$((s/3600))h"
+  elif [ "$s" -ge 60 ];    then echo "$((s/60))m"
+  else echo "${s}s"; fi; }
+
+# pds_time_prefix <bot> -> "[time: Thu 2026-07-24 15:04 EDT · last active 6h ago] "
+# Real-world time orientation for a TIME-INITIATED turn (Steve, 2026-07-24). A bot that
+# only wakes for scheduled tasks loses the wall clock — Poppins kept talking as if it were
+# still the moment she was last active (thought Nick was asleep on a different day). So every
+# scheduled/injected turn is prefixed with the current LOCAL time AND how long since the bot
+# was last active (newest session-jsonl mtime = its last turn). Trailing space included so it
+# prepends cleanly. Local time (not UTC) — it's for orientation, and bots serve humans in a tz.
+pds_time_prefix(){
+  local bot="$1" brain newest now
+  now="$(date '+%a %Y-%m-%d %H:%M %Z')"
+  brain="$(pds_brain "$bot")"
+  newest="$(ls -t "$brain"/.claude/projects/*/*.jsonl 2>/dev/null | head -1)"
+  if [ -n "$newest" ] && [ -f "$newest" ]; then
+    printf '[time: %s · last active %s ago] ' "$now" \
+      "$(pds_humanize_secs "$(( $(date +%s) - $(stat -c %Y "$newest" 2>/dev/null || echo 0) ))")"
+  else
+    printf '[time: %s] ' "$now"
+  fi
+}
 
 # Shared tmux config for attachable bot sessions (mouse + tab-title). One source
 # of truth for every launcher: pass `tmux -f "$(pds_tmux_conf)"` at session create.
