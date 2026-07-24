@@ -142,6 +142,10 @@ def poll(bot, wait=3.0):
     data["polled_bot"] = bot
     if "five_hour" not in data and "weekly" not in data:
         return data, "could not parse a usage panel (is this bot authed?)"
+    if data.get("stale"):
+        # "Could not refresh usage data" — the bot's OAuth is expired; its numbers are stale.
+        # Never anchor to a stale reading (it poisons the live estimate). Try another bot.
+        return data, f"'{bot}' reading is STALE (expired auth) — trying another"
     return data, None
 
 
