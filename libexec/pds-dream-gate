@@ -1,29 +1,45 @@
 #!/usr/bin/env python3
 #% tool: pds-dream-gate
-#% what: dreamtime's activity gate — has enough actually happened since the last dream?
+#% what: dreamtime's activity gate — did real (non-dream) engagement happen since the last dream?
 #% kind: cli
 #% owner: hephaestus
 #% test: tests/test_dream_gate.py
 #% stage: blessed
-"""Fixes the "I'm dreaming again but nothing much has happened today" problem: a bot
-only gets the dreamtime hour when its session has genuinely GROWN since the last one.
-Uptime alone (pds-dreamtime's other gate) can't tell work from idling.
+"""Fixes the "I'm dreaming again but nothing much has happened" problem — and fixes the
+subtler trap the first version fell into.
 
-    pds-dream-gate check  <bot> <brain>    exit 0 = enough happened; 1 = quiet, skip
-    pds-dream-gate record <bot> <brain>    remember today's mark (call after delivering)
+The first version measured raw transcript GROWTH in bytes. But the dreamtime prompt itself
+invites the bot to tend its garden/, celebrations/, mindmap/ — i.e. to READ large files and
+WRITE notes. That recollection footprint is hundreds of KB, written straight into the same
+transcript. And the mark is recorded *before* the dream's response lands. So each dream's own
+activity counted as "work" toward opening the next night's gate: the dream measured its own
+tail and never closed. Observed live 2026-07-25/26 — two idle nights (23h since any real turn)
+both dreamed anyway, on ~474 KB of pure prior-dream footprint.
 
-Metric: the size of the bot's newest session jsonl (its actual lived transcript) vs
-the mark recorded at the last dream. Growth >= PDS_DREAM_ACTIVITY_BYTES (default
-150000 — a real stretch of turns, comfortably above one dream's own footprint) opens
-the gate. A brand-new session file counts in full. No mark on record = first dream,
-gate open. State: state/dreamtime/activity/<bot> ("<path>\t<size>").
+The fix: measure GENUINE, externally-initiated engagement, not bytes. A dream is warranted only
+if something that ISN'T just-me-dreaming happened since the last dream — a prompt from Steve, a
+bmail-injected turn, a time-initiated task. Those all land as real user turns in the transcript.
+A pure-dream stretch has none of them: only the [dreamtime] prompt itself (excluded) and the
+tool-results of the bot's own recollection (excluded, they are not prompts). So an idle-but-for-
+dreaming night reads zero genuine turns and the gate stays shut — which is the whole point.
+
+    pds-dream-gate check  <bot> <brain>    exit 0 = real engagement since last dream; 1 = skip
+    pds-dream-gate record <bot> <brain>    mark this point (call right after delivering a dream)
+
+Metric: count of GENUINE user turns in the newest session jsonl since the recorded mark — a
+user-role message whose content is real prompt text, NOT a tool_result envelope and NOT a
+[dreamtime] prompt. >= PDS_DREAM_MIN_TURNS (default 1) opens the gate. A brand-new session file
+is scanned whole. No mark on record = first dream, gate open. State: state/dreamtime/activity/
+<bot> ("<path>\t<size>", byte offset unchanged from v1 so old marks self-heal on next check).
 """
 import glob
+import json
 import os
 import sys
 
 SWARM_ROOT = os.environ.get("SWARM_ROOT", "/var/lib/pseudodragonswarm")
-THRESH = int(os.environ.get("PDS_DREAM_ACTIVITY_BYTES", "150000"))
+MIN_TURNS = int(os.environ.get("PDS_DREAM_MIN_TURNS", "1"))
+DREAM_MARKER = "[dreamtime]"
 
 
 def newest_jsonl(brain):
@@ -46,13 +62,64 @@ def read_mark(bot, swarm=None):
         return None, 0
 
 
-def growth_since_mark(bot, brain, swarm=None):
-    """Bytes of new transcript since the recorded mark. New session file counts whole."""
-    cur_path, cur_size = newest_jsonl(brain)
+def is_genuine_user_turn(line):
+    """True iff this jsonl line is a real, externally-initiated user prompt: user role, actual
+    text content, and NOT a tool_result envelope, NOT a [dreamtime] prompt. Assistant/system
+    lines, tool results, and the dream prompt itself all return False. Unparseable line (e.g. a
+    partial fragment straddling the mark offset) is not genuine."""
+    try:
+        obj = json.loads(line)
+    except (ValueError, TypeError):
+        return False
+    if obj.get("type") != "user":
+        return False
+    msg = obj.get("message") or {}
+    if msg.get("role") != "user":
+        return False
+    content = msg.get("content")
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        # A rich user turn is a list of blocks. It is genuine only if it carries real text and
+        # is not (solely) a tool_result envelope — tool results are the bot's own work echoing
+        # back, not an external prompt.
+        texts = [b.get("text", "") for b in content
+                 if isinstance(b, dict) and b.get("type") == "text"]
+        has_tool_result = any(isinstance(b, dict) and b.get("type") == "tool_result"
+                              for b in content)
+        if has_tool_result and not any(t.strip() for t in texts):
+            return False
+        text = "\n".join(texts)
+    else:
+        return False
+    text = text.strip()
+    if not text:
+        return False
+    return DREAM_MARKER not in text
+
+
+def activity_since_mark(bot, brain, swarm=None):
+    """Count genuine (non-dream, non-tool-result) user turns written since the mark. Same file
+    -> from the recorded byte offset (a line boundary at record time; a partial straddling line
+    just fails to parse and is ignored). New/other newest file -> the whole file counts."""
+    cur_path, _ = newest_jsonl(brain)
     if not cur_path:
         return 0
     mark_path, mark_size = read_mark(bot, swarm)
-    return cur_size - mark_size if cur_path == mark_path else cur_size
+    offset = mark_size if cur_path == mark_path else 0
+    try:
+        with open(cur_path, "rb") as f:
+            f.seek(offset)
+            data = f.read()
+    except OSError:
+        return 0
+    n = 0
+    for raw in data.split(b"\n"):
+        if not raw.strip():
+            continue
+        if is_genuine_user_turn(raw.decode("utf-8", "replace")):
+            n += 1
+    return n
 
 
 def record(bot, brain, swarm=None):
@@ -73,9 +140,9 @@ def main(argv=None):
     if mode == "record":
         record(bot, brain)
         return 0
-    g = growth_since_mark(bot, brain)
-    print("%s: %d bytes of new transcript since last dream (threshold %d)" % (bot, g, THRESH))
-    return 0 if g >= THRESH else 1
+    n = activity_since_mark(bot, brain)
+    print("%s: %d genuine user turn(s) since last dream (threshold %d)" % (bot, n, MIN_TURNS))
+    return 0 if n >= MIN_TURNS else 1
 
 
 if __name__ == "__main__":
