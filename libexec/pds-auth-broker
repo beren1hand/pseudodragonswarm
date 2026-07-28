@@ -3,6 +3,7 @@
 #% what: dashboard-driven bot logins — one probe cycle per invocation, pty-drives pending logins
 #% kind: daemon
 #% owner: hephaestus
+#% test: tests/test_auth_broker.py
 #% stage: blessed
 """pds-auth-broker — dashboard-driven bot logins (the Gmail pattern, plus a pty).
 
@@ -27,6 +28,14 @@ Requests come from the dashboard's /auth/requests (token-auth GET, single-use),
 using the same ingest.env the probe pushes with. Security: the code is a
 short-lived one-time OAuth code over the authed HTTPS dashboard; the broker
 never writes credentials itself — claude does, into the bot's own .claude.
+
+Realm-scoped: this broker only drives bots whose registry realm (col 7, blank =
+the founding realm) matches this host's SWARM_HOST — another realm's bots are
+left for that realm's own broker, never touched or failed here. Config (dashboard
+URL+token) resolves from $PDS_DASH_INGEST_ENV, else the canonical, root-readable
+/etc/pseudodragonswarm/dash-ingest.env, else the legacy ~/.config/pds-dash/
+ingest.env — which is /root when the broker runs as root (euid 0, always), the
+very bug this fallback list fixes.
 """
 from __future__ import annotations
 import fcntl, json, os, pwd, re, subprocess, sys, time, urllib.request
@@ -35,15 +44,60 @@ from concurrent.futures import ThreadPoolExecutor
 SWARM = "/var/lib/pseudodragonswarm"
 STATE = os.path.join(SWARM, "state", "auth-broker")
 REG = os.path.join(SWARM, "state", "bots.tsv")
-INGEST_ENV = os.environ.get("PDS_DASH_INGEST_ENV",
-             os.path.expanduser("~/.config/pds-dash/ingest.env"))
+CONF = "/etc/pseudodragonswarm/pds.conf"
+CANON_INGEST = "/etc/pseudodragonswarm/dash-ingest.env"
+LEGACY_INGEST = os.path.expanduser("~/.config/pds-dash/ingest.env")
+FOUNDING_REALM = "lair"   # legacy registry rows (blank realm col) are the founding realm's bots
 STALE_S = 15 * 60
+
+
+def ingest_env_path():
+    """Where the dashboard ingest credential (URL+token) lives — most specific first. The
+    broker runs as ROOT, so the old ~/.config default resolved to /root and found nothing;
+    the canonical /etc path is readable regardless of which user runs the broker, and the
+    same path on every realm, so bringing up a new realm is just: drop this file, enable
+    the timer."""
+    return (os.environ.get("PDS_DASH_INGEST_ENV")
+            or (CANON_INGEST if os.path.exists(CANON_INGEST) else LEGACY_INGEST))
+
+
+def local_realm():
+    """This host's realm, from pds.conf SWARM_HOST (default: the founding realm)."""
+    try:
+        for line in open(CONF):
+            if line.startswith("SWARM_HOST="):
+                return line.split("=", 1)[1].strip() or FOUNDING_REALM
+    except OSError:
+        pass
+    return FOUNDING_REALM
+
+
+def bot_realm(name):
+    """A bot's realm from the registry (col 7); blank -> the founding realm. None means the
+    bot isn't in the (swarm-wide, git-synced) registry at all."""
+    try:
+        for line in open(REG):
+            p = line.rstrip("\n").split("\t")
+            if p and p[0] == name:
+                return p[6].strip() or FOUNDING_REALM if len(p) > 6 else FOUNDING_REALM
+    except OSError:
+        pass
+    return None
+
+
+def serves(bot, realm):
+    """Whether THIS realm's broker should drive <bot>'s login. A bot on another realm is
+    skipped — that realm's own broker owns it. A bot absent from the (shared, git-synced)
+    registry still passes, so the login path reports a clear 'unknown bot' rather than
+    silently swallowing a typo'd request."""
+    br = bot_realm(bot)
+    return br is None or br == realm
 
 
 def dash_cfg():
     url = tok = ""
     try:
-        for line in open(INGEST_ENV):
+        for line in open(ingest_env_path()):
             if line.startswith("DASH_INGEST_URL="):
                 url = line.split("=", 1)[1].strip()
             elif line.startswith("DASH_INGEST_TOKEN="):
@@ -271,10 +325,15 @@ def main():
     except BlockingIOError:
         return
     base, tok = dash_cfg()
+    mine = local_realm()
     starts, codes = [], []
     for r in fetch_requests(base, tok):
         bot = re.sub(r"[^a-z0-9_-]", "", str(r.get("bot", "")))[:32]
         if not bot:
+            continue
+        # Only drive bots that live on THIS realm — another realm's bot is that realm's
+        # broker's job; skip it untouched (no state file, no "unknown bot" failure).
+        if not serves(bot, mine):
             continue
         if r.get("action") == "start":
             starts.append(bot)
