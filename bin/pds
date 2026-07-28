@@ -379,7 +379,7 @@ cmd_new_bot(){
     # group-writable, only the inbox is, canon files locked.
     chmod 2750 "$brain" 2>/dev/null || true; chmod 2770 "$brain/inbox" 2>/dev/null || true
     chmod g-w "$brain/CLAUDE.md" "$brain/soul.md" "$brain/directions.md" "$brain/identity.md" 2>/dev/null || true
-    pds_register_bot "$name" "$role" "$user" "$plugin" "" "$mind" 2>/dev/null || true   # raw $mind: preserve unless --mind
+    pds_register_bot "$name" "$role" "$user" "$plugin" "" "$mind" "$(pds_local_host)" 2>/dev/null || true   # col7=this realm (shared registry: empty is ambiguous); raw $mind preserved
     # a CLAUDE bot gets NO auto-mail poller — the human is the gate on bmail, and mail
     # is read in a live session, never auto-answered by a reincarnating -p burst.
     # Only genuinely-sleepy (ollama) bots keep the headless poller — AND telegram-
@@ -486,7 +486,7 @@ Environment=CLAUDE_CONFIG_DIR=$ccd
 EOF
     pds_systemctl daemon-reload
   fi
-  pds_register_bot "$name" "$role" "$user" "$plugin" "" "$mind_eff"   # mind_eff: explicit, else reading-list->threaded, else universal
+  pds_register_bot "$name" "$role" "$user" "$plugin" "" "$mind_eff" "$(pds_local_host)"   # col7=this realm (shared registry: empty col7 mis-resolves to the founding realm wherever it's read)
   if [ "$private" = 1 ]; then                          # persistent marker so rm-bot always WIPES this one
     mkdir -p "$SWARM_ROOT/state/private"; : > "$SWARM_ROOT/state/private/$name"
     echo ">> 🔒 private bot: RAM enclave (tmpfs), 2700, no bot-mail. Destroy with:  pds rm-bot $name"
