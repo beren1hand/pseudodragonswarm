@@ -1151,11 +1151,16 @@ _registry_sync(){
   while IFS=$'\t' read -r host dest _; do
     [ -n "$host" ] || continue; case "$host" in \#*) continue;; esac
     [ "$host" = "$me" ] && continue; [ -n "$dest" ] || continue
-    if tar -C "$d" -c bots.tsv projects.tsv .gitignore 2>/dev/null \
-        | ssh -o BatchMode=yes -o ConnectTimeout=10 "$dest" sudo -n /usr/local/bin/pds registry receive "$me" 2>/dev/null; then
+    # accept-new: a brand-new peer's host key is trusted on first contact, otherwise BatchMode
+    # rejects the unknown key and the peer silently never syncs (the trap that hid nephele's drift).
+    local err; err="$(tar -C "$d" -c bots.tsv projects.tsv .gitignore 2>/dev/null \
+        | ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 \
+              "$dest" sudo -n /usr/local/bin/pds registry receive "$me" 2>&1)"
+    if [ $? -eq 0 ]; then
       echo "  registry -> $host ($dest): synced"; n=$((n+1))
     else
-      echo "  registry -> $host ($dest): unreachable — it keeps its last copy" >&2
+      # surface the reason instead of a bare "unreachable" — a silent sync failure is how drift hides.
+      echo "  registry -> $host ($dest): FAILED — ${err##*$'\n'}" >&2
     fi
   done < "$hosts"
   [ "$n" -gt 0 ] || echo "  (no peers reached — this may be the only host, or peers are down)"
