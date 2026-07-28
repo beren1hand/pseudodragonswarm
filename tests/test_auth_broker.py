@@ -108,6 +108,25 @@ check("serves: cloud broker drives its cloud bot", ab.serves("autoneblo", "cloud
 check("serves: cloud broker SKIPS a lair bot", ab.serves("brontes", "cloud") is False)
 check("serves: cloud broker SKIPS a blank/legacy (founding=lair) bot", ab.serves("legacy", "cloud") is False)
 
+# ---- bot_row: a registry home that drifted off the filesystem falls back to the passwd home ----
+# (the 2026-07-28 nephele bug: registry col-5 said brains/sysadmins/nephele_artificer, but the brain
+# lives at the passwd home brains/nephele — claude opened in a nonexistent dir and login died.)
+import types
+realdir = tempfile.mkdtemp(); _tmp.append(realdir)                  # a registry home that EXISTS
+ab.REG = tmpfile("\n".join([
+    reg_line("here", "here", realdir, "lair"),
+    reg_line("drifted", "drifted", "brains/sysadmins/ghost_artificer", "cloud"),   # col-5 missing
+]) + "\n")
+_realpwd = ab.pwd
+ab.pwd = types.SimpleNamespace(getpwnam=lambda u: types.SimpleNamespace(pw_dir="/passwd/home/" + u))
+try:
+    _, h_here = ab.bot_row("here")
+    _, h_drift = ab.bot_row("drifted")
+finally:
+    ab.pwd = _realpwd
+check("bot_row: an existing registry home is used as-is", h_here == realdir)
+check("bot_row: a drifted registry home falls back to the passwd home", h_drift == "/passwd/home/drifted")
+
 print()
 if _fails:
     print("FAILED (%d): %s" % (len(_fails), "; ".join(_fails)))

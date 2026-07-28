@@ -127,6 +127,15 @@ def bot_row(name):
             home = p[4] if len(p) > 4 and p[4] else ("brains/" + name)
             if not home.startswith("/"):
                 home = os.path.join(SWARM, home)
+            # Registry col-5 can drift from the filesystem (a bot created before its brain was
+            # relocated, or a stale entry). The OS passwd home is where the user ACTUALLY lives and
+            # runs, so fall back to it when the registry path isn't a real dir — otherwise claude
+            # opens in a nonexistent home and the login dies "no oauth url found in pane".
+            if not os.path.isdir(home):
+                try:
+                    home = pwd.getpwnam(user).pw_dir
+                except KeyError:
+                    pass
             return user, home
     return None, None
 
