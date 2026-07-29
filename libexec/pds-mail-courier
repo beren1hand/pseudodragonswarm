@@ -58,5 +58,54 @@ for hostdir in "$OUT"/*/; do
     fi
   done
 done
+
+# ---- PULL: the border-respecting half (constitution Art. 11) --------------------
+# A host flagged 'pull' in hosts.tsv (col 3) stages its outbound mail locally and
+# holds NO keys to anyone — the colony must never hold a key into sovereign
+# territory. WE reach out: list its outbox, fetch each message, deliver it here
+# (or relay it onward through our own queue), and only then retire it remotely
+# (move-don't-delete on their side too). Per-file, so a mid-run failure leaves
+# mail queued, never lost; delivery is at-least-once by design.
+while IFS=$'\t' read -r phost pdest pflag; do
+  [ "$pflag" = "pull" ] || continue
+  [ -n "$pdest" ] || continue
+  me="$(pds_local_host)"; me="${me:-lair}"
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$pdest" sudo -n /usr/local/bin/pds msg-outbox list 2>/dev/null \
+    > "${TMPDIR:-/tmp}/pds-pull-$phost.$$" || { echo "pull: $phost unreachable — its outbox waits"; continue; }
+  while read -r rel; do
+    case "$rel" in */*.msg) ;; *) continue;; esac
+    case "$rel" in *..*|/*|*/.*) echo "pull: refused suspicious name '$rel' from $phost"; continue;; esac
+    tmp="$(mktemp)"
+    if ! ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$pdest" sudo -n /usr/local/bin/pds msg-outbox get "$rel" \
+         > "$tmp" 2>/dev/null || [ ! -s "$tmp" ]; then
+      rm -f "$tmp"; echo "pull: fetch failed $rel <- $phost (will retry)"; held=$((held+1)); continue
+    fi
+    to="$(awk '/^to: /{print $2; exit}' "$tmp")"
+    case "$to" in ""|*[!a-z0-9_-]*) rm -f "$tmp"; echo "pull: bad 'to:' in $rel <- $phost — left queued"; held=$((held+1)); continue;; esac
+    tohost="$(pds_bot_host "$to")"
+    ok=0
+    if [ -z "$tohost" ] || [ "$tohost" = "-" ] || [ "$tohost" = "$me" ]; then
+      # ours: deliver locally (root validates recipient + inbox)
+      sudo -n /usr/local/bin/pds msg-deliver < "$tmp" >/dev/null 2>&1 && ok=1
+    else
+      # someone else's: relay onward through OUR queue — border mail transits the
+      # sovereign realm, which is exactly where the audit trail wants it
+      relaydir="$OUT/$tohost"
+      [ -d "$relaydir" ] || { mkdir -p "$relaydir" 2>/dev/null; chmod 2770 "$relaydir" 2>/dev/null; }
+      cp "$tmp" "$relaydir/$(basename "$rel")" 2>/dev/null && ok=1
+    fi
+    rm -f "$tmp"
+    if [ "$ok" = 1 ]; then
+      ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$pdest" sudo -n /usr/local/bin/pds msg-outbox retire "$rel" \
+        >/dev/null 2>&1 || echo "pull: delivered but could NOT retire $rel on $phost — may redeliver (at-least-once)"
+      echo "pulled: $rel <- $phost"
+      carried=$((carried+1))
+    else
+      echo "pull: could not place $rel <- $phost — left queued"; held=$((held+1))
+    fi
+  done < "${TMPDIR:-/tmp}/pds-pull-$phost.$$"
+  rm -f "${TMPDIR:-/tmp}/pds-pull-$phost.$$"
+done < "$HOSTS"
+
 [ "$carried" -gt 0 ] || [ "$held" -gt 0 ] && echo "courier: $carried carried, $held held"
 exit 0

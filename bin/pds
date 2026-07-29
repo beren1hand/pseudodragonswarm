@@ -1090,6 +1090,40 @@ cmd_msg_deliver(){
   echo "delivered: $to <- $from"
 }
 
+# msg-outbox — the pull-courier's SERVER side (run over SSH by a peer that collects our
+# outbound mail). Exists so a lower-trust realm (the colony) can send cross-machine mail
+# while holding NO keys to anywhere: the higher-trust realm reaches in, lists, fetches,
+# and retires — this host only ever answers. Names are <desthost>/<file>.msg relative to
+# comms/mail-out; anything else is refused (untrusted channel, validate hard).
+cmd_msg_outbox(){
+  pds_need_root "msg-outbox"
+  local op="${1:-}" rel="${2:-}" out="$SWARM_ROOT/comms/mail-out"
+  _outbox_ok(){ case "$1" in */*.msg) ;; *) return 1;; esac
+               case "$1" in *..*|/*|*/.*) return 1;; esac
+               case "$1" in *[!a-zA-Z0-9._/-]*) return 1;; esac; return 0; }
+  case "$op" in
+    list)
+      [ -d "$out" ] || return 0
+      local p
+      for p in "$out"/*/*.msg; do
+        [ -e "$p" ] || continue
+        case "$p" in "$out/.sent/"*) continue;; esac
+        printf '%s/%s\n' "$(basename "$(dirname "$p")")" "$(basename "$p")"
+      done ;;
+    get)
+      _outbox_ok "$rel" || die "msg-outbox get: bad name '$rel'"
+      [ -f "$out/$rel" ] || die "msg-outbox get: no such message"
+      cat "$out/$rel" ;;
+    retire)
+      _outbox_ok "$rel" || die "msg-outbox retire: bad name '$rel'"
+      [ -f "$out/$rel" ] || die "msg-outbox retire: no such message"
+      mkdir -p "$out/.sent/$(dirname "$rel")"
+      mv "$out/$rel" "$out/.sent/$rel"      # move-don't-delete: the audit trail
+      echo "retired: $rel" ;;
+    *) die "usage: msg-outbox list | get <host>/<f>.msg | retire <host>/<f>.msg";;
+  esac
+}
+
 _dur(){ local s="$1"; [ "$s" -lt 0 ] 2>/dev/null && s=0
   if   [ "$s" -ge 86400 ]; then printf '%dd%dh' "$((s/86400))" "$((s%86400/3600))"
   elif [ "$s" -ge 3600 ];  then printf '%dh%dm' "$((s/3600))" "$((s%3600/60))"
@@ -2357,6 +2391,7 @@ case "$cmd" in
   usage) exec "$PDS_PREFIX/libexec/pds-usage" "$@";;
   usage-poll) exec "$PDS_PREFIX/libexec/pds-usage-poll" "$@";;
   msg-deliver) cmd_msg_deliver "$@";;
+  msg-outbox) cmd_msg_outbox "$@";;
   inbox) cmd_inbox "$@";;
   ledger) cmd_ledger "$@";;
   registry) cmd_registry "$@";;

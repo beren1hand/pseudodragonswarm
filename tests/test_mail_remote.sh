@@ -50,3 +50,25 @@ else
 fi
 
 finish
+
+# --- msg-outbox: the pull-courier's server side (root, like msg-deliver) ---
+if [ "$(id -u)" = 0 ]; then
+  mkdir -p "$T/comms/mail-out/lair"
+  printf 'from: colonist\nto: locbot\nsubject: pull me\n---\nhello\n' > "$T/comms/mail-out/lair/1-ab__from-colonist.msg"
+  assert_eq "outbox list shows host/file" "lair/1-ab__from-colonist.msg" \
+    "$(PDS_CONF=/dev/null SWARM_ROOT="$T" SWARM_HOST=lair "$REPO/bin/pds" msg-outbox list | grep '^lair/')"
+  assert_contains "outbox get streams the message" \
+    "$(PDS_CONF=/dev/null SWARM_ROOT="$T" SWARM_HOST=lair "$REPO/bin/pds" msg-outbox get lair/1-ab__from-colonist.msg)" \
+    "subject: pull me"
+  check "outbox refuses traversal" bash -c \
+    "! PDS_CONF=/dev/null SWARM_ROOT='$T' SWARM_HOST=lair '$REPO/bin/pds' msg-outbox get ../../etc/passwd 2>/dev/null"
+  check "outbox refuses dotpaths" bash -c \
+    "! PDS_CONF=/dev/null SWARM_ROOT='$T' SWARM_HOST=lair '$REPO/bin/pds' msg-outbox get lair/.sneaky.msg 2>/dev/null"
+  out="$(PDS_CONF=/dev/null SWARM_ROOT="$T" SWARM_HOST=lair "$REPO/bin/pds" msg-outbox retire lair/1-ab__from-colonist.msg)"
+  assert_contains "outbox retire acks" "$out" "retired:"
+  check "retired mail kept (move-don't-delete)" test -f "$T/comms/mail-out/.sent/lair/1-ab__from-colonist.msg"
+  assert_eq "outbox list empty after retire" "" \
+    "$(PDS_CONF=/dev/null SWARM_ROOT="$T" SWARM_HOST=lair "$REPO/bin/pds" msg-outbox list | grep '^lair/' || true)"
+else
+  skip "msg-outbox checks" "need root"
+fi
