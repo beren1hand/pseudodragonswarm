@@ -1128,6 +1128,39 @@ _dur(){ local s="$1"; [ "$s" -lt 0 ] 2>/dev/null && s=0
   if   [ "$s" -ge 86400 ]; then printf '%dd%dh' "$((s/86400))" "$((s%86400/3600))"
   elif [ "$s" -ge 3600 ];  then printf '%dh%dm' "$((s/3600))" "$((s%3600/60))"
   else printf '%dm' "$((s/60))"; fi; }
+# launchers — (re)generate the system-wide CLI front door for every LOCAL bot:
+#   /usr/local/bin/<bot>            ssh in, type the name, land in its session
+#                                   (attach auto-starts + resumes; threaded minds get the menu)
+#   /usr/local/bin/<bot>-<project>  one shim per project desk (threaded bots), straight to it
+# Only files carrying our marker are ever touched; a name collision with a real
+# binary is reported, never clobbered. Idempotent — run any time, and by conformance.
+cmd_launchers(){
+  pds_need_root launchers
+  local marker="# pds-launcher (generated — regenerate: sudo pds launchers)"
+  local made=0 kept=0 skipped=0 b p f
+  _shim(){ # $1=path $2=target-args
+    f="$1"
+    if [ -e "$f" ] && ! grep -q "^${marker}$" "$f" 2>/dev/null; then
+      echo "  !! $f exists and is not ours — skipped"; skipped=$((skipped+1)); return
+    fi
+    if [ -e "$f" ] && grep -q "pds attach $2\$" "$f" 2>/dev/null; then kept=$((kept+1)); return; fi
+    printf '#!/bin/sh\n%s\nexec /usr/local/bin/pds attach %s\n' "$marker" "$2" > "$f"
+    chmod 755 "$f"; made=$((made+1))
+  }
+  for b in $(pds_bots); do
+    _shim "/usr/local/bin/$b" "$b"
+    # a threaded mind gets a shim per existing project desk: <bot>-<project>
+    if [ "$(pds_bot_mind "$b")" = threaded ]; then
+      for p in "$SWARM_ROOT"/projects/*/.bots/"$b"; do
+        [ -d "$p" ] || continue
+        local proj; proj="$(basename "$(dirname "$(dirname "$p")")")"
+        _shim "/usr/local/bin/$b-$proj" "$b@$proj"
+      done
+    fi
+  done
+  echo ">> launchers: $made written, $kept current, $skipped skipped (local bots: $(pds_bots | wc -l))"
+}
+
 cmd_uptime(){
   # uptime — the infra log of who's live and for how long (state/uptime.tsv, probe-maintained).
   local f="$SWARM_ROOT/state/uptime.tsv" now; now="$(date +%s)"
@@ -2392,6 +2425,7 @@ case "$cmd" in
   usage-poll) exec "$PDS_PREFIX/libexec/pds-usage-poll" "$@";;
   msg-deliver) cmd_msg_deliver "$@";;
   msg-outbox) cmd_msg_outbox "$@";;
+  launchers) cmd_launchers "$@";;
   inbox) cmd_inbox "$@";;
   ledger) cmd_ledger "$@";;
   registry) cmd_registry "$@";;
