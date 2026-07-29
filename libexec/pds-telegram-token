@@ -24,6 +24,12 @@ set -euo pipefail
 bot="${1:?usage: pds-telegram-token <bot>}"
 case "$bot" in *-*) echo "pds-telegram-token: bot names use '_' not '-'" >&2; exit 2;; esac
 
+# Narrowest credential first: a per-bot token FILE drop (the colony shape — a realm may
+# hold THIS bot's scoped telegram token, revocable from the sovereign realm, while holding
+# no vault access at all; constitution Art. 11.5 / charter ruling 12). 0600 root.
+TOKFILE="/etc/pseudodragonswarm/telegram-tokens/$bot"
+if [ -r "$TOKFILE" ] && [ -s "$TOKFILE" ]; then exec cat "$TOKFILE"; fi
+
 PDS_CONF="${PDS_CONF:-/etc/pseudodragonswarm/pds.conf}"
 conf(){ sed -n "s/^$1=//p" "$PDS_CONF" 2>/dev/null | tail -1; }
 
