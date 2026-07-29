@@ -116,7 +116,13 @@ def main():
     p = ("%s\n\n[Full transcript]\n%s\n\n[You are manwe, Mastermind. Deliberation is closed. DECIDE: "
          "state the ONE chosen improvement as a formal proposal with the five required fields — "
          "Rationale, Expected cost, Success criteria, Reversal procedure, Constitutional declaration "
-         "(Art 14). Be concrete enough that Aulë can execute it directly.]"
+         "(Art 14). Be concrete enough that Aulë can execute it directly. "
+         "THEN, ENGINE STEWARDSHIP — your office's duty by the sovereign's ruling: every turn above "
+         "is tagged with the engine that produced it. Judge whether the cheaper engines thought well "
+         "enough for their phase; where the policy should change — any phase, up OR down (haiku/"
+         "sonnet/opus) — amend /var/lib/pseudodragonswarm/colony/model-policy.json yourself now, and "
+         "state your judgment and reasons in this decision. You hold the highest mind in the realm "
+         "precisely so the realm spends the others well.]"
          % (charge, "\n".join(T)[-30000:]))
     decision = bot_turn("manwe", p, TURN_TIMEOUT, model_policy()["decide"])
     record("DECISION — manwe", decision)
