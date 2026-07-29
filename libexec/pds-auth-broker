@@ -242,10 +242,18 @@ def start_login(bot):
         low = txt.lower()
         if URL_RE.search(txt):
             break
+        if "external imports" in low or "trust the files" in low:
+            # first-run trust dialogs (new machine / migrated brain): accept the default
+            # (our own shared scaffold is the "external import") and continue to /login
+            send(user, sock, target, "Enter", literal=False)
+            continue
         if "subscription" in low and ("❯" in txt or "1." in txt):
             send(user, sock, target, "Enter", literal=False)   # method menu -> option 1
-        elif "run /login" in low and sent < 4 and i % 3 == 2:
-            send(user, sock, target, "/login"); time.sleep(1)  # first one got swallowed
+        elif sent < 4 and i % 3 == 2 and "subscription" not in low and "paste" not in low:
+            # /login gets swallowed by first-run dialogs (trust prompts) and slow TUIs. If no
+            # URL and no login menu has appeared yet, ask again — bounded by `sent`, harmless
+            # in a live session (it just opens the login menu).
+            send(user, sock, target, "/login"); time.sleep(1)
             send(user, sock, target, "Enter", literal=False)
             sent += 1
     txt = pane_text(user, sock, target)
