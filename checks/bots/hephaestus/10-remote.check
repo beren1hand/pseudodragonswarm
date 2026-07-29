@@ -1,0 +1,4 @@
+#!/bin/sh
+# Charter 5.6: the mastermind is reachable over remote control
+systemctl is-active --quiet pds-remote@hephaestus.service && { echo "remote session up"; exit 0; }
+echo "pds-remote@hephaestus not active"; exit 1

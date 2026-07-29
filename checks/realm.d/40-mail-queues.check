@@ -1,0 +1,5 @@
+#!/bin/sh
+# Charter 5.6 (couriers): no cross-realm mail stuck > 30 min
+OLD=$(find /var/lib/pseudodragonswarm/comms/mail-out -maxdepth 2 -name '*.msg' -not -path '*/.sent/*' -mmin +30 2>/dev/null | wc -l)
+[ "$OLD" -eq 0 ] && { echo "queues draining"; exit 0; }
+echo "$OLD message(s) stuck >30min in mail-out"; exit 1

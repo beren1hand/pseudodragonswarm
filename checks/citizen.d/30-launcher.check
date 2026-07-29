@@ -1,0 +1,6 @@
+#!/bin/sh
+# Charter 5.6: one typed name away — the CLI front door exists and is ours
+F="/usr/local/bin/$BOT"
+[ -x "$F" ] || { echo "no launcher $F (run: sudo pds launchers)"; exit 1; }
+grep -q "pds-launcher" "$F" || { echo "$F exists but is not a pds launcher"; exit 1; }
+echo "launcher ok"

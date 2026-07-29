@@ -1,0 +1,14 @@
+#!/bin/sh
+# Art 12.x: engine credential present + healable (claude engines only; codex/ollama differ)
+ENG=$(sed -n 's/^ENGINE=//p' "$BRAIN/engine.conf" 2>/dev/null | head -1)
+[ -n "$ENG" ] && [ "$ENG" != claude ] && { echo "engine=$ENG (not claude) — n/a"; exit 0; }
+CRED="$BRAIN/.claude/.credentials.json"
+[ -f "$CRED" ] || { echo "no credential"; exit 1; }
+python3 - "$CRED" <<'PY'
+import json,sys,time
+d=json.load(open(sys.argv[1])).get("claudeAiOauth",{})
+exp=d.get("expiresAt",0)/1000
+if exp>time.time(): print("token valid %dh"%((exp-time.time())/3600)); sys.exit(0)
+if d.get("refreshToken"): print("expired but refreshable"); sys.exit(0)
+print("EXPIRED with no refresh token (the poppins failure)"); sys.exit(1)
+PY

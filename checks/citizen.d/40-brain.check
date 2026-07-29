@@ -1,0 +1,7 @@
+#!/bin/sh
+# Art 12.7: durable memory — brain owned by the citizen, writable, inbox present
+own="$(stat -c %U "$BRAIN" 2>/dev/null)"
+[ "$own" = "$BOT" ] || { echo "brain owned by $own, not $BOT"; exit 1; }
+[ -d "$BRAIN/inbox" ] || { echo "no inbox/"; exit 1; }
+sudo -n -u "$BOT" test -w "$BRAIN" 2>/dev/null || { echo "brain not writable by $BOT"; exit 1; }
+echo "brain ok"

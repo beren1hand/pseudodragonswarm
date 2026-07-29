@@ -1,0 +1,5 @@
+#!/bin/sh
+# Art 12.1: resolvable — unix user + brain exist
+id -u "$BOT" >/dev/null 2>&1 || { echo "no unix user"; exit 1; }
+[ -d "$BRAIN" ] || { echo "brain missing: $BRAIN"; exit 1; }
+echo "user + brain ok"

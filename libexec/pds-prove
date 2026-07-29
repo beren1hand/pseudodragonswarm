@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+#% tool: pds-prove
+#% what: the three-layer proving runner (Const. Art 21.5) — walks checks/, red-never-absent, report.json
+#% kind: daemon
+#% owner: hephaestus
+#% stage: prototype
+"""pds-prove — run the Republic's standing law on THIS realm (constitution Art. 21.5).
+
+Layers: citizenship = checks/citizen.d/* once per LOCAL bot; vocation = checks/bots/<name>/*;
+realm infrastructure = checks/realm.d/*. (Layer "code" = tests/run manifest, the deploy gate.)
+A check is any executable: exit 0 green, else red; first stdout line = evidence. Env: BOT,
+BRAIN, ROLE, TIER, MIND, REALM, MODE. *.spend.check runs only with --full (costs tokens or
+long I/O). Crash or timeout reports RED, never absent. Report: state/conformance/report.json.
+
+    pds-prove [--full] [bot]
+"""
+import json, os, subprocess, sys, time, fcntl
+
+PREFIX = os.environ.get("PDS_PREFIX", "/opt/pseudodragonswarm")
+SWARM = os.environ.get("SWARM_ROOT", "/var/lib/pseudodragonswarm")
+CHECKS = os.path.join(PREFIX, "checks")
+REG = os.path.join(SWARM, "state", "bots.tsv")
+OUT = os.path.join(SWARM, "state", "conformance", "report.json")
+CONF = "/etc/pseudodragonswarm/pds.conf"
+
+
+def realm():
+    try:
+        for l in open(CONF):
+            if l.startswith("SWARM_HOST="):
+                return l.split("=", 1)[1].strip() or "lair"
+    except OSError:
+        pass
+    return "lair"
+
+
+def local_bots(me, only=None):
+    out = []
+    try:
+        for l in open(REG):
+            r = (l.rstrip("\n").split("\t") + [""] * 7)[:7]
+            if not r[0] or r[0].startswith("#"):
+                continue
+            if (r[6].strip() or "lair") != me:
+                continue
+            if only and r[0] != only:
+                continue
+            home = r[4].strip() or ("brains/" + r[0])
+            brain = home if home.startswith("/") else os.path.join(SWARM, home)
+            out.append({"bot": r[0], "role": r[1], "tier": r[3], "brain": brain,
+                        "mind": r[5] or "universal"})
+    except OSError:
+        pass
+    return out
+
+
+def run_check(path, env, timeout):
+    t0 = time.time(); name = os.path.basename(path)
+    try:
+        r = subprocess.run([path], env=env, capture_output=True, text=True, timeout=timeout)
+        ev = (r.stdout or r.stderr or "").strip().splitlines()
+        return {"check": name, "status": "green" if r.returncode == 0 else "red",
+                "evidence": (ev[0][:200] if ev else ""), "secs": round(time.time() - t0, 1)}
+    except subprocess.TimeoutExpired:
+        return {"check": name, "status": "red", "evidence": "TIMEOUT", "secs": round(time.time() - t0, 1)}
+    except Exception as e:
+        return {"check": name, "status": "red", "evidence": "runner error: %s" % e, "secs": 0}
+
+
+def checks_in(d, full):
+    if not os.path.isdir(d):
+        return []
+    return [os.path.join(d, f) for f in sorted(os.listdir(d))
+            if f.endswith(".check") and os.access(os.path.join(d, f), os.X_OK)
+            and (full or not f.endswith(".spend.check"))]
+
+
+def main(argv):
+    full = "--full" in argv
+    only = next((a for a in argv if not a.startswith("-")), None)
+    me = realm()
+    lock = open("/run/pds-prove.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("prove already running"); return 0
+    timeout = 300 if full else 60
+    base = dict(os.environ, REALM=me, MODE="full" if full else "cheap",
+                SWARM_ROOT=SWARM, PDS_PREFIX=PREFIX)
+    results, bots = [], local_bots(me, only)
+    for b in bots:
+        env = dict(base, BOT=b["bot"], BRAIN=b["brain"], ROLE=b["role"], TIER=b["tier"], MIND=b["mind"])
+        for p in checks_in(os.path.join(CHECKS, "citizen.d"), full):
+            results.append(dict(run_check(p, env, timeout), bot=b["bot"], layer="citizen"))
+        for p in checks_in(os.path.join(CHECKS, "bots", b["bot"]), full):
+            results.append(dict(run_check(p, env, timeout), bot=b["bot"], layer="vocation"))
+    if not only:
+        for p in checks_in(os.path.join(CHECKS, "realm.d"), full):
+            results.append(dict(run_check(p, base, timeout), bot="-", layer="realm"))
+    reds = [r for r in results if r["status"] == "red"]
+    report = {"ts": int(time.time()), "realm": me, "mode": "full" if full else "cheap",
+              "bots": len(bots), "checks": len(results), "reds": len(reds), "results": results}
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    tmp = OUT + ".tmp"
+    json.dump(report, open(tmp, "w"), indent=1)
+    os.replace(tmp, OUT); os.chmod(OUT, 0o644)
+    for r in reds:
+        print("RED %-16s %-30s %s" % (r["bot"], r["check"], r["evidence"]))
+    print("prove[%s/%s]: %d bots, %d checks, %d red" % (me, report["mode"], len(bots), len(results), len(reds)))
+    return 1 if reds else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

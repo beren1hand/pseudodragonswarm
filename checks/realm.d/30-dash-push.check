@@ -1,0 +1,9 @@
+#!/bin/sh
+# Charter 5.6 (infra): this realm's status push is fresh (probe timer alive)
+for f in /home/beren1hand/code/pseudodragon-web/status.json /opt/pseudodragon-web/status.json; do
+  [ -f "$f" ] || continue
+  age=$(( $(date +%s) - $(stat -c %Y "$f") ))
+  [ "$age" -lt 300 ] && { echo "status push ${age}s old"; exit 0; }
+  echo "status push STALE (${age}s)"; exit 1
+done
+echo "no status probe output found"; exit 1

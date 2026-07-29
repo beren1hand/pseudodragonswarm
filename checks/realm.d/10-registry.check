@@ -1,0 +1,12 @@
+#!/bin/sh
+# Art 9.4: the census parses and carries no blank realms
+python3 - <<'PY'
+import sys
+bad=[]
+for i,l in enumerate(open("/var/lib/pseudodragonswarm/state/bots.tsv")):
+    r=l.rstrip("\n").split("\t")
+    if not r or not r[0] or r[0].startswith("#"): continue
+    if len(r)<7 or not r[6].strip(): bad.append(r[0])
+if bad: print("blank realm col: %s"%",".join(bad)); sys.exit(1)
+print("census clean"); sys.exit(0)
+PY

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Art 12.2 deep prober: sent mail is RECEIVED (the blessed v0 suite; spine realms only)
+systemctl is-active --quiet postfix 2>/dev/null || { echo "no postmaster spine on this realm"; exit 0; }
+exec /opt/pseudodragonswarm/libexec/pds-conformance --mail

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Charter 5.6 (grounded class): if grounded bots live here, the corpus socket answers
+S=/run/pseudodragonswarm/corpus.sock
+NEED=$(grep -rl "corpus.sock" /var/lib/pseudodragonswarm/brains/*/.mcp.json 2>/dev/null | head -1)
+[ -z "$NEED" ] && { echo "no grounded bots on this realm"; exit 0; }
+[ -S "$S" ] || { echo "grounded bots present but no corpus socket"; exit 1; }
+python3 -c "import socket;s=socket.socket(socket.AF_UNIX);s.settimeout(4);s.connect('$S');print('corpus socket answers')" || exit 1

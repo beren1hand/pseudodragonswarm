@@ -1,0 +1,8 @@
+[Unit]
+Description=Nightly full conformance run (staggered across realms by random delay)
+[Timer]
+OnCalendar=*-*-* 03:15:00
+RandomizedDelaySec=5400
+Persistent=true
+[Install]
+WantedBy=timers.target

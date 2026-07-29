@@ -1,0 +1,5 @@
+#!/bin/sh
+# Charter 5.6: her colony bridge + runner are up
+systemctl is-active --quiet pds-telegram.service || { echo "bridge DOWN"; exit 1; }
+systemctl is-active --quiet pds-bot@poppins.service || { echo "runner DOWN"; exit 1; }
+echo "bridge + runner active"

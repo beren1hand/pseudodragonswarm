@@ -1,0 +1,5 @@
+[Unit]
+Description=pseudodragon conformance — hourly cheap proving run (Const. Art 21.5)
+[Service]
+Type=oneshot
+ExecStart=/opt/pseudodragonswarm/libexec/pds-prove

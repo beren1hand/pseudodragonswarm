@@ -2426,6 +2426,7 @@ case "$cmd" in
   msg-deliver) cmd_msg_deliver "$@";;
   msg-outbox) cmd_msg_outbox "$@";;
   launchers) cmd_launchers "$@";;
+  prove) pds_need_root prove; exec "$PDS_PREFIX/libexec/pds-prove" "$@";;
   inbox) cmd_inbox "$@";;
   ledger) cmd_ledger "$@";;
   registry) cmd_registry "$@";;
