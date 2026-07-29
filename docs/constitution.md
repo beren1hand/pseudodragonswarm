@@ -669,6 +669,12 @@ is decoration, and this polity does not decorate.
 | 12.9 | file a well-formed proposal and address any office by its alias | civic graph |
 | 12.10 | rest, per Article 2.6 | rest-gate check |
 
+- 12.11 **This table is executable.** Each row compiles to a named check, run
+  for **every citizen in the census automatically** on the standing schedule
+  (Article 21.5) — enrollment in the census *is* enrollment in the checks; no
+  citizen may opt out of citizenship. A right whose check is red is a finding;
+  a right with no check is a drafting defect in this constitution.
+
 ## Article 13 — The civic graph, offices, and the status spine
 
 **In plain speech.** The society's political reality — proposals, debates,
@@ -957,8 +963,19 @@ watchers do not only guard against bad change; they hunt standing inelegance
 - 21.4 The overseer operates under an attention budget; its hold rate is a
   published metric expected to decline as trust (Article 23-adjacent ledger)
   matures.
-- 21.5 The conformance suite is standing law: run on schedule, at every
-  deploy, and at every border crossing.
+- 21.5 The conformance suite is standing law, in **three proving layers**, all
+  realm-local (each realm proves itself; the border stays closed):
+  **(a) code** — the unit-test battery for the core and every registered
+  tool and plugin (the tool registry's declared tests), run at every deploy
+  and nightly; **(b) citizenship** — the Article 12 checklist, run per
+  citizen (12.11); **(c) vocation** — each citizen's declared functional
+  proofs (the companion charter's inventory), showing it can do its *job*.
+  Cadence: a cheap subset hourly, the full battery nightly (checks that
+  spend compute are marked and run only in the nightly, staggered across
+  realms against the shared caps), plus at deploy and on demand. A check
+  that fails to run reports **red, never absent**; a stale report is itself
+  red. Reds auto-register issues (13.4), veto equilibrium (20.1), and route
+  to the realm's maintainer.
 - 21.6 The critic's mandate is positive: watchers file improvement proposals
   on a steady cadence, budgeted by the treasury.
 
