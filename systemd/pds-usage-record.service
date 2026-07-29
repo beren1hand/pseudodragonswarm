@@ -1,0 +1,5 @@
+[Unit]
+Description=pseudodragon usage recorder — per-bot snapshot + durable daily record
+[Service]
+Type=oneshot
+ExecStart=/opt/pseudodragonswarm/libexec/pds-usage-record

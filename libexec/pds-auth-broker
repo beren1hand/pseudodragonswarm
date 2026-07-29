@@ -354,6 +354,11 @@ def main():
             continue
         if r.get("action") == "start":
             starts.append(bot)
+        elif r.get("action") == "launch":
+            # dashboard launch button: start the bot's remote session on ITS realm so it
+            # appears in the Claude app. Best-effort; the next status push shows the result.
+            subprocess.run(["systemctl", "start", "pds-remote@%s" % bot],
+                           capture_output=True, timeout=30)
         elif r.get("code"):
             codes.append((bot, str(r.get("code"))[:256]))
     # acknowledge every start IMMEDIATELY (queued -> pushed), then run every login

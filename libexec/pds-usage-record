@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+#% tool: pds-usage-record
+#% what: hourly per-bot usage snapshot + durable daily record (the budget's memory)
+#% kind: daemon
+#% owner: hephaestus
+#% stage: prototype
+"""Snapshot per-bot usage for the dashboard and keep the durable record.
+
+Writes state/usage/perbot.json  — {ts, '5h':{bots,grand}, '7d':{bots,grand},
+                                   'weekly':{bot:out_tokens}, 'monthly':{...}}
+Upserts state/usage/daily.tsv   — date<TAB>bot<TAB>output<TAB>input<TAB>cache_create<TAB>cache_read<TAB>turns
+(today's rows rewritten each run from the 24h window; last run of the day = the day's total).
+Weekly/monthly aggregate from the daily record — usage with a memory.
+"""
+import json, os, subprocess, sys, time, datetime
+
+PREFIX = os.environ.get("PDS_PREFIX", "/opt/pseudodragonswarm")
+SWARM = os.environ.get("SWARM_ROOT", "/var/lib/pseudodragonswarm")
+UD = os.path.join(SWARM, "state", "usage")
+DAILY = os.path.join(UD, "daily.tsv")
+OUT = os.path.join(UD, "perbot.json")
+
+r = subprocess.run([os.path.join(PREFIX, "libexec", "pds-usage"), "--json"],
+                   capture_output=True, text=True, timeout=280)
+if r.returncode != 0 or not r.stdout.strip():
+    print("pds-usage failed: %s" % (r.stderr or "").strip()[:200]); sys.exit(1)
+d = json.loads(r.stdout)
+today = datetime.date.today().isoformat()
+
+# --- upsert today's daily rows from the 24h window ---
+rows = []
+try:
+    rows = [l.rstrip("\n").split("\t") for l in open(DAILY) if l.strip()]
+except OSError:
+    pass
+rows = [x for x in rows if x and x[0] != today]
+for bot, u in (d.get("24h", {}).get("bots") or {}).items():
+    rows.append([today, bot, str(u.get("output", 0)), str(u.get("input", 0)),
+                 str(u.get("cache_creation", 0)), str(u.get("cache_read", 0)), str(u.get("turns", 0))])
+os.makedirs(UD, exist_ok=True)
+tmp = DAILY + ".tmp"
+open(tmp, "w").write("\n".join("\t".join(x) for x in sorted(rows)) + "\n")
+os.replace(tmp, DAILY); os.chmod(DAILY, 0o644)
+
+# --- weekly/monthly per-bot output-token sums from the record ---
+def back(n):
+    cut = (datetime.date.today() - datetime.timedelta(days=n)).isoformat()
+    agg = {}
+    for x in rows:
+        if len(x) >= 3 and x[0] >= cut:
+            agg[x[1]] = agg.get(x[1], 0) + int(x[2] or 0)
+    return agg
+
+snap = {"ts": int(time.time()),
+        "5h": d.get("5h", {}), "7d": d.get("7d", {}),
+        "weekly": back(7), "monthly": back(30)}
+tmp = OUT + ".tmp"
+json.dump(snap, open(tmp, "w")); os.replace(tmp, OUT); os.chmod(OUT, 0o644)
+print("usage-record: %d bots (5h), daily rows for %s: %d" %
+      (len((d.get("5h", {}).get("bots") or {})), today,
+       sum(1 for x in rows if x[0] == today)))
