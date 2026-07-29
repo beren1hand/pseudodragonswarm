@@ -1,0 +1,29 @@
+#!/bin/sh
+#% tool: pds-community-campaign
+#% what: hourly community-time campaign — N rounds on one sovereign charge, then stands down
+#% kind: daemon
+#% owner: hephaestus
+#% stage: prototype
+# Reads colony/campaign.json {topic, rounds_left}. Each tick: if a round is still
+# running, skip (rounds count, hours stretch). Else decrement, kick a round with the
+# campaign charge + continuity instructions. At zero: disable own timer, mail home.
+set -u
+C=/var/lib/pseudodragonswarm/colony/campaign.json
+[ -f "$C" ] || exit 0
+pgrep -f "libexec/pds-communit[y] " >/dev/null 2>&1 || pgrep -f "libexec/pds-communit[y]$" >/dev/null 2>&1 && { echo "round in flight — tick skipped"; exit 0; }
+LEFT=$(python3 -c "import json;print(json.load(open('$C')).get('rounds_left',0))")
+TOPIC=$(python3 -c "import json;print(json.load(open('$C')).get('topic',''))")
+if [ "$LEFT" -le 0 ]; then
+  systemctl disable --now pds-community-campaign.timer >/dev/null 2>&1
+  /usr/local/bin/pds msg --from manwe --to hephaestus --subject "campaign complete" "All campaign rounds have run. The ledger is in colony/transcripts/." >/dev/null 2>&1
+  rm -f "$C"
+  echo "campaign complete — timer stood down"; exit 0
+fi
+python3 -c "
+import json
+d=json.load(open('$C')); d['rounds_left']=d['rounds_left']-1
+json.dump(d,open('$C','w'))"
+N=$((13 - LEFT))
+nohup /opt/pseudodragonswarm/libexec/pds-community --topic "CAMPAIGN ROUND ($N of 12, hourly, the sovereign's order): $TOPIC" \
+  > "/var/lib/pseudodragonswarm/colony/transcripts/campaign-tick-$N.log" 2>&1 &
+echo "kicked campaign round $N (rounds left after this: $((LEFT-1)))"

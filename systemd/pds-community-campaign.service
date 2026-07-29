@@ -1,0 +1,6 @@
+[Unit]
+Description=pseudodragon community-time campaign tick
+[Service]
+Type=oneshot
+ExecStart=/opt/pseudodragonswarm/libexec/pds-community-campaign
+KillMode=process

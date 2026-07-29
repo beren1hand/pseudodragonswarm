@@ -1,0 +1,7 @@
+[Unit]
+Description=Hourly community-time campaign rounds
+[Timer]
+OnCalendar=hourly
+Persistent=false
+[Install]
+WantedBy=timers.target
