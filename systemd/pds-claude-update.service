@@ -1,0 +1,5 @@
+[Unit]
+Description=pseudodragon — daily Claude Code update (system + per-brain installs)
+[Service]
+Type=oneshot
+ExecStart=/opt/pseudodragonswarm/libexec/pds-claude-update

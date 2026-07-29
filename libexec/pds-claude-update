@@ -1,0 +1,21 @@
+#!/bin/sh
+#% tool: pds-claude-update
+#% what: nightly Claude Code updater — system binary + every bot's per-brain install
+#% kind: daemon
+#% owner: hephaestus
+#% stage: prototype
+# Keeps the engines current (new models arrive with new binaries). System install first,
+# then each brain's own ~/.local/bin/claude as its bot user. Failures logged, never fatal.
+set -u
+echo "== system claude =="
+V0=$(/usr/local/bin/claude --version 2>/dev/null | head -1)
+claude update >/dev/null 2>&1 || /usr/local/bin/claude update >/dev/null 2>&1 || true
+echo "  $V0 -> $(/usr/local/bin/claude --version 2>/dev/null | head -1)"
+for B in /var/lib/pseudodragonswarm/brains/*/; do
+  [ -x "$B/.local/bin/claude" ] || continue
+  bot=$(basename "$B")
+  id -u "$bot" >/dev/null 2>&1 || continue
+  timeout 300 sudo -n -u "$bot" env HOME="$B" "$B/.local/bin/claude" update >/dev/null 2>&1 \
+    && echo "  $bot: updated" || echo "  $bot: update failed (non-fatal)"
+done
+exit 0

@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+#% tool: pds-community
+#% what: community time — the colony deliberates, decides, executes, verifies (Const. Art 15-20)
+#% kind: daemon
+#% owner: hephaestus
+#% stage: prototype
+"""pds-community — one round of autonomous community time for this realm's council.
+
+The constitutional loop, compiled: DELIBERATE (round-robin turns, lap budget, the auditor
+presses the con — Art 15) -> DECIDE (the mastermind synthesizes a proposal with the five
+required fields — Art 14) -> EXECUTE (the artificer does the work, additive + committed —
+Art 18) -> VERIFY (pds prove + the maintainer's verdict) -> REPORT (civic record + mail).
+Round 1 constraints are baked into the charge: small, additive, reversible, colony-local.
+
+    pds-community [--laps 2]     writes colony/transcripts/round-N* + proposals/round-N.md
+"""
+import json, os, subprocess, sys, time, glob
+
+SWARM = "/var/lib/pseudodragonswarm"
+COLONY = os.path.join(SWARM, "colony")
+COUNCIL = [("manwe", "Mastermind — you preside; weigh, then decide"),
+           ("aule", "Artificer — you will build what is decided; press for buildability"),
+           ("ulmo", "Maintainer — you keep the realm running; press for operability"),
+           ("nienna", "Auditor — powerless by design; your duty is the CON: name every risk and weakness (Art 15.4)")]
+LAPS = 2
+TURN_TIMEOUT = 700
+EXEC_TIMEOUT = 1800
+
+CHARGE = """[Valinor community time — ROUND {n}. The first autonomous deliberation of the colony.]
+
+You four are the seated council of Valinor (constitution: /opt/pseudodragonswarm/docs/constitution.md,
+charter: docs/republic-charter.md). This hour is the polity's: deliberate on ONE improvement to your
+realm or its platform, choose it together, and the artificer will execute it THIS round.
+
+Hard constraints for round 1 (the sovereign's safety rails — honor them exactly):
+- ONE small improvement. ADDITIVE only: new files, new checks, new docs — no deletions, no
+  service/config changes, no credential or network changes.
+- Work lands in /var/lib/pseudodragonswarm/colony/workshop/ (a git repo — commit as you go);
+  installable artifacts may additionally be copied into /opt/pseudodragonswarm/checks/bots/ by Aulë.
+- Reversal = git revert; state your reversal in the proposal (Art 14.4 — no reversal, no vote).
+- A worthy example if nothing better emerges: the charter (§5.6) mandates vocation proofs for each
+  of you four, and none exist yet. But the choice is YOURS — that is the point of this hour.
+
+Speak plainly and briefly (a few paragraphs), engage what was said before you, end your turn with {OVER}."""
+
+
+def bot_turn(bot, prompt, timeout):
+    brain = os.path.join(SWARM, "brains", bot)
+    env = dict(os.environ, HOME=brain, CLAUDE_CONFIG_DIR=os.path.join(brain, ".claude"),
+               SHELL="/bin/bash")
+    r = subprocess.run(["sudo", "-n", "-u", bot, "env"] +
+                       ["%s=%s" % (k, env[k]) for k in ("HOME", "CLAUDE_CONFIG_DIR", "SHELL")] +
+                       ["/usr/local/bin/claude", "--continue", "-p", prompt],
+                       cwd=brain, capture_output=True, text=True, timeout=timeout)
+    out = (r.stdout or "").strip() or ("[turn failed: %s]" % (r.stderr or "no output").strip()[:300])
+    return out
+
+
+def model_of(bot):
+    js = glob.glob(os.path.join(SWARM, "brains", bot, ".claude", "projects", "*", "*.jsonl"))
+    if not js:
+        return "?"
+    try:
+        with open(max(js, key=os.path.getmtime), "rb") as f:
+            f.seek(max(0, os.path.getsize(max(js, key=os.path.getmtime)) - 20000))
+            import re as _re
+            hits = _re.findall(rb'"model"\s*:\s*"([^"]+)"', f.read())
+            return hits[-1].decode() if hits else "?"
+    except OSError:
+        return "?"
+
+
+def main():
+    os.makedirs(os.path.join(COLONY, "transcripts"), exist_ok=True)
+    os.makedirs(os.path.join(COLONY, "proposals"), exist_ok=True)
+    n = 1 + len(glob.glob(os.path.join(COLONY, "transcripts", "round-*-transcript.md")))
+    tpath = os.path.join(COLONY, "transcripts", "round-%d-transcript.md" % n)
+    charge = CHARGE.format(n=n)
+    T = ["# Valinor community time — round %d\n\ndate: %s\n\n## The charge\n\n%s\n" %
+         (n, time.strftime("%Y-%m-%d %H:%M %Z"), charge)]
+
+    def record(title, text):
+        T.append("\n## %s\n\n%s\n" % (title, text))
+        open(tpath, "w").write("\n".join(T))
+
+    # --- DELIBERATE ---
+    for lap in range(1, LAPS + 1):
+        for bot, office in COUNCIL:
+            so_far = "\n".join(T)[-24000:]
+            p = ("%s\n\n[Transcript so far]\n%s\n\n[You are %s. %s. Lap %d of %d — speak now.]"
+                 % (charge, so_far, bot, office, lap, LAPS))
+            out = bot_turn(bot, p, TURN_TIMEOUT)
+            record("%s (lap %d) — %s" % (bot, lap, model_of(bot)), out)
+    # --- DECIDE (the mastermind; Art 14's five fields) ---
+    p = ("%s\n\n[Full transcript]\n%s\n\n[You are manwe, Mastermind. Deliberation is closed. DECIDE: "
+         "state the ONE chosen improvement as a formal proposal with the five required fields — "
+         "Rationale, Expected cost, Success criteria, Reversal procedure, Constitutional declaration "
+         "(Art 14). Be concrete enough that Aulë can execute it directly.]"
+         % (charge, "\n".join(T)[-30000:]))
+    decision = bot_turn("manwe", p, TURN_TIMEOUT)
+    record("DECISION — manwe", decision)
+    open(os.path.join(COLONY, "proposals", "round-%d.md" % n), "w").write(
+        "# Round %d proposal (decided by the council)\n\n%s\n" % (n, decision))
+    # --- EXECUTE (the artificer, real tools) ---
+    p = ("[Valinor round %d EXECUTION. You are aule, Artificer. The council decided:]\n\n%s\n\n"
+         "[Execute it now, yourself, with your tools. Constraints: additive only; work in "
+         "/var/lib/pseudodragonswarm/colony/workshop (git — commit with clear messages); you may "
+         "install check files into /opt/pseudodragonswarm/checks/bots/. When done, summarize what "
+         "you changed, with paths and commit ids.]" % (n, decision))
+    record("EXECUTION — aule", bot_turn("aule", p, EXEC_TIMEOUT))
+    # --- VERIFY (machine + maintainer) ---
+    prove = subprocess.run(["/opt/pseudodragonswarm/libexec/pds-prove"],
+                           capture_output=True, text=True, timeout=600)
+    git = subprocess.run(["git", "-C", COLONY, "log", "--oneline", "-8"],
+                         capture_output=True, text=True)
+    record("MACHINE VERIFY", "pds-prove exit=%d\n%s\n\ncolony git:\n%s" %
+           (prove.returncode, (prove.stdout or "")[-1500:], git.stdout or "(no commits)"))
+    p = ("[Valinor round %d VERIFICATION. You are ulmo, Maintainer. Review the round below against "
+         "the proposal's success criteria; give a plain verdict: DONE / PARTIAL / FAILED + why.]\n\n%s"
+         % (n, "\n".join(T)[-30000:]))
+    record("VERDICT — ulmo", bot_turn("ulmo", p, TURN_TIMEOUT))
+    # --- civic record + report home ---
+    subprocess.run(["git", "-C", COLONY, "add", "-A"], capture_output=True)
+    subprocess.run(["git", "-C", COLONY, "commit", "-qm", "community round %d: transcript + proposal" % n],
+                   capture_output=True)
+    tail = "\n".join(T)[-1800:]
+    subprocess.run(["/usr/local/bin/pds", "msg", "--from", "manwe", "--to", "hephaestus",
+                    "--subject", "Valinor community round %d complete" % n],
+                   input="The colony's round %d has run. Transcript: %s\n\nTail:\n%s" % (n, tpath, tail),
+                   capture_output=True, text=True)
+    open(os.path.join(COLONY, "transcripts", "round-%d.done" % n), "w").write(str(int(time.time())))
+    print("round %d complete -> %s" % (n, tpath))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
