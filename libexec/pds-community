@@ -39,8 +39,7 @@ Hard constraints for round 1 (the sovereign's safety rails — honor them exactl
 - Work lands in /var/lib/pseudodragonswarm/colony/workshop/ (a git repo — commit as you go);
   installable artifacts may additionally be copied into /opt/pseudodragonswarm/checks/bots/ by Aulë.
 - Reversal = git revert; state your reversal in the proposal (Art 14.4 — no reversal, no vote).
-- A worthy example if nothing better emerges: the charter (§5.6) mandates vocation proofs for each
-  of you four, and none exist yet. But the choice is YOURS — that is the point of this hour.
+{topic}
 
 Speak plainly and briefly (a few paragraphs), engage what was said before you, end your turn with {{OVER}}."""
 
@@ -76,7 +75,15 @@ def main():
     os.makedirs(os.path.join(COLONY, "proposals"), exist_ok=True)
     n = 1 + len(glob.glob(os.path.join(COLONY, "transcripts", "round-*-transcript.md")))
     tpath = os.path.join(COLONY, "transcripts", "round-%d-transcript.md" % n)
-    charge = CHARGE.format(n=n)
+    topic = ""
+    for i, a in enumerate(sys.argv):
+        if a == "--topic" and i + 1 < len(sys.argv):
+            topic = ("[THE SOVEREIGN'S CHARGE for this round — this IS the round's subject]:\n" +
+                     sys.argv[i + 1])
+    if not topic:
+        topic = ("- A worthy default if nothing better emerges: your own backlog. "
+                 "But the choice is YOURS — that is the point of this hour.")
+    charge = CHARGE.format(n=n, topic=topic)
     T = ["# Valinor community time — round %d\n\ndate: %s\n\n## The charge\n\n%s\n" %
          (n, time.strftime("%Y-%m-%d %H:%M %Z"), charge)]
 
