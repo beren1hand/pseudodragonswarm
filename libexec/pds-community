@@ -21,7 +21,8 @@ COLONY = os.path.join(SWARM, "colony")
 COUNCIL = [("manwe", "Mastermind — you preside; weigh, then decide"),
            ("aule", "Artificer — you will build what is decided; press for buildability"),
            ("ulmo", "Maintainer — you keep the realm running; press for operability"),
-           ("nienna", "Auditor — powerless by design; your duty is the CON: name every risk and weakness (Art 15.4)")]
+           ("nienna", "Auditor — the empirical adversary: does reality match the rules? report what you have SEEN"),
+           ("melkor", "Skeptic — the strategic adversary: file the CON (Art 15.4); argue how this fails before it is tried")]
 LAPS = 2
 TURN_TIMEOUT = 700
 EXEC_TIMEOUT = 1800
