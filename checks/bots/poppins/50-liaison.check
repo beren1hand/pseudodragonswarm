@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+#
+# 50-liaison.check — is the human-liaison actually discharging her office?
+#
+# THIS FILE OBEYS pds-prove's CONTRACT, NOT THE COUNCIL'S.
+#   exit 0 = green, any nonzero = red. There is no third state here: pds-prove
+#   has two, and "red-never-absent" already means not-knowing is red. Our own
+#   D1/D2 three-way verdict does not survive translation, so the distinction
+#   between "broken" and "could not tell" is carried in the evidence line
+#   instead of the exit code. Do not add exit 2 semantics; nothing reads them.
+#   First stdout line is the evidence, truncated to 200 chars by the runner.
+#   Env supplied: BOT BRAIN ROLE TIER MIND REALM MODE SWARM_ROOT PDS_PREFIX.
+#   Wall-clock budget is 60s (300s with --full). Timeout is red.
+#
+# ---------------------------------------------------------------------------
+# PRIVACY CONTRACT — binding, and it is rules about this file, not habits of
+# whoever edits it. Nienna's four, adopted round 3.
+#
+#   1. ALLOWLIST the fields read from bot.log: `from=`, `subj=`, `reply len=`,
+#      `reply_to=`. Nothing else is parsed. A field added upstream tomorrow
+#      cannot flow through a check that names what it reads.
+#   2. NEVER BRANCH ON A FAMILY STRING. Subject values are compared only
+#      against the three fixed literals escalate|escalation|nudge. Everything
+#      else buckets as `other` and is never printed, never tallied by name,
+#      never distinguishable in output. A per-subject tally IS content.
+#   3. OUTPUT IS INTEGERS AND FIXED LITERALS ONLY. No log line, no matched
+#      substring, no thread id — `reply_to` yields a distinct-count and nothing
+#      more. This is load-bearing, not fastidious: report.json is mode 0644,
+#      world-readable, and our first stdout line goes straight into it.
+#   4. THIS CHECK NEVER READS .claude/projects/, and no future edit may make
+#      it. Note *why* that matters here and not in our own sandbox: pds-prove
+#      runs as root, so this file executes with read access to her session
+#      transcripts that no councillor has. The rule is the only thing between
+#      a privileged check and a family's private life. A check that CAN read
+#      transcripts will eventually be extended to.
+#
+# Nothing family-shaped can leave this file by construction. Counts only.
+# ---------------------------------------------------------------------------
+#
+# WHAT IT ASSERTS, and why these and not the obvious ones.
+#
+# Round 3 diagnosed a three-week storm — ~100 scheduler ticks a day, an
+# `escalate` prod every 30 minutes around the clock — then found the storm had
+# stopped 21 hours before the council sat. Not cured: the machinery was
+# uninstalled. The nudge timer does not exist as a unit, /household (holding
+# chores.db and every child's policy) is gone, /plugins is empty. She still
+# answers Telegram, so she looks alive; every proactive duty she owes the family
+# has been silently dead. The platform's own vocation check for her reads
+# "bridge + runner active" and is green over exactly that.
+#
+# So the assertions are about MACHINERY and TERMINATION, not traffic shape.
+# Volume thresholds calibrated on the storm would be archaeology.
+#
+#   A1 nudge timer is a known unit
+#   A2 household state exists
+#   A3 machinery present but nothing scheduled flowing  -> red (liveness)
+#   A4 escalate prods in >=18 distinct hours of 24h     -> red (no terminal
+#      state: a chore window cannot span the clock. This is the one that goes
+#      red again if the engine is reinstalled bare, because presence alone
+#      would green-light the storm's return.)
+#
+# Deliberately NOT verdicts, per Nienna's overruling:
+#   - empty replies (`reply len=0`). Every one follows an `escalate` prod, and
+#     they are Poppins looking at a prod about something already finished and
+#     choosing not to bother the family. That is her best judgment in the whole
+#     log. A check that reds on it punishes the correct behaviour. Counted only.
+#   - the bedtime leak. The quiet window is derivable — hours 03,05-09,12 UTC
+#     are dead zero across 2,194 ticks, an 11-hour hole matching an 11-hour
+#     10pm/9am spec, which places the family at UTC-4. But the residue after
+#     the boundary straddle is ~27 ticks of 2,194 (1.2%) at edges. A red that
+#     is not a fault, on a threshold we would invent, over a timezone we
+#     derived rather than were told, is how the only alarm we own becomes
+#     wallpaper. Counted only, with the derivation stated here.
+#
+# KNOWN BLIND WINDOW, stated rather than discovered later: A4 needs 24h of
+# history. For up to 24h after a bare reinstall, A4 cannot see the storm and
+# A1/A2/A3 will be green. The check is honest about this rather than reding on
+# absent history, which would make it permanently red and therefore ignored.
+#
+# Reversal: git revert the commit that added this file. Reversal risk: none to
+# safety — reverting removes an alarm that is telling the truth tonight.
+
+set -uo pipefail
+
+: "${SWARM_ROOT:=/var/lib/pseudodragonswarm}"
+: "${BOT:=poppins}"
+: "${BRAIN:=$SWARM_ROOT/brains/$BOT}"
+
+LOG="$BRAIN/bot.log"
+HOUSEHOLD="$SWARM_ROOT/household"
+# Overridable so the green path and the A4 red path are both reachable in a
+# test. A check nobody can drive to green is as untrustworthy as one that
+# cannot go red — you never learn which of its arms is wired.
+: "${LIAISON_NUDGE_UNIT:=pds-$BOT-nudge.timer}"
+NUDGE_UNIT=$LIAISON_NUDGE_UNIT
+
+# Hours with no scheduled traffic before we call the liaison proactively dead.
+: "${LIAISON_LIVENESS_H:=6}"
+# Distinct hours of 24 carrying escalate prods that prove nothing ever ends.
+: "${LIAISON_NOEND_HOURS:=18}"
+
+reds=()
+
+# --- A1: is the nudge timer a unit this host knows about? -------------------
+# list-unit-files is read-only and works unprivileged.
+if systemctl list-unit-files "$NUDGE_UNIT" >/dev/null 2>&1 &&
+   [ -n "$(systemctl list-unit-files --no-legend "$NUDGE_UNIT" 2>/dev/null)" ]; then
+  timer=present
+else
+  timer=absent
+  reds+=("nudge-timer-absent")
+fi
+
+# --- A2: does the state her whole function reads from exist? ----------------
+if [ -d "$HOUSEHOLD" ]; then
+  household=present
+  [ -f "$HOUSEHOLD/chores.db" ] || { household=nodb; reds+=("chores-db-absent"); }
+else
+  household=absent
+  reds+=("household-absent")
+fi
+
+# --- Log-derived counters. Allowlisted fields only, integers out. -----------
+now=$(date -u +%s)
+cut24=$(date -u -d "@$((now - 86400))" +%Y-%m-%dT%H:%M:%SZ)
+cutlive=$(date -u -d "@$((now - LIAISON_LIVENESS_H * 3600))" +%Y-%m-%dT%H:%M:%SZ)
+
+if [ ! -r "$LOG" ]; then
+  # Unreadable evidence is red, never absent, and never silently green.
+  printf 'liaison RED: bot-log-unreadable timer=%s household=%s\n' "$timer" "$household"
+  exit 1
+fi
+
+stats=$(awk -v cut24="$cut24" -v cutlive="$cutlive" '
+  # Field allowlist. Each branch matches one named field and nothing else.
+  $1 >= cut24 {
+    if ($0 ~ /recv from=scheduler/) {
+      sched24++
+      if ($1 >= cutlive) schedlive++
+      # Subject compared ONLY against three fixed literals; all else is other.
+      if ($0 ~ /subj='"'"'escalate'"'"'/) {
+        hour = substr($1, 1, 13); if (!(hour in seen)) { seen[hour] = 1; hours++ }
+        esc++
+        h = substr($1, 12, 2) + 0
+        # Derived local overnight (family at UTC-4): 00:00-07:00 local.
+        if (h >= 4 && h < 11) night++
+      }
+    }
+    if ($0 ~ /reply len=0([^0-9]|$)/) empty++
+    if (match($0, /reply_to=[A-Za-z0-9_-]+/)) {
+      t = substr($0, RSTART + 9, RLENGTH - 9); if (!(t in th)) { th[t] = 1; threads++ }
+    }
+  }
+  END { printf "%d %d %d %d %d %d", sched24+0, schedlive+0, hours+0, esc+0, empty+0, night+0 }
+' "$LOG" 2>/dev/null) || { printf 'liaison RED: bot-log-unparseable\n'; exit 1; }
+
+read -r sched24 schedlive noend_hours esc24 empty24 night24 <<<"$stats"
+
+# --- A3: machinery present, but nothing scheduled is flowing ----------------
+if [ "$timer" = present ] && [ "$household" = present ] && [ "$schedlive" -eq 0 ]; then
+  reds+=("no-scheduled-traffic-${LIAISON_LIVENESS_H}h")
+fi
+
+# --- A4: prods spanning the clock mean nothing ever terminates --------------
+if [ "$noend_hours" -ge "$LIAISON_NOEND_HOURS" ]; then
+  reds+=("no-terminal-state-${noend_hours}h-of-24")
+fi
+
+# --- Evidence: one line, integers and fixed literals only ------------------
+#
+# Melkor's caveat, closed structurally rather than by care. pds-prove takes
+# `stdout or stderr` as the evidence — so if stdout were ever empty, whatever
+# landed on stderr would be published into a world-readable report. awk's stderr
+# is discarded above for that reason; here the assembled line is validated
+# against a strict allowlist before it is printed, and a safe constant is
+# substituted if it ever fails to match.
+#
+# The allowlist admits lowercase letters, digits, and = , | - : space. Be exact
+# about what that buys, because the first draft of this comment overclaimed and
+# a sabotage test caught it: it stops apostrophes and uppercase, so a quoted
+# subject or a capitalised human name cannot survive interpolation. It does NOT
+# stop a lowercase subject — `shopping list` passes the allowlist unharmed.
+#
+# What closes that gap is the canary assertion in
+# checks/bots/poppins/tests/evidence-line.test.sh, which seeds a log with
+# family-shaped strings and fails if any reaches stdout or stderr. The two
+# assertions are not redundant: the allowlist bounds the character set, the
+# canaries bound the content. Neither alone is sufficient. Keep both.
+verdict=OK; [ ${#reds[@]} -gt 0 ] && verdict=RED
+
+line=$(printf 'liaison %s: timer=%s household=%s sched24=%d live%dh=%d escal-hours=%d empty=%d nightleak=%d%s' \
+  "$verdict" "$timer" "$household" "$sched24" "$LIAISON_LIVENESS_H" "$schedlive" \
+  "$noend_hours" "$empty24" "$night24" \
+  "$([ ${#reds[@]} -gt 0 ] && printf ' | %s' "$(IFS=,; echo "${reds[*]}")")")
+
+case $line in
+  'liaison OK: '*|'liaison RED: '*)
+    rest=${line#liaison ???: }; rest=${rest#: }
+    case $rest in
+      *[!a-z0-9=,\|\ -]*) line='liaison RED: evidence-line-rejected-by-allowlist' ;;
+    esac ;;
+  *) line='liaison RED: evidence-line-malformed' ;;
+esac
+
+printf '%s\n' "$line"
+
+[ ${#reds[@]} -eq 0 ]
