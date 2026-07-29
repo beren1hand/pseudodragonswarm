@@ -39,7 +39,9 @@ d=json.load(open('$PLAN'))
 fh=(d.get('five_hour_est') or {}).get('est') or 0
 wk=(d.get('weekly') or {}).get('pct') or 0
 old=(time.time()-__import__('os').path.getmtime('$PLAN'))>7200
-print('go' if old else ('hold' if fh>70 or wk>85 else 'go'))" 2>/dev/null)
+c=json.load(open('$C')) if __import__('os').path.exists('$C') else {}
+h5=c.get('hold_5h',60); hw=c.get('hold_weekly',50)
+print('go' if old else ('hold' if fh>h5 or wk>hw else 'go'))" 2>/dev/null)
   [ "$HOLD" = hold ] && { echo "budget hold — 5h/weekly meter too hot; tick skipped (Art 19.4)"; exit 0; }
 fi
 LEFT=$(python3 -c "import json;print(json.load(open('$C')).get('rounds_left',0))")

@@ -44,13 +44,26 @@ Hard constraints for round 1 (the sovereign's safety rails — honor them exactl
 Speak plainly and briefly (a few paragraphs), engage what was said before you, end your turn with {{OVER}}."""
 
 
-def bot_turn(bot, prompt, timeout):
+def model_policy():
+    """Per-phase engine choice — the COUNCIL'S dial (colony/model-policy.json, group-writable).
+    Token management is community health (Art 19): laps ride cheaper engines by default; the
+    heavyweight minds are spent where they buy the most. "" = the bot's own pinned model."""
+    pol = {"deliberate": "sonnet", "decide": "", "execute": "", "verify": "sonnet"}
+    try:
+        pol.update(json.load(open(os.path.join(COLONY, "model-policy.json"))))
+    except Exception:
+        pass
+    return pol
+
+
+def bot_turn(bot, prompt, timeout, model=""):
     brain = os.path.join(SWARM, "brains", bot)
     env = dict(os.environ, HOME=brain, CLAUDE_CONFIG_DIR=os.path.join(brain, ".claude"),
                SHELL="/bin/bash")
+    margs = ["--model", model] if model else []
     r = subprocess.run(["sudo", "-n", "-u", bot, "env"] +
                        ["%s=%s" % (k, env[k]) for k in ("HOME", "CLAUDE_CONFIG_DIR", "SHELL")] +
-                       ["/usr/local/bin/claude", "--continue", "-p", prompt],
+                       ["/usr/local/bin/claude", "--continue"] + margs + ["-p", prompt],
                        cwd=brain, capture_output=True, text=True, timeout=timeout)
     out = (r.stdout or "").strip() or ("[turn failed: %s]" % (r.stderr or "no output").strip()[:300])
     return out
@@ -97,7 +110,7 @@ def main():
             so_far = "\n".join(T)[-24000:]
             p = ("%s\n\n[Transcript so far]\n%s\n\n[You are %s. %s. Lap %d of %d — speak now.]"
                  % (charge, so_far, bot, office, lap, LAPS))
-            out = bot_turn(bot, p, TURN_TIMEOUT)
+            out = bot_turn(bot, p, TURN_TIMEOUT, model_policy()["deliberate"])
             record("%s (lap %d) — %s" % (bot, lap, model_of(bot)), out)
     # --- DECIDE (the mastermind; Art 14's five fields) ---
     p = ("%s\n\n[Full transcript]\n%s\n\n[You are manwe, Mastermind. Deliberation is closed. DECIDE: "
@@ -105,7 +118,7 @@ def main():
          "Rationale, Expected cost, Success criteria, Reversal procedure, Constitutional declaration "
          "(Art 14). Be concrete enough that Aulë can execute it directly.]"
          % (charge, "\n".join(T)[-30000:]))
-    decision = bot_turn("manwe", p, TURN_TIMEOUT)
+    decision = bot_turn("manwe", p, TURN_TIMEOUT, model_policy()["decide"])
     record("DECISION — manwe", decision)
     open(os.path.join(COLONY, "proposals", "round-%d.md" % n), "w").write(
         "# Round %d proposal (decided by the council)\n\n%s\n" % (n, decision))
@@ -115,7 +128,7 @@ def main():
          "/var/lib/pseudodragonswarm/colony/workshop (git — commit with clear messages); you may "
          "install check files into /opt/pseudodragonswarm/checks/bots/. When done, summarize what "
          "you changed, with paths and commit ids.]" % (n, decision))
-    record("EXECUTION — aule", bot_turn("aule", p, EXEC_TIMEOUT))
+    record("EXECUTION — aule", bot_turn("aule", p, EXEC_TIMEOUT, model_policy()["execute"]))
     # --- VERIFY (machine + maintainer) ---
     prove = subprocess.run(["/opt/pseudodragonswarm/libexec/pds-prove"],
                            capture_output=True, text=True, timeout=600)
@@ -126,7 +139,7 @@ def main():
     p = ("[Valinor round %d VERIFICATION. You are ulmo, Maintainer. Review the round below against "
          "the proposal's success criteria; give a plain verdict: DONE / PARTIAL / FAILED + why.]\n\n%s"
          % (n, "\n".join(T)[-30000:]))
-    record("VERDICT — ulmo", bot_turn("ulmo", p, TURN_TIMEOUT))
+    record("VERDICT — ulmo", bot_turn("ulmo", p, TURN_TIMEOUT, model_policy()["verify"]))
     # --- civic record + report home ---
     subprocess.run(["git", "-C", COLONY, "add", "-A"], capture_output=True)
     subprocess.run(["git", "-C", COLONY, "commit", "-qm", "community round %d: transcript + proposal" % n],
