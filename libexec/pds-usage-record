@@ -56,6 +56,22 @@ snap = {"ts": int(time.time()),
         "weekly": back(7), "monthly": back(30)}
 tmp = OUT + ".tmp"
 json.dump(snap, open(tmp, "w")); os.replace(tmp, OUT); os.chmod(OUT, 0o644)
+# The founding realm pushes the PLAN gauge to peers: the caps are shared across the
+# whole subscription, and a colony planning its labor must see the real meter (Art 19).
+try:
+    if os.path.exists("/etc/pseudodragonswarm/hosts.tsv"):
+        live = "/var/lib/pseudodragonswarm/state/usage/live.json"
+        if os.path.exists(live):
+            for hl in open("/etc/pseudodragonswarm/hosts.tsv"):
+                hp = hl.rstrip("\n").split("\t")
+                if len(hp) >= 2 and hp[1].strip():
+                    subprocess.run(["scp", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", live,
+                                    "%s:/tmp/plan-lair.json" % hp[1].strip()], capture_output=True, timeout=30)
+                    subprocess.run(["ssh", "-o", "BatchMode=yes", hp[1].strip(),
+                                    "sudo mv /tmp/plan-lair.json /var/lib/pseudodragonswarm/state/usage/plan-lair.json && sudo chmod 644 /var/lib/pseudodragonswarm/state/usage/plan-lair.json"],
+                                   capture_output=True, timeout=30)
+except Exception:
+    pass
 print("usage-record: %d bots (5h), daily rows for %s: %d" %
       (len((d.get("5h", {}).get("bots") or {})), today,
        sum(1 for x in rows if x[0] == today)))

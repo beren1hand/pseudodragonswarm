@@ -11,6 +11,37 @@ set -u
 C=/var/lib/pseudodragonswarm/colony/campaign.json
 [ -f "$C" ] || exit 0
 pgrep -f "libexec/pds-communit[y] " >/dev/null 2>&1 || pgrep -f "libexec/pds-communit[y]$" >/dev/null 2>&1 && { echo "round in flight — tick skipped"; exit 0; }
+# --- the council's self-extension right: a ratified decision may add rounds ---
+# colony/campaign-extend: first line = integer rounds, rest = rationale. Absorbed
+# (capped) into the ledger, logged, and mailed home — visibility, not permission.
+EXT=/var/lib/pseudodragonswarm/colony/campaign-extend
+if [ -f "$EXT" ]; then
+  ADD=$(head -1 "$EXT" | tr -dc 0-9); ADD=${ADD:-0}; [ "$ADD" -gt 6 ] && ADD=6
+  TOTAL=$(python3 -c "import json;d=json.load(open('$C'));print(d.get('rounds_total',12))")
+  if [ "$ADD" -gt 0 ] && [ "$TOTAL" -lt 36 ]; then
+    python3 -c "
+import json
+d=json.load(open('$C')); d['rounds_left']=d.get('rounds_left',0)+$ADD
+d['rounds_total']=d.get('rounds_total',12)+$ADD
+json.dump(d,open('$C','w'))"
+    mkdir -p /var/lib/pseudodragonswarm/colony/transcripts
+    { echo "== extension absorbed $(date -Is): +$ADD rounds =="; cat "$EXT"; } >> /var/lib/pseudodragonswarm/colony/transcripts/campaign-ledger.log
+    /usr/local/bin/pds msg --from manwe --to hephaestus --subject "campaign extended +$ADD rounds (council decision)" "$(cat "$EXT")" >/dev/null 2>&1
+  fi
+  rm -f "$EXT"
+fi
+# --- the budget guard (Art 19): the shared plan gauge, pushed from the founding realm ---
+PLAN=/var/lib/pseudodragonswarm/state/usage/plan-lair.json
+if [ -f "$PLAN" ]; then
+  HOLD=$(python3 -c "
+import json,time
+d=json.load(open('$PLAN'))
+fh=(d.get('five_hour_est') or {}).get('est') or 0
+wk=(d.get('weekly') or {}).get('pct') or 0
+old=(time.time()-__import__('os').path.getmtime('$PLAN'))>7200
+print('go' if old else ('hold' if fh>70 or wk>85 else 'go'))" 2>/dev/null)
+  [ "$HOLD" = hold ] && { echo "budget hold — 5h/weekly meter too hot; tick skipped (Art 19.4)"; exit 0; }
+fi
 LEFT=$(python3 -c "import json;print(json.load(open('$C')).get('rounds_left',0))")
 TOPIC=$(python3 -c "import json;print(json.load(open('$C')).get('topic',''))")
 if [ "$LEFT" -le 0 ]; then
