@@ -42,7 +42,7 @@ Hard constraints for round 1 (the sovereign's safety rails — honor them exactl
 - A worthy example if nothing better emerges: the charter (§5.6) mandates vocation proofs for each
   of you four, and none exist yet. But the choice is YOURS — that is the point of this hour.
 
-Speak plainly and briefly (a few paragraphs), engage what was said before you, end your turn with {OVER}."""
+Speak plainly and briefly (a few paragraphs), engage what was said before you, end your turn with {{OVER}}."""
 
 
 def bot_turn(bot, prompt, timeout):
