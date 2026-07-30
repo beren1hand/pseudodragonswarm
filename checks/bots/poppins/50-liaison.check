@@ -19,6 +19,17 @@
 #   1. ALLOWLIST the fields read from bot.log: `from=`, `subj=`, `reply len=`,
 #      `reply_to=`. Nothing else is parsed. A field added upstream tomorrow
 #      cannot flow through a check that names what it reads.
+#
+#      AMENDED round 4, by Melkor, against three rounds of our own contract.
+#      `reply_to` was admitted as an opaque thread token. It is not opaque: it
+#      is shaped `cli:tg-<bot>-<chat><hex>-<hex>` and EMBEDS A STABLE PER-PERSON
+#      TELEGRAM CHAT ID. Distinct-counting it was safe; grouping on it means
+#      this check now handles per-person identifiers, and a bug that promoted one
+#      into report.json would publish a family member's chat id at mode 0644.
+#      So: `reply_to` is a STRUCTURAL field only — grouped internally, never
+#      emitted, never printed, hashed if it must ever persist. Rule 2's
+#      discipline, written for subjects, now reaches the field we misread as
+#      machine-safe. The committed test proves no chat id reaches output.
 #   2. NEVER BRANCH ON A FAMILY STRING. Subject values are compared only
 #      against the three fixed literals escalate|escalation|nudge. Everything
 #      else buckets as `other` and is never printed, never tallied by name,
@@ -147,14 +158,41 @@ stats=$(awk -v cut24="$cut24" -v cutlive="$cutlive" '
       }
     }
     if ($0 ~ /reply len=0([^0-9]|$)/) empty++
-    if (match($0, /reply_to=[A-Za-z0-9_-]+/)) {
-      t = substr($0, RSTART + 9, RLENGTH - 9); if (!(t in th)) { th[t] = 1; threads++ }
+    if (match($0, /reply_to=[A-Za-z0-9_:-]+/)) {
+      t = substr($0, RSTART + 9, RLENGTH - 9)
+      if (!(t in th)) { th[t] = 1; threads++ }
+      # Per-chat hour span. NOTE FOR EDITORS: no apostrophes in this awk block.
+      # It is single-quoted in the shell, so one apostrophe in a comment ends
+      # the program and bash eats the remainder as script. That happened here.
+      #
+      # Ulmo proposed grouping per-THREAD. Nienna caught from the ledger that
+      # reply_to is 1:1 with ticks (2,197 distinct for 2,197 ticks, re-verified),
+      # so a per-thread span can never exceed 1 and the arm would have been
+      # decoration inside a fix for decoration. Melkor salvaged the key: group on
+      # the chat field, giving real spans (268/245/229/200/75 across five chats
+      # in the pre-restore data). Right instinct, dead key.
+      #
+      # The key is derived and used ONLY inside this awk. It is never printed.
+      # Positional, per the verified shape cli:tg-<bot>-<chat>-<epoch>: field 3
+      # is the chat. An earlier draft took the last all-digit field, which
+      # happened to work on real data and silently degenerated to span=1 on a
+      # synthetic fixture — fragile in the exact way the catch above warned of.
+      n = split(t, p, "-"); key = ""
+      if (n >= 4 && p[1] == "cli:tg") key = p[3]
+      else for (i = 1; i <= n; i++) if (p[i] ~ /^[0-9]+$/ && length(p[i]) < 12) key = p[i]
+      if (key != "") chathour[key "|" substr($1, 1, 13)] = 1
     }
   }
-  END { printf "%d %d %d %d %d %d", sched24+0, schedlive+0, hours+0, esc+0, empty+0, night+0 }
+  END {
+    # Collapse to a max span. Only the integer survives the boundary.
+    for (k in chathour) { split(k, a, "|"); span[a[1]]++ }
+    maxspan = 0
+    for (c in span) if (span[c] > maxspan) maxspan = span[c]
+    printf "%d %d %d %d %d %d %d", sched24+0, schedlive+0, hours+0, esc+0, empty+0, night+0, maxspan+0
+  }
 ' "$LOG" 2>/dev/null) || { printf 'liaison RED: bot-log-unparseable\n'; exit 1; }
 
-read -r sched24 schedlive noend_hours esc24 empty24 night24 <<<"$stats"
+read -r sched24 schedlive noend_hours esc24 empty24 night24 maxchatspan <<<"$stats"
 
 # --- A3: machinery present, but nothing scheduled is flowing ----------------
 if [ "$timer" = present ] && [ "$household" = present ] && [ "$schedlive" -eq 0 ]; then
@@ -188,20 +226,43 @@ fi
 # canaries bound the content. Neither alone is sufficient. Keep both.
 verdict=OK; [ ${#reds[@]} -gt 0 ] && verdict=RED
 
-line=$(printf 'liaison %s: timer=%s household=%s sched24=%d live%dh=%d escal-hours=%d empty=%d nightleak=%d%s' \
+# chatspan ships as a COUNTER, not a verdict, and deliberately so. The only data
+# available to calibrate a threshold is the storm — and round 3's lesson was not
+# to calibrate on a corpse. Post-restore we have about an hour of healthy
+# traffic. Rounds 5-12 set the number from real data; inventing it tonight would
+# be round 3's mistake wearing a campaign's coat (Melkor).
+line=$(printf 'liaison %s: timer=%s household=%s sched24=%d live%dh=%d escal-hours=%d chatspan=%d empty=%d nightleak=%d%s' \
   "$verdict" "$timer" "$household" "$sched24" "$LIAISON_LIVENESS_H" "$schedlive" \
-  "$noend_hours" "$empty24" "$night24" \
+  "$noend_hours" "$maxchatspan" "$empty24" "$night24" \
   "$([ ${#reds[@]} -gt 0 ] && printf ' | %s' "$(IFS=,; echo "${reds[*]}")")")
 
+# The prefix is stripped by exact literal, not by a ??? glob. The glob form
+# matched 'RED' (3 chars) but not 'OK' (2), so every green line kept its
+# uppercase prefix and was rewritten to evidence-line-rejected-by-allowlist —
+# a check that could never report green. A FALSE RED, mine, and the exact mirror
+# of the false greens this council has spent four rounds hunting. It survived
+# review because the check was genuinely red every time it ran.
 case $line in
-  'liaison OK: '*|'liaison RED: '*)
-    rest=${line#liaison ???: }; rest=${rest#: }
-    case $rest in
-      *[!a-z0-9=,\|\ -]*) line='liaison RED: evidence-line-rejected-by-allowlist' ;;
-    esac ;;
-  *) line='liaison RED: evidence-line-malformed' ;;
+  'liaison OK: '*)  rest=${line#'liaison OK: '} ;;
+  'liaison RED: '*) rest=${line#'liaison RED: '} ;;
+  *) rest=''; line='liaison RED: evidence-line-malformed' ;;
+esac
+gate_failed=0
+case $rest in
+  *[!a-z0-9=,\|\ -]*) line='liaison RED: evidence-line-rejected-by-allowlist'; gate_failed=1 ;;
+esac
+case $line in
+  'liaison RED: evidence-line-malformed') gate_failed=1 ;;
 esac
 
 printf '%s\n' "$line"
 
-[ ${#reds[@]} -eq 0 ]
+# The verdict must agree with the line. The first version of this gate rewrote
+# the TEXT to say RED and left the exit code alone, so the installed check
+# reported status=green to pds-prove while its evidence string — the field a
+# human actually reads in report.json — said RED. Status and evidence
+# contradicting each other is worse than either being wrong alone.
+#
+# If we cannot publish an honest evidence line we do not know what we are
+# reporting, and not-knowing is red under this runner. Fail closed.
+[ "$gate_failed" -eq 0 ] && [ ${#reds[@]} -eq 0 ]
