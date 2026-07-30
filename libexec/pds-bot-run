@@ -235,7 +235,10 @@ def main():
                     # body is bounded (mild injection resistance); the real tool-lockdown
                     # for the claude engine is the deny-tools settings.json. Keep it light so
                     # small models don't choke on heavy framing.
-                    user = '%s wrote%s:\n\n"""\n%s\n"""' % (
+                    # A frozen mind has no body clock: without this, "is Nick asleep?" gets
+                    # answered by imagination (the 2-PM-asleep bug, Steve, 2026-07-30).
+                    user = "[time: %s] " % time.strftime("%a %Y-%m-%d %H:%M %Z", time.localtime())
+                    user += '%s wrote%s:\n\n"""\n%s\n"""' % (
                         frm, (" (subject: %s)" % subj if subj else ""), body)
                     retr = os.path.join(brain, "retrieve")     # optional RAG hook (set by plugins)
                     if os.access(retr, os.X_OK):
