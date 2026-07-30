@@ -22,8 +22,8 @@ for f in "$INBOX"/*.msg; do
   [ "$realm" = "valinor" ] || { echo "$b" >> "$SEEN"; continue; }
   subj=$(sed -n 's/^subject: //p' "$f" | head -1)
   now=$(date "+%a %H:%M %Z")
-  sudo -u hephaestus tmux send-keys -t hephaestus -l -- "[time: $now] [colony ping] $from: \"$subj\" — full letter: inbox/$b" 2>/dev/null \
-    && sudo -u hephaestus tmux send-keys -t hephaestus Enter 2>/dev/null \
+  sudo -u hephaestus tmux -L pds-hephaestus send-keys -t hephaestus -l -- "[time: $now] [colony ping] $from: \"$subj\" — full letter: inbox/$b" 2>/dev/null \
+    && sudo -u hephaestus tmux -L pds-hephaestus send-keys -t hephaestus Enter 2>/dev/null \
     && echo "pinged: $from ($subj)"
   echo "$b" >> "$SEEN"
 done

@@ -7,6 +7,6 @@
 set -u
 [ -f /var/lib/pseudodragonswarm/state/heartbeat.stop ] && exit 0
 now=$(date "+%a %Y-%m-%d %H:%M %Z")
-sudo -u hephaestus tmux send-keys -t hephaestus -l -- "[time: $now] [heartbeat — push cadence, Steve's order through 2026-08-01] Sweep the fronts briefly and ACT: (1) colony — new transcripts/letters, campaign state; (2) delegates — arges(camera A3), steropes(Straight Road), stallman(v0.3): chase stalls by mail+wake; (3) the reds — vision + timeseam (the tz seam is YOURS); (4) budgets — pds usage: if 5h>60% or weekly>50%, throttle delegates + colony and note it. Ping Steve ONLY for decisions that are his. Keep the turn tight; touch state/heartbeat.stop to stand down (propose first)." 2>/dev/null \
-  && sudo -u hephaestus tmux send-keys -t hephaestus Enter 2>/dev/null
+sudo -u hephaestus tmux -L pds-hephaestus send-keys -t hephaestus -l -- "[time: $now] [heartbeat — push cadence, Steve's order through 2026-08-01] Sweep the fronts briefly and ACT: (1) colony — new transcripts/letters, campaign state; (2) delegates — arges(camera A3), steropes(Straight Road), stallman(v0.3): chase stalls by mail+wake; (3) the reds — vision + timeseam (the tz seam is YOURS); (4) budgets — pds usage: if 5h>60% or weekly>50%, throttle delegates + colony and note it. Ping Steve ONLY for decisions that are his. Keep the turn tight; touch state/heartbeat.stop to stand down (propose first)." 2>/dev/null \
+  && sudo -u hephaestus tmux -L pds-hephaestus send-keys -t hephaestus Enter 2>/dev/null
 exit 0
