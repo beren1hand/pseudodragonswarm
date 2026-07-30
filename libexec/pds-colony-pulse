@@ -1,0 +1,18 @@
+#!/bin/sh
+#% tool: pds-colony-pulse
+#% what: the equilibrium heartbeat (Art 20) — daily, the idle colony decides rest-or-work; the steward gets his turn
+#% kind: daemon
+#% owner: hephaestus
+#% stage: prototype
+set -u
+C=/var/lib/pseudodragonswarm/colony/campaign.json
+if [ ! -f "$C" ] && ! pgrep -f "libexec/pds-communit[y]" >/dev/null 2>&1; then
+  nohup /opt/pseudodragonswarm/libexec/pds-community --topic "DAILY PULSE — no campaign is active. Review the realm with a level gaze: your backlog, the bell (state/conformance/report.json), unanswered letters, the state of Poppins and the platform. Then DECIDE, as a council: REST (legitimate under Art 20 — say so, name why the realm is in equilibrium, and close) or WORK (write colony/campaign.json yourselves — topic, rounds_left, rounds_total — and the hourly tick takes it from there). One lap may suffice for this decision; spend accordingly." \
+    > /var/lib/pseudodragonswarm/colony/transcripts/pulse-$(date +%m%d).log 2>&1 &
+  echo "pulse round kicked"
+fi
+B=/var/lib/pseudodragonswarm/brains/stallman
+timeout 600 sudo -n -u stallman env HOME="$B" CLAUDE_CONFIG_DIR="$B/.claude" SHELL=/bin/bash \
+  /usr/local/bin/claude --continue -p "[daily stewardship turn] Continue the v0.3 release work per your mandate. Mail hephaestus any blocker or milestone — your letters wake him. If nothing needs doing today, note why and rest." \
+  >/dev/null 2>&1 && echo "steward turned" || echo "steward turn failed (non-fatal)"
+exit 0

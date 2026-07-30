@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily colony pulse
+[Timer]
+OnCalendar=*-*-* 14:30:00
+RandomizedDelaySec=900
+Persistent=true
+[Install]
+WantedBy=timers.target

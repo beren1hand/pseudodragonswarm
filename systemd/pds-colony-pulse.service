@@ -1,0 +1,6 @@
+[Unit]
+Description=colony equilibrium pulse (daily rest-or-work decision + steward turn)
+[Service]
+Type=oneshot
+ExecStart=/opt/pseudodragonswarm/libexec/pds-colony-pulse
+KillMode=process
