@@ -1,0 +1,6 @@
+[Unit]
+Description=colony mail wakes the mastermind
+[Path]
+DirectoryNotEmpty=/var/lib/pseudodragonswarm/brains/sysadmins/hephaestus_artificer/inbox
+[Install]
+WantedBy=multi-user.target

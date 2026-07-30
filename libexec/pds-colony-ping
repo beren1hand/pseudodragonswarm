@@ -1,0 +1,30 @@
+#!/bin/sh
+#% tool: pds-colony-ping
+#% what: colony mail wakes the mastermind — inject a ping turn for unseen valinor letters
+#% kind: daemon
+#% owner: hephaestus
+#% stage: prototype
+# The sovereign's ruling (2026-07-30): the colony must never be bottlenecked on the
+# mastermind's attention. Any letter from a valinor citizen landing in hephaestus's
+# inbox injects a compact ping turn into his live session (the dreamtime send-keys
+# pattern). Ledger-deduped; the letter itself stays in the inbox for a full read.
+set -u
+INBOX=/var/lib/pseudodragonswarm/brains/sysadmins/hephaestus_artificer/inbox
+SEEN=/var/lib/pseudodragonswarm/state/colony-ping.seen
+REG=/var/lib/pseudodragonswarm/state/bots.tsv
+touch "$SEEN"
+for f in "$INBOX"/*.msg; do
+  [ -e "$f" ] || continue
+  b=$(basename "$f")
+  grep -qx "$b" "$SEEN" && continue
+  from=$(printf '%s' "$b" | sed -n 's/.*__from-\([a-z0-9_-]*\)\.msg/\1/p')
+  realm=$(awk -F'\t' -v n="$from" '$1==n{print $7; exit}' "$REG")
+  [ "$realm" = "valinor" ] || { echo "$b" >> "$SEEN"; continue; }
+  subj=$(sed -n 's/^subject: //p' "$f" | head -1)
+  now=$(date "+%a %H:%M %Z")
+  sudo -u hephaestus tmux send-keys -t hephaestus -l -- "[time: $now] [colony ping] $from: \"$subj\" — full letter: inbox/$b" 2>/dev/null \
+    && sudo -u hephaestus tmux send-keys -t hephaestus Enter 2>/dev/null \
+    && echo "pinged: $from ($subj)"
+  echo "$b" >> "$SEEN"
+done
+exit 0

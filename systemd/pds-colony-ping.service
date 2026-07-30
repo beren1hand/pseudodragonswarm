@@ -1,0 +1,7 @@
+[Unit]
+Description=inject colony pings into the mastermind session
+StartLimitIntervalSec=120
+StartLimitBurst=3
+[Service]
+Type=oneshot
+ExecStart=/opt/pseudodragonswarm/libexec/pds-colony-ping
