@@ -271,7 +271,23 @@ def main():
                         except Exception as e:
                             log("session-file write error: %s" % e)
 
-                    if rto.startswith("cli:"):
+                    # --- outward-message discipline (the Poppins triage-leak fix, 2026-07-30) ---
+                    # A bot's DECISION to stay silent is not a message: {HOLD}-prefixed replies
+                    # (or the triage phrasing "No response needed...") are logged, never sent.
+                    # Engine ERRORS are ops events: routed to hephaestus, never to a human chat.
+                    _r = reply.strip(); _rl = _r.lower()
+                    if _r.startswith("{HOLD}") or _rl.startswith("no response needed"):
+                        log("HELD (internal verdict, no outward message): %r" % _r[:90])
+                        reply = ""
+                    elif (_rl.startswith("failed to authenticate") or _rl.startswith("not logged in")
+                          or "not authenticated yet" in _rl):
+                        write_msg(swarm, bot, "hephaestus", "engine error in %s's reply path" % bot,
+                                  "none", "", _r)
+                        log("engine error routed to hephaestus, suppressed from chat")
+                        reply = ""
+                    if not reply:
+                        pass
+                    elif rto.startswith("cli:"):
                         rid = safe_name(os.path.basename(rto.split(":", 1)[1]))
                         open(os.path.join(resp, rid + ".reply"), "w").write(reply + "\n")
                     elif rto.startswith("transcript:"):
