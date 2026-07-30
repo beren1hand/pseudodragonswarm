@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+#
+# 60-vision.check — can she actually see the kitchen?
+#
+# pds-prove contract: exit 0 green, nonzero red, first stdout line is the evidence.
+#
+# ---------------------------------------------------------------------------
+# ASSERT THE SERVICE, NOT THE LITTER.
+#
+# The round-4 proposal was: red if any image in ~/.kitchen is zero bytes or
+# stale. That was rejected, and the reason is worth keeping in the file, because
+# it is the fourth instance of one disease and the first inside our own fix:
+#
+#     rm ~/.kitchen/*.jpg
+#
+# silences a husk-based alarm entirely, while the camera stays exactly as dead.
+# An alarm you can clear by deleting the evidence is not an alarm. So the verdict
+# rests on the camera service answering, which is the function she needs; the
+# husks are counted, and counting is all they get.
+#
+# WHAT WAS FOUND (round 4, verified end to end):
+#   - .kitchen/ holds four 0-byte files stamped 2026-07-28 13:01
+#   - nothing listens on localhost:8787
+#   - there is NO DOCKER CLIENT on this host at all — the Dockerised `cameras`
+#     service was never brought across, not merely misaddressed
+#   - the husks exist because the plugin does open(path,"wb") BEFORE the fetch
+#     returns, so a failed snapshot leaves a truncated file. A failing camera
+#     therefore ERASES the last good image rather than just failing to update it.
+#     One-line fix (fetch, then write) in /opt — hephaestus's file, not ours.
+#   - she is NOT silently handed empty files: the tool lists `image: <path>` only
+#     on success and says so plainly on failure. Her behaviour is correct; the
+#     platform under her is not.
+#   - the camera is a GATE INSIDE THE CHORE STATE MACHINE (engine line 304,
+#     phase "morning" awaits her camera verdict), so this is not only her
+#     tidy-check duty — an escalation rung cannot be climbed while it is down.
+#
+# PRIVACY. Region names are family-adjacent — one of the four live regions reads
+# as a person's name. So: regions are COUNTED, never printed; no region name
+# appears as a literal in this file; output is integers and fixed literals only,
+# because report.json is mode 0644. Never reads .claude/.
+#
+# Reversal: git revert the commit adding this file; the installed copy reverses
+# by removing that one file. Risk: removes a true red over a duty dead since
+# 2026-07-28.
+# ---------------------------------------------------------------------------
+
+set -uo pipefail
+
+: "${SWARM_ROOT:=/var/lib/pseudodragonswarm}"
+: "${BOT:=poppins}"
+: "${BRAIN:=$SWARM_ROOT/brains/$BOT}"
+
+# Same defaults the plugin itself uses, so we probe what she actually calls.
+: "${PDS_CAMERAS_URL:=http://localhost:8787}"
+: "${PDS_KITCHEN_CAMERA:=kitchen}"
+# Well inside pds-prove's 60s cheap budget even if the host is loaded.
+: "${VISION_TIMEOUT:=5}"
+
+SNAPDIR="$BRAIN/.kitchen"
+
+command -v python3 >/dev/null 2>&1 || { printf 'vision RED: no-python3\n'; exit 1; }
+
+# Probe exactly as the plugin does — urllib against /cameras/<name>/regions —
+# so a green here means the call she makes would work. Emits two integers and a
+# fixed literal; region NAMES are never returned across this boundary.
+probe=$(python3 - "$PDS_CAMERAS_URL" "$PDS_KITCHEN_CAMERA" "$VISION_TIMEOUT" <<'PY' 2>/dev/null || echo "error 0"
+import json, sys, urllib.request
+base, cam, t = sys.argv[1], sys.argv[2], float(sys.argv[3])
+try:
+    with urllib.request.urlopen("%s/cameras/%s/regions" % (base, cam), timeout=t) as r:
+        d = json.loads(r.read())
+except Exception:
+    print("unreachable 0"); raise SystemExit
+regions = d.get("regions", {})
+try:
+    n = len(regions)
+except Exception:
+    n = 0
+print("reachable %d" % n)
+PY
+)
+
+read -r reach nregions <<<"$probe"
+case $reach in reachable|unreachable|error) ;; *) reach=error; nregions=0 ;; esac
+case $nregions in ''|*[!0-9]*) nregions=0 ;; esac
+
+# Counters only. Husks never decide the verdict — see the header.
+snaps=0; husks=0; stale=0
+if [ -d "$SNAPDIR" ]; then
+  now=$(date -u +%s)
+  for f in "$SNAPDIR"/*; do
+    [ -f "$f" ] || continue
+    snaps=$((snaps + 1))
+    [ -s "$f" ] || husks=$((husks + 1))
+    m=$(stat -c '%Y' "$f" 2>/dev/null) || m=$now
+    [ $(( (now - m) / 86400 )) -ge 1 ] && stale=$((stale + 1))
+  done
+fi
+
+reds=
+[ "$reach" != reachable ] && reds="camera-service-$reach"
+[ "$reach" = reachable ] && [ "$nregions" -eq 0 ] && reds="camera-zero-regions"
+
+verdict=OK; [ -n "$reds" ] && verdict=RED
+
+line=$(printf 'vision %s: camera=%s regions=%d snaps=%d husks=%d stale=%d%s' \
+  "$verdict" "$reach" "$nregions" "$snaps" "$husks" "$stale" \
+  "$([ -n "$reds" ] && printf ' | %s' "$reds")")
+
+case $line in
+  'vision OK: '*|'vision RED: '*)
+    rest=${line#vision }; rest=${rest#*: }
+    case $rest in
+      *[!a-z0-9=,\|\ -]*) line='vision RED: evidence-line-rejected-by-allowlist' ;;
+    esac ;;
+  *) line='vision RED: evidence-line-malformed' ;;
+esac
+
+printf '%s\n' "$line"
+[ -z "$reds" ]

@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+#
+# 70-timeseam.check — does anything on this machine record what the clock means?
+#
+# pds-prove contract: exit 0 green, nonzero red, first stdout line is the evidence
+# (truncated to 200 chars, lands in world-readable report.json). Privacy rules as
+# 50-liaison.check — integers and fixed literals only; never read .claude/.
+#
+# ---------------------------------------------------------------------------
+# WHAT THIS ASSERTS, AND THE THING IT DELIBERATELY DOES NOT
+#
+# Round 4 found the escalation engine doing `now = datetime.datetime.now()` —
+# naive local time, no zone — and comparing it against policy fields that are
+# bare wall-clock strings ('19:00', '22:00', '09:00'). No tz column in the
+# schema, no TZ= in the systemd unit. The host is Etc/UTC. The previous host's
+# log fingerprint places the family at UTC-4, so on that host naive now() WAS
+# family-local and every policy time was correct. On this host it is four hours
+# out: a 19:00 start fires at 3pm local, the 22:00 bedtime cutoff at 6pm local,
+# the 09:00 wake at 5am local.
+#
+# It is silent because lines 142/170 of the engine stamp tzinfo=utc explicitly,
+# so naive-local and explicit-UTC agree here. Nothing throws. Nothing warns.
+#
+# So this check does NOT assert "the clock is wrong." We cannot know that — it
+# requires the family's timezone, which nobody has told us, and round 3 taught
+# this council not to ship a red resting on a derived fact. Asserting it would
+# also make the check unclearable, and an alarm that cannot be cleared becomes
+# wallpaper.
+#
+# It asserts the decidable condition that ALLOWED the failure:
+#
+#     nothing on this machine records what these wall-clock times mean.
+#
+# That is true today, it required us to guess nothing, and it clears the moment
+# hephaestus records a zone — in the schema, in the unit, or in pds.conf. Any of
+# the three greens it. That is the point: we are not prescribing his fix, only
+# asserting that the assumption stops being unrecorded.
+#
+# Nienna proposed it; Melkor argued it ahead of the vision check on harm, since
+# the clock is costing a family tonight while the camera has been dead since the
+# 28th either way.
+#
+# GREEN CONDITION, stated plainly so nobody has to reverse-engineer it:
+#   - an escalations table carrying a timezone-ish column, OR
+#   - TZ= in the nudge unit or its EnvironmentFile, OR
+#   - a TZ/TIMEZONE setting in pds.conf
+#
+# Reversal: git revert the commit that added this file; the installed copy under
+# /opt/.../checks/bots/poppins/ reverses by removing that one file. Reversal
+# risk: removes a true red over a live family-facing defect.
+# ---------------------------------------------------------------------------
+
+set -uo pipefail
+
+: "${SWARM_ROOT:=/var/lib/pseudodragonswarm}"
+: "${PDS_PREFIX:=/opt/pseudodragonswarm}"
+: "${BOT:=poppins}"
+
+DB="${PDS_CHORES_DB:-$SWARM_ROOT/household/chores.db}"
+UNIT_DIR="$PDS_PREFIX/plugins/household/systemd"
+UNIT="$UNIT_DIR/pds-$BOT-nudge.service"
+CONF="${PDS_CONF:-/etc/pseudodragonswarm/pds.conf}"
+
+tz_in_schema=no
+tz_in_unit=no
+tz_in_conf=no
+wallclock_fields=0
+policies=0
+
+# --- Is a zone recorded on the policies themselves? -------------------------
+# immutable=1: never take a write lock on a live family database.
+if [ -r "$DB" ] && command -v python3 >/dev/null 2>&1; then
+  read -r tz_in_schema wallclock_fields policies <<<"$(python3 - "$DB" <<'PY' 2>/dev/null || echo "unknown 0 0"
+import sqlite3, sys
+try:
+    c = sqlite3.connect("file:%s?immutable=1" % sys.argv[1], uri=True)
+    cols = [r[1].lower() for r in c.execute("PRAGMA table_info(escalations)")]
+except Exception:
+    print("unknown 0 0"); raise SystemExit
+if not cols:
+    print("unknown 0 0"); raise SystemExit
+has = any(k in col for col in cols for k in ("tz", "timezone", "zone", "utc_offset"))
+# Count policy rows and how many carry bare HH:MM wall-clock fields. Times are
+# machine config, not family content: no person, chore, or message text is read.
+wall = 0; rows = 0
+timecols = [c for c in ("start_time", "bedtime", "wake_time") if c in cols]
+if timecols:
+    for r in c.execute("SELECT %s FROM escalations" % ",".join(timecols)):
+        rows += 1
+        wall += sum(1 for v in r if isinstance(v, str) and len(v) == 5 and v[2] == ":")
+else:
+    rows = list(c.execute("SELECT COUNT(*) FROM escalations"))[0][0]
+print("%s %d %d" % ("yes" if has else "no", wall, rows))
+PY
+)"
+else
+  tz_in_schema=unknown
+fi
+
+# --- Is a zone recorded on the unit that runs the engine? -------------------
+if [ -r "$UNIT" ] && grep -qE '^[[:space:]]*Environment=.*\bTZ=' "$UNIT" 2>/dev/null; then
+  tz_in_unit=yes
+fi
+
+# --- Or anywhere in the platform config the unit actually reads? ------------
+if [ -r "$CONF" ] && grep -qE '^[[:space:]]*(TZ|TIMEZONE|SWARM_TZ)=[^[:space:]]' "$CONF" 2>/dev/null; then
+  tz_in_conf=yes
+fi
+
+# --- Verdict ---------------------------------------------------------------
+recorded=no
+[ "$tz_in_schema" = yes ] && recorded=yes
+[ "$tz_in_unit"   = yes ] && recorded=yes
+[ "$tz_in_conf"   = yes ] && recorded=yes
+
+host_tz=unknown
+[ -r /etc/timezone ] && host_tz=$(tr -d '[:space:]' </etc/timezone 2>/dev/null | tr -c 'A-Za-z0-9_/+-' '_')
+[ -n "$host_tz" ] || host_tz=unknown
+
+# If we could not read the database at all we do not know the schema answer.
+# Red, never absent: not-knowing is red under this runner's two-state contract.
+if [ "$tz_in_schema" = unknown ] && [ "$recorded" = no ]; then
+  printf 'timeseam RED: tz-recorded=unknown chores-db-unreadable unit=%s conf=%s host-tz=%s\n' \
+    "$tz_in_unit" "$tz_in_conf" "$host_tz"
+  exit 1
+fi
+
+verdict=OK; [ "$recorded" = no ] && verdict=RED
+
+line=$(printf 'timeseam %s: tz-recorded=%s schema=%s unit=%s conf=%s host-tz=%s policies=%d wallclock-fields=%d%s' \
+  "$verdict" "$recorded" "$tz_in_schema" "$tz_in_unit" "$tz_in_conf" "$host_tz" \
+  "$policies" "$wallclock_fields" \
+  "$([ "$recorded" = no ] && printf ' | %s' 'no-recorded-timezone-anywhere-engine-reads')")
+
+# Same allowlist discipline as 50-liaison.check. host-tz can carry '/' and '+',
+# so those join the permitted set; nothing here derives from message content.
+case $line in
+  'timeseam OK: '*|'timeseam RED: '*)
+    rest=${line#timeseam }; rest=${rest#*: }
+    case $rest in
+      *[!a-zA-Z0-9=,\|\ /+-]*) line='timeseam RED: evidence-line-rejected-by-allowlist' ;;
+    esac ;;
+  *) line='timeseam RED: evidence-line-malformed' ;;
+esac
+
+printf '%s\n' "$line"
+[ "$recorded" = yes ]
