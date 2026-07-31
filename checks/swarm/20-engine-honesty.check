@@ -1,0 +1,50 @@
+#!/bin/bash
+# engine-honesty: a bot pinned to an engine must actually RUN that engine, and
+# usage-credit burn must stay bounded. Born 2026-07-31: hephaestus was pinned
+# "fable" while 1,960 turns silently ran opus-4-8 (credits were off) — a silent
+# downgrade nobody's meter could see. Red = drift or runaway burn, never absent.
+set -u
+SWARM=${SWARM_ROOT:-/var/lib/pseudodragonswarm}
+PB="$SWARM/state/usage/perbot.json"; PL="$SWARM/state/usage/plan.json"
+BURN_MAX_USD=${ENGINE_BURN_MAX_USD:-5}   # credits burned per calibration window before red
+reds=()
+[ -r "$PB" ] || { echo "engine RED: perbot-json-unreadable"; exit 1; }
+# 1) pin-vs-actual drift (the silent-downgrade class)
+drift=$(python3 - "$SWARM" <<'PYEOF'
+import json,sys,os
+swarm=sys.argv[1]
+pb=json.load(open(os.path.join(swarm,"state/usage/perbot.json")))
+bots=(pb.get("5h") or {}).get("bots") or {}
+out=[]
+for bot,d in bots.items():
+    actual=(d.get("model") or "")
+    # find the bot's pin: brains/<group>/<bot>/.claude/settings.json (registry col5 home)
+    pin=None
+    for row in open(os.path.join(swarm,"state/bots.tsv")):
+        c=row.rstrip("\n").split("\t")
+        if len(c)>=5 and (c[0]==bot or c[0]==bot.split("_")[0]):
+            home=c[4] if os.path.isabs(c[4]) else os.path.join(swarm,c[4])
+            sj=os.path.join(home,".claude","settings.json")
+            if os.path.exists(sj):
+                try: pin=json.load(open(sj)).get("model")
+                except Exception: pin=None
+            break
+    if pin and actual and pin.lower() not in actual.lower():
+        out.append("%s=pin:%s/ran:%s" % (bot.split("_")[0], pin, actual.replace("claude-","")))
+print(",".join(out))
+PYEOF
+)
+[ -n "$drift" ] && reds+=("engine-drift[$drift]")
+# 2) credits burn guard (only once credits exist in plan.json)
+if [ -r "$PL" ]; then
+  burn=$(python3 -c "
+import json
+d=json.load(open('$PL')); c=d.get('credits') or {}
+print(c.get('usd','') if c.get('enabled') else '')" 2>/dev/null)
+  if [ -n "$burn" ]; then
+    over=$(python3 -c "print(1 if float('$burn')>float('$BURN_MAX_USD') else 0)")
+    [ "$over" = 1 ] && reds+=("credits-burn-\$${burn}-over-\$${BURN_MAX_USD}")
+  fi
+fi
+if [ ${#reds[@]} -gt 0 ]; then echo "engine RED: ${reds[*]}"; exit 1; fi
+echo "engine OK: pins honest, burn bounded"

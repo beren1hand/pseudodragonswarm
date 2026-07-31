@@ -121,6 +121,21 @@ def parse_usage_panel(text):
         out["five_hour"] = fh
     if wk:
         out["weekly"] = wk
+    # Fable sub-cap bar (Max: Fable included up to 50% of weekly) — appears only
+    # when the account has Fable traffic; parse it whenever present.
+    fb = block("Current week (Fable)") or block("Fable")
+    if fb and fb != wk:
+        out["fable_week"] = fb
+    # Usage credits: "Usage credits are off" or a balance/spend line. Track both
+    # states — the burn alarm keys on this (Steve enabled credits 2026-07-31).
+    if "Usage credits are off" in text:
+        out["credits"] = {"enabled": False}
+    else:
+        m = re.search(r"credits?[^$\n]*\$([\d.]+)", text, re.I)
+        if m:
+            out["credits"] = {"enabled": True, "usd": float(m.group(1))}
+        elif "Usage credits" in text:
+            out["credits"] = {"enabled": True}
     out["stale"] = "Could not refresh usage data" in text
     return out
 
