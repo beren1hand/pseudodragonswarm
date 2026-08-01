@@ -469,10 +469,14 @@ EOF
   find "$brain" -type d -exec chmod g+s {} +        # setgid: new files keep the group
   chmod 2770 "$brain/inbox"                          # the one group-writable door (untrusted)
   if [ -d "$ccd" ]; then chown -R "$user:$GROUP" "$ccd"; chmod 700 "$ccd"; fi   # creds owner-only
-  # SEC-1 (Stallman, v0.3 sweep): the OTHER secret paths get the same owner-only
-  # treatment as .claude — pds-share names the trio; only .claude was protected.
+  # SEC-1/SEC-1a (Stallman, v0.3 sweep): the OTHER secret paths get the same
+  # owner-only treatment as .claude. PRE-CREATED empty and hardened — a chmod
+  # guarded on existence is a no-op at creation (SEC-1a: the dir appears LATER,
+  # when a token drops, and would inherit the setgid group-readable default).
+  # Building the walls before the treasure means every future drop lands safe.
   for _sec in .config/op .ssh; do
-    [ -d "$brain/$_sec" ] && chmod -R u=rwX,g=,o= "$brain/$_sec"
+    install -d -m 700 -o "$user" -g "$GROUP" "$brain/$_sec"
+    chmod g-s "$brain/$_sec" 2>/dev/null || true   # strip inherited setgid
   done
   if [ "$private" = 1 ]; then
     # Privacy enclave: uid-only — even the pseudodragonswarm group can't read in (normal
