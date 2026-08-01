@@ -469,6 +469,11 @@ EOF
   find "$brain" -type d -exec chmod g+s {} +        # setgid: new files keep the group
   chmod 2770 "$brain/inbox"                          # the one group-writable door (untrusted)
   if [ -d "$ccd" ]; then chown -R "$user:$GROUP" "$ccd"; chmod 700 "$ccd"; fi   # creds owner-only
+  # SEC-1 (Stallman, v0.3 sweep): the OTHER secret paths get the same owner-only
+  # treatment as .claude — pds-share names the trio; only .claude was protected.
+  for _sec in .config/op .ssh; do
+    [ -d "$brain/$_sec" ] && chmod -R u=rwX,g=,o= "$brain/$_sec"
+  done
   if [ "$private" = 1 ]; then
     # Privacy enclave: uid-only — even the pseudodragonswarm group can't read in (normal
     # bots are group-readable at 2750). No group-writable inbox: a private bot takes
