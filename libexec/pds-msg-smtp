@@ -19,12 +19,12 @@ uid) — same trust class as bmail has always had: inbox content is untrusted.
 """
 import argparse
 import smtplib
-import sys
+import sys, os
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
 SMTP_HOST, SMTP_PORT = "127.0.0.1", 25
-MAILDOMAIN = "pseudodragonlair"
+MAILDOMAIN = os.environ.get("PDS_MAILDOMAIN", "pseudodragonswarm.local")
 
 
 def build_message(from_bot, to_user, to_bot, subject, thread, reply_to, body,

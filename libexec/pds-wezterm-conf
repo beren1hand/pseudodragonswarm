@@ -8,16 +8,16 @@
 knows every realm and bot, colored by role with the Claude Code palette (the
 eyedropped hexes — /color only accepts the 9 names, but wezterm takes the hex).
 
-    pds-wezterm-conf [out.lua]     default: ~beren1hand/.b1h/wezterm/bots.lua
+    pds-wezterm-conf [out.lua]     default: ~/.config/wezterm/bots.lua
 
 Data only — the module is `require`-able from wezterm.lua; it never edits
 Steve's config. Regenerate after seating/moving bots (or let conformance nag).
 """
-import sys, os
+import sys, os, os
 
 REG = "/var/lib/pseudodragonswarm/state/bots.tsv"
 HOSTS = "/etc/pseudodragonswarm/hosts.tsv"
-OUT = sys.argv[1] if len(sys.argv) > 1 else "/home/beren1hand/.b1h/wezterm/bots.lua"
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/.config/wezterm/bots.lua")   # arg 1 to override
 
 # The Claude Code palette (memory: reference_claude_code_color_palette) → role classes.
 PALETTE = {"red": "#D96A6C", "blue": "#92B9D9", "green": "#2FB570", "yellow": "#DDB535",
