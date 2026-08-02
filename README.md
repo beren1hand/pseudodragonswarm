@@ -141,22 +141,25 @@ roster reads as the privilege map:
 **Roles are the canonical key; the names are a swappable default.** Rename any of
 them — the role is what the system binds to.
 
-### 6. Auth = one login, intelligently shared (the keytab)
+### 6. Auth = per-bot logins, verified centrally
 
-One OAuth login lands **one master credential.** From it, the swarm distributes
-**sealed per-bot copies** into each bot's own engine config (mode `600`, owned by
-that bot's uid) — so **no bot can read a peer's credential at rest.** A renewal
-timer refreshes the master and re-fans the copies. It's the swarm's
-`krenew`.
-
-This works because Claude Code's credential is a plain file
-(`~/.claude/.credentials.json`) — a real keytab, not an abstraction. Engines are
-first-class and interchangeable: **Claude Code** or **Ollama**, both behind the
-same launcher seam. Any tmux-able CLI drops in as a new adapter.
+Every bot holds **its own engine credential** (mode `600`, owned by that bot's
+uid) — no bot can read a peer's credential at rest, and no shared token means no
+shared blast radius. One command audits the whole fleet's auth state:
 
 ```sh
-pds auth --all     # one login → sealed per-bot copies, fanned out
+pds auth <bot>     # interactive login for one bot
+pds authall        # verify every bot's auth, report the expired ones
 ```
+
+An earlier design fanned ONE master credential out as sealed per-bot copies (a
+keytab, like `krenew`). We retired it after it failed in production: the engine
+rotates its refresh token on use, so any fan-out invalidated every other bot's
+copy — one run wiped the fleet's logins (2026-06-15; the incident and the
+retirement are in the git history, receipts and all). The lesson stands in the
+code: `pds auth --all` now refuses to run and says why. Engines remain
+first-class and interchangeable — **Claude Code** or **Ollama** behind the same
+launcher seam; any tmux-able CLI drops in as a new adapter.
 
 ---
 
@@ -175,7 +178,7 @@ up a working swarm: an IRC daemon, the router, and the seed bots. Then:
 ```sh
 pds bots                  # who's running (which uid, which engine)
 pds say sysadmin "…"      # talk to a bot from your shell
-pseudodragonswarm join #forge           # drop into the IRC room as yourself
+pds forge                 # attach to the IRC room as yourself
 pds audit                 # the watchman's latest sweep
 pds doctor                # health check
 ```
@@ -317,7 +320,7 @@ add, we try to delete by finding an older primitive that already does it.
 ## Command reference
 
 ```
-pseudodragonswarm
+pds
   setup / install.sh        the install wizard (clone → running swarm)
   init                      set up the swarm root, group, IRC, router, systemd (root)
   new-bot <name> [role]     create + start a bot   [--engine ollama|claude|codex] [--model M]
@@ -328,7 +331,7 @@ pseudodragonswarm
   council ["question"]      run the serial orchestrator over a channel (budget + {OVER})
   freedom <tier> [bot]      set a sysadmin bot's OS power (advisor|operator|artificer)
   audit [run]               show (or force) the watchman's sweep
-  auth <bot> | --all        log in once; fan sealed per-bot credential copies (keytab)
+  auth <bot> · authall        log in once; fan sealed per-bot credential copies (keytab)
   remote <bot>              talk to a claude bot live via the Claude app
   plugin add <dir> | list   add capabilities (and whole bot families)
   doctor                    health check (IRC, router, engines, secrets, each bot)

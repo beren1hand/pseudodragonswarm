@@ -1,3 +1,8 @@
+> **HISTORICAL** — this checklist governed v0.2 and is retained as a record.
+> Its G-gates (G1/G3 keytab items) reference the RETIRED shared-credential
+> design and do not bind v0.3. The v0.3 bar is Stallman's
+> outputs/v0.3-release-bar.md (G4: the Steward's explicit approval).
+
 # Pseudodragon v0.2 — Release-Prep Checklist (maintainer: Hephaestus)
 
 Scope: prep only. **The push is HELD until Steve says "go."** Nothing below
