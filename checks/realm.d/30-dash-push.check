@@ -1,5 +1,8 @@
 #!/bin/sh
 # Charter 5.6 (infra): this realm's status push is fresh (probe timer alive)
+# Load site config so PDS_DASH_STATUS resolves — the 2026-08-03 red: the
+# genericization read the var but nothing SOURCED it (un-hardcoded into blindness).
+[ -r /etc/pseudodragonswarm/pds.conf ] && . /etc/pseudodragonswarm/pds.conf
 for f in ${PDS_DASH_STATUS:-} /opt/pseudodragon-web/status.json; do   # operator override via PDS_DASH_STATUS (pds.conf)
   [ -f "$f" ] || continue
   age=$(( $(date +%s) - $(stat -c %Y "$f") ))
