@@ -178,7 +178,7 @@ up a working swarm: an IRC daemon, the router, and the seed bots. Then:
 ```sh
 pds bots                  # who's running (which uid, which engine)
 pds say sysadmin "…"      # talk to a bot from your shell
-pds forge                 # attach to the IRC room as yourself
+# join #forge yourself: point any IRC client at 127.0.0.1:6667
 pds audit                 # the watchman's latest sweep
 pds doctor                # health check
 ```
@@ -327,11 +327,10 @@ pds
   rm-bot <name>             stop + archive a bot (reversible — move, don't delete)
   bots | status             list bots: name, uid, engine, service state
   say <bot> "msg"           send a message, print the reply
-  join [#channel]           join an IRC room as yourself
   council ["question"]      run the serial orchestrator over a channel (budget + {OVER})
   freedom <tier> [bot]      set a sysadmin bot's OS power (advisor|operator|artificer)
   audit [run]               show (or force) the watchman's sweep
-  auth <bot> · authall        log in once; fan sealed per-bot credential copies (keytab)
+  auth <bot> · authall        per-bot interactive login · fleet-wide auth verify
   remote <bot>              talk to a claude bot live via the Claude app
   plugin add <dir> | list   add capabilities (and whole bot families)
   doctor                    health check (IRC, router, engines, secrets, each bot)
